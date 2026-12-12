@@ -1811,6 +1811,62 @@ sbj *sb_store_restore_backup(sb_store *s, const sbj *backup, sb_err *err) {
  * profiles
  * ====================================================================== */
 
+static sbj *history_metadata(sqlite3_stmt *st) {
+    /* All three queries end with the same three metadata columns. */
+    int n = sqlite3_column_count(st);
+    sbj *item = sbj_object();
+    sbj_set_int(item, "id", sbq_int(st, n - 3));
+    sbj_set_int(item, "version", sbq_int(st, n - 2));
+    sbj_set_int(item, "saved_at", sbq_int(st, n - 1));
+    return item;
+}
+
+sbj *sb_store_config_history(sb_store *s, const char *host_id, int64_t id, sb_err *err) {
+    const char *query = !id ?
+        "SELECT id,version,saved_at FROM config_history WHERE host_id IS ?1 ORDER BY id DESC LIMIT 20" :
+        host_id ?
+        "SELECT patch,agent_settings,id,version,saved_at FROM config_history WHERE host_id IS ?1 AND id=?2" :
+        "SELECT 'default',name,template,mode,rule_script,rule_script_enabled,created_at,updated_at,"
+        "id,version,saved_at FROM config_history WHERE host_id IS ?1 AND id=?2";
+    sbj *out = NULL;
+    LOCK(s);
+    sqlite3_stmt *st = sbq_prepare(H(s), query, err);
+    if (!st) goto done;
+    sbq_bind_text(st, 1, host_id);
+    if (!id) {
+        out = sbj_array();
+        int row;
+        while ((row = sbq_step_row(st, err)) == 1) sbj_arr_push(out, history_metadata(st));
+        if (row < 0) { sbj_free(out); out = NULL; }
+        goto done;
+    }
+    sbq_bind_int(st, 2, id);
+    int row = sbq_step_row(st, err);
+    if (row == 0) sb_fail(err, SB_ERR_NOT_FOUND, "Configuration revision not found");
+    if (row != 1) goto done;
+    if (host_id) {
+        sbj *patch = parse_object_col(st, 0, "Archived device patch", err);
+        if (!patch) goto done;
+        sbj *settings = parse_object_col(st, 1, "Archived device settings", err);
+        if (!settings) { sbj_free(patch); goto done; }
+        out = history_metadata(st);
+        sbj_set(out, "patch", patch);
+        sbj_set(out, "agent_settings", settings);
+    } else {
+        sb_config_profile profile;
+        sb_config_profile_init(&profile);
+        if (read_profile(st, &profile, err) == 0) {
+            out = history_metadata(st);
+            sbj_set(out, "profile", sb_config_profile_to_json(&profile));
+        }
+        sb_config_profile_free(&profile);
+    }
+done:
+    sqlite3_finalize(st);
+    UNLOCK(s);
+    return out;
+}
+
 static int find_profile_locked(sqlite3 *h, const char *id, sb_config_profile *out, sb_err *err) {
     sqlite3_stmt *st = sbq_prepare(h, PROFILE_SELECT "FROM config_profiles WHERE id = ?1", err);
     if (!st) return -1;

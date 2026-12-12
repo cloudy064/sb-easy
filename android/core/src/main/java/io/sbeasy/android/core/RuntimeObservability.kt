@@ -349,7 +349,11 @@ interface ConfigValidator {
     fun validate(content: String)
 }
 
+/** In-memory revision prevents accepting measurements from an obsolete network. */
+data class HealthNetwork(val transport: AccessTransport = AccessTransport.OTHER, val revision: Long = 0)
+
 interface RuntimeControl {
+    val healthNetwork: HealthNetwork? get() = HealthNetwork()
     val configurationGeneration: Long get() = 0L
     suspend fun probeOutbound(tag: String, url: String, timeoutMillis: Int): NodeHealthResult =
         throw UnsupportedOperationException("当前运行时不支持节点探测")

@@ -58,6 +58,7 @@
           <div class="card stat-card"><span class="stat-k">↓ {{ t('device.mon.down') }}</span><span class="stat-v" style="color:var(--ok)">{{ rate(tel.down) }}</span></div>
           <div class="card stat-card"><span class="stat-k">↑ {{ t('device.mon.up') }}</span><span class="stat-v" style="color:var(--info)">{{ rate(tel.up) }}</span></div>
         </div>
+        <DeviceTrafficBreakdown :key="id" source="connections" :rows="conns" :reported-count="tel.conn_count" />
         <div class="card">
           <div class="flex-between mb-3">
             <h3 class="section-title">{{ t('device.mon.conns') }} · {{ tel.conn_count }}</h3>
@@ -67,11 +68,11 @@
             <div class="conn-row conn-head"><span>Host</span><span>Chain</span><span class="num">↓</span><span class="num">↑</span></div>
             <div v-for="(c, i) in conns" :key="c.id || i" class="conn-row">
               <span class="truncate">{{ c.metadata?.host || c.metadata?.destinationIP || '—' }}<span class="text-muted">:{{ c.metadata?.destinationPort }}</span></span>
-              <span class="truncate text-xs">{{ (c.chains || []).slice().reverse().join(' → ') }}</span>
+              <span class="truncate text-xs">{{ Array.isArray(c.chains) ? c.chains.slice().reverse().join(' → ') : '—' }}</span>
               <span class="num">{{ bytes(c.download) }}</span>
               <span class="num">{{ bytes(c.upload) }}</span>
             </div>
-            <p v-if="!conns.length" class="text-sm text-muted">{{ t('device.mon.noconns') }}</p>
+            <p v-if="!conns.length" class="text-sm text-muted">{{ tel.conn_count ? text('设备仅上报连接数量，未提供明细。', 'The device only reported the connection count.') : t('device.mon.noconns') }}</p>
           </div>
         </div>
       </template>
@@ -91,6 +92,7 @@
         <div class="card domain-stat"><span>{{ t('device.domains.connections') }}</span><strong>{{ totalDomainConnections }}</strong></div>
         <div class="card domain-stat" :class="{ attention: mixedDomainCount > 0 }"><span>{{ t('device.domains.mixed') }}</span><strong>{{ mixedDomainCount }}</strong></div>
       </div>
+      <DeviceTrafficBreakdown v-if="domainStats.length" :key="id" source="domains" :rows="domainStats" />
       <div class="flex-between mb-3 domain-toolbar">
         <input v-model.trim="domainSearch" class="domain-search" type="search" :placeholder="t('device.domains.search')" />
         <span class="text-xs text-muted">{{ t('device.tel.updated') }} {{ ago(telAt) }}</span>
@@ -191,13 +193,14 @@ import { useAuthStore } from '../stores/auth'
 import { useHostsStore } from '../stores/hosts'
 import HostManageModal from '../components/HostManageModal.vue'
 import DeviceHistoryPanel from '../components/DeviceHistoryPanel.vue'
+import DeviceTrafficBreakdown from '../components/DeviceTrafficBreakdown.vue'
 import DeviceConfigPanel from '../components/DeviceConfigPanel.vue'
 import client from '../api/client'
 import { formatRate, formatBytes } from '../api/realtime'
 import { serverTimestampAgeMs } from '../api/time'
 import { hostOnline } from '../lib/hostStatus'
 
-const { t, locale } = useI18n()
+const { t, locale, text } = useI18n()
 const route = useRoute()
 const hostsStore = useHostsStore()
 const auth = useAuthStore()
@@ -231,8 +234,9 @@ const toast = ref('')
 // telemetry
 const tel = ref<any>({})
 const telAt = computed(() => tel.value?.at || '')
-const conns = computed<any[]>(() => Array.isArray(tel.value?.connections) ? tel.value.connections : [])
+const conns = computed<any[]>(() => Array.isArray(tel.value?.connections) ? tel.value.connections.filter((c: unknown) => !!c && typeof c === 'object' && !Array.isArray(c)) : [])
 const domainSearch = ref('')
+watch(id, () => { tel.value = {}; domainSearch.value = '' })
 const domainStats = computed<any[]>(() => Array.isArray(tel.value?.domain_stats) ? tel.value.domain_stats : [])
 const domainRoutes = computed(() => {
   const routes = new Map<string, Set<string>>()
@@ -288,9 +292,10 @@ watch(tab, (value) => {
 })
 
 usePolling(3000, async (_, signal) => {
+  const hostId = id.value
   try {
-    const { data } = await client.get(`/hosts/${id.value}/telemetry`, { signal })
-    tel.value = data || {}
+    const { data } = await client.get(`/hosts/${encodeURIComponent(hostId)}/telemetry`, { signal })
+    if (!signal.aborted && hostId === id.value) tel.value = data || {}
   } catch { /* keep last */ }
 }, () => ['monitor', 'domains', 'logs'].includes(tab.value))
 
@@ -304,8 +309,8 @@ async function loadDiagnostics() {
   } catch { diagnosticReports.value = [] }
 }
 
-function rate(bps: number) { return formatRate(bps || 0) }
-function bytes(b: number) { return formatBytes(b || 0) }
+function rate(bps: number) { return Number.isFinite(bps) && bps >= 0 ? formatRate(bps) : '—' }
+function bytes(b: number) { return Number.isSafeInteger(b) && b >= 0 ? formatBytes(b) : '—' }
 function routeFingerprint(stat: any) { return `${stat?.outbound || ''}\u0000${(stat?.chain || []).join('\u0000')}` }
 function domainRouteCount(domain: string) { return domainRoutes.value.get(domain)?.size || 0 }
 function routePath(stat: any) {

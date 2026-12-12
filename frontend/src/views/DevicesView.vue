@@ -10,6 +10,8 @@
       </div>
     </div>
 
+    <DeviceRollout v-if="auth.isAdmin && hostsStore.hosts.length" :hosts="hostsStore.hosts" />
+
     <!-- Platform and runtime are device metadata, not separate device types. -->
     <div class="filters mb-5">
       <div class="filter-row">
@@ -221,6 +223,7 @@ import { ref, computed } from 'vue'
 import Icon from '../components/Icon.vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from '../composables/i18n'
+import DeviceRollout from '../components/DeviceRollout.vue'
 import DeviceReceipts from '../components/DeviceReceipts.vue'
 import { usePolling } from '../composables/polling'
 import { useAuthStore } from '../stores/auth'

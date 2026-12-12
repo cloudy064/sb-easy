@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.journeyapps.barcodescanner.ScanContract
@@ -102,6 +103,7 @@ import io.sbeasy.android.core.EnrollmentUriParser
 import io.sbeasy.android.core.ManagedConfig
 import io.sbeasy.android.core.ManagedTransportPolicy
 import io.sbeasy.android.core.LocalRouting
+import io.sbeasy.android.core.AccessTransport
 import io.sbeasy.android.core.LocalRoutingGroup
 import io.sbeasy.android.core.LocalRoutingPolicy
 import io.sbeasy.android.core.LocalRoutingSnapshot
@@ -151,7 +153,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         ClientDiagnostics.info("MainActivity", "activity created app=${BuildConfig.VERSION_NAME}")
         enableEdgeToEdge()
-        if (savedInstanceState == null) acceptLaunchIntent(intent)
+        acceptLaunchIntent(intent, navigate = savedInstanceState == null)
         setContent {
             SbEasyApp(
                 initialDestination = incomingDestination.value,
@@ -183,8 +185,8 @@ class MainActivity : ComponentActivity() {
         acceptLaunchIntent(intent)
     }
 
-    private fun acceptLaunchIntent(intent: Intent?) {
-        incomingDestination.value = when (intent?.action) {
+    private fun acceptLaunchIntent(intent: Intent?, navigate: Boolean = true) {
+        if (navigate) incomingDestination.value = when (intent?.action) {
             SbEasyVpnService.ACTION_OPEN_PROXIES -> Destination.Proxies
             SubscriptionNotifications.OPEN_FEEDS -> Destination.Feeds
             else -> null
@@ -491,6 +493,7 @@ private fun ProxiesScreen(
     var editor by remember { mutableStateOf<LocalRoutingGroup?>(null) }
     var deleting by remember { mutableStateOf<LocalRoutingGroup?>(null) }
     var showHealth by remember { mutableStateOf(false) }
+    var editingNetwork by remember { mutableStateOf(false) }
     var editingPool by remember { mutableStateOf<String?>(null) }
     val health by CoreGraph.repository.health.collectAsStateWithLifecycle()
     var error by remember { mutableStateOf<String?>(null) }
@@ -578,7 +581,7 @@ private fun ProxiesScreen(
                 }
                 if (!blocked && selected != "direct") {
                     val latest = health.byGroup[tag]?.find { it.tag == selected }
-                    val target = group?.probeUrl?.let { android.net.Uri.parse(it).host } ?: "默认网址"
+                    val target = group?.probeUrl?.toUri()?.host ?: "默认网址"
                     val status = when {
                         latest == null -> "未检测"
                         latest.healthy -> "${latest.latencyMillis} ms"
@@ -597,6 +600,23 @@ private fun ProxiesScreen(
                     Text("编辑候选池（${(group?.automaticCandidates ?: policy.defaultAutomaticCandidates).size} 个节点）")
                 }
                 if (group == null) {
+                    if (automatic) {
+                        TextButton(onClick = { editingNetwork = true; error = null }, enabled = canEdit) {
+                            Text(if (policy.networkPreferences.enabled) "网络偏好 · 已启用" else "按 Wi-Fi 和移动网络选择节点")
+                        }
+                        if (policy.networkPreferences.enabled) {
+                            val wifi = policy.networkPreferences.wifi?.let { nodeLabel(it) } ?: "自动"
+                            val mobile = policy.networkPreferences.cellular?.let { nodeLabel(it) } ?: "自动"
+                            val current = when (health.transport) {
+                                AccessTransport.WIFI -> "上次检测使用 Wi-Fi"
+                                AccessTransport.CELLULAR -> "上次检测使用移动网络"
+                                else -> "其他网络沿用自动策略"
+                            }
+                            Text("Wi-Fi 首选 $wifi\n移动网络首选 $mobile\n$current", color = Muted, fontSize = 12.sp)
+                        }
+                    } else {
+                        Text("选择自动模式后可设置 Wi-Fi 和移动网络偏好。固定出口始终优先。", color = Muted, fontSize = 12.sp)
+                    }
                     Text("未命中服务分组且需要代理的流量", color = Muted, fontSize = 12.sp,
                         modifier = Modifier.padding(top = 8.dp))
                 } else {
@@ -669,6 +689,23 @@ private fun ProxiesScreen(
             busy = false
         }
     }
+    if (editingNetwork && policy.defaultOutbound == LocalRouting.AUTOMATIC) {
+        NetworkPreferenceEditor(policy.networkPreferences, routing.automaticGroups[routing.defaultTag].orEmpty(),
+            nodeLabel, busy, error, onDismiss = { if (!busy) editingNetwork = false }) { choices ->
+            scope.launch {
+                busy = true; error = null
+                runCatching {
+                    val current = CoreGraph.repository.routing.value.policy
+                    check(current != null && current.defaultOutbound == LocalRouting.AUTOMATIC) { "默认代理已变化，请重新设置" }
+                    CoreGraph.repository.updateLocalRouting(current.copy(networkPreferences = choices))
+                }.onSuccess {
+                    editingNetwork = false
+                    message = if (choices.enabled) "已保存网络偏好，检测通过后使用首选节点" else "已恢复自动选择"
+                }.onFailure { error = it.message }
+                busy = false
+            }
+        }
+    }
     editingPool?.let { id ->
         val target = policy.groups.firstOrNull { it.id == id }
         val currentFixed = target?.outbound ?: policy.defaultOutbound
@@ -680,7 +717,7 @@ private fun ProxiesScreen(
             scope.launch {
                 busy = true; error = null
                 val fresh = CoreGraph.repository.routing.value.policy ?: policy
-                val next = if (id == "default") fresh.copy(defaultOutbound = LocalRouting.AUTOMATIC, defaultAutomaticCandidates = candidates) else fresh.copy(groups = fresh.groups.map {
+                val next = if (id == "default") fresh.withDefaultCandidates(candidates) else fresh.copy(groups = fresh.groups.map {
                     if (it.id == id) it.copy(outbound = LocalRouting.AUTOMATIC, automaticCandidates = candidates) else it
                 })
                 runCatching { CoreGraph.repository.updateLocalRouting(next.copy(health = next.health.copy(enabled = true))) }.onSuccess { editingPool = null; message = "自动候选池已保存" }.onFailure { error = it.message }

@@ -20,3 +20,10 @@ test('old failures do not get attributed to the new draft', () => {
   assert.equal(progress(failed), 'failed')
   assert.equal(progress(failed, 'B'), 'waiting')
 })
+
+test('last report and last success must not predate delivery', () => {
+  const row = { ...active, target_since: 31, status_at: 32 }
+  assert.equal(progress(row), 'received')
+  assert.equal(progress({ ...row, status_at: 29, last_error: 'old error' }), 'received')
+  assert.equal(progress({ ...row, applied_at: 32 }), 'applied')
+})

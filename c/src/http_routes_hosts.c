@@ -261,6 +261,32 @@ done:
     return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
+/* The only allowed query is one positive decimal id. No config content in URLs.
+ * Restoring is a normal version-checked PUT to the existing config endpoint. */
+static int handle_config_history(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
+    if (sb_require_admin(req, err) != 0) return -1;
+    int64_t id = 0;
+    if (req->query && *req->query) {
+        const char *p = req->query;
+        if (strncmp(p, "id=", 3) || !p[3] || strlen(p + 3) > 18 ||
+            strspn(p + 3, "0123456789") != strlen(p + 3) || (id = strtoll(p + 3, NULL, 10)) < 1)
+            return sb_fail(err, SB_ERR_VALIDATION, "Expected a positive history id");
+    }
+    const char *host_id = req->param_count ? route_param(req) : NULL;
+    if (host_id) {
+        sb_host host;
+        sb_host_init(&host);
+        int rc = sb_http_require_host(req->server, host_id, &host, err);
+        sb_host_free(&host);
+        if (rc != 0) return -1;
+    }
+    sbj *out = sb_store_config_history(req->server->store, host_id, id, err);
+    if (!out) return -1;
+    sb_resp_header(resp, "Cache-Control", "no-store");
+    sb_resp_json(resp, 200, out);
+    return 0;
+}
+
 /* GET/PUT /api/config/default: shared profile with optimistic timestamp CAS. */
 static int handle_default_config(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_database *db = sb_store_database(req->server->store);
@@ -1025,14 +1051,15 @@ static int handle_config_state(sb_http_req *req, sb_http_resp *resp, sb_err *err
     state = host_config_state(req->server, &host, agent, body, err);
     if (!state) goto done;
 
-    /* A device can change just its selector or routing settings without changing
-     * the rendered JSON. Keep the legacy download hash when there are no such
-     * settings. Otherwise hash both complete JSON objects in a fixed order. */
+    /* Confirm the revision, even when an explicit override matches the
+     * inherited value or a rollback restores identical bytes. The legacy
+     * /config endpoint continues to hash the exact downloaded body. */
     char *text = sbj_dump(sbj_get(state, "config"), 2);
     const sbj *settings = sbj_get(state, "agent_settings");
-    if (sbj_obj_len(settings)) {
+    int64_t revision = sbj_get_int(state, "patch_version", 0);
+    if (revision || sbj_obj_len(settings)) {
         char *extra = sbj_dump(settings, -1);
-        char *both = sb_asprintf("%s\n%s", text, extra);
+        char *both = sb_asprintf("%s\n%s\n%lld", text, extra, (long long)revision);
         free(text); free(extra); text = both;
     }
     char *etag = sb_config_etag(host.id, text, req->server->opts.config_hash_seed);
@@ -1442,6 +1469,7 @@ static int handle_host_capture(sb_http_req *req, sb_http_resp *resp, sb_err *err
 void sb_http_register_hosts_routes(sb_http_server *srv) {
     sb_http_route(srv, "GET", "/api/agent/android-update/{abis}", sb_http_android_update);
     sb_http_route(srv, "GET,PUT", "/api/config/default", handle_default_config);
+    sb_http_route(srv, "GET", "/api/config/default/history", handle_config_history);
     sb_http_route(srv, "POST", "/api/agent/captures/{digest}", handle_agent_capture);
     sb_http_route(srv, "GET", "/api/hosts/{id}/captures", handle_host_captures);
     sb_http_route(srv, "GET,DELETE", "/api/hosts/{id}/captures/{digest}", handle_host_capture);
@@ -1467,6 +1495,7 @@ void sb_http_register_hosts_routes(sb_http_server *srv) {
     sb_http_route(srv, "GET", "/api/hosts/{id}/config", handle_host_config);
     sb_http_route(srv, "GET,PUT", "/api/hosts/{id}/config-state", handle_config_state);
     sb_http_route(srv, "GET", "/api/hosts/{id}/wg-config", handle_host_wg_config);
+    sb_http_route(srv, "GET", "/api/hosts/{id}/config-history", handle_config_history);
     sb_http_route(srv, "GET", "/api/hosts/{id}/token", handle_host_token);
     sb_http_route(srv, "POST", "/api/hosts/{id}/rotate-token", handle_rotate_host_token);
     sb_http_route(srv, "POST", "/api/devices/{id}/enrollment-codes", handle_create_device_enrollment);

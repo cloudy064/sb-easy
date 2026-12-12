@@ -155,8 +155,6 @@ class ControlPlaneClient(context: Context) : AgentControlPlane {
             val capabilities = connectivity.getNetworkCapabilities(network)
             networks.put(
                 JSONObject()
-                    .put("network", network.toString())
-                    .put("interface", connectivity.getLinkProperties(network)?.interfaceName ?: JSONObject.NULL)
                     .put("transport", transports(capabilities))
                     .put("validated", capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
                     .put("metered", capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false),
@@ -170,7 +168,7 @@ class ControlPlaneClient(context: Context) : AgentControlPlane {
                     .put("power_save", power.isPowerSaveMode)
                     .put("battery_exempt", power.isIgnoringBatteryOptimizations(appContext.packageName))
             })
-            .put("active_network", connectivity.activeNetwork?.toString() ?: JSONObject.NULL)
+            .put("active_network", connectivity.activeNetwork?.let { transports(connectivity.getNetworkCapabilities(it)) } ?: JSONObject.NULL)
             .put("underlying_networks", networks)
     }
 
@@ -282,8 +280,7 @@ class ControlPlaneClient(context: Context) : AgentControlPlane {
 
     private fun networkLabel(network: Network): String {
         val capabilities = connectivity.getNetworkCapabilities(network)
-        return "network=$network interface=${connectivity.getLinkProperties(network)?.interfaceName ?: "unknown"} " +
-            "transport=${transports(capabilities)} validated=${capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}"
+        return "transport=${transports(capabilities)} validated=${capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}"
     }
 
     private fun transports(capabilities: NetworkCapabilities?): String = buildList {

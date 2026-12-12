@@ -297,3 +297,126 @@ TEST(shared_default_keeps_tailscale_identity_per_device_without_wireguard_provis
     REQUIRE(r.status == 200); CHECK(tailscale_endpoint(sbj_get(r.json, "base")) == NULL);
     sb_test_response_free(&r); sb_host_free(&host); sb_host_free(&created); sb_test_server_stop(&t);
 }
+
+TEST(config_history_admin_only_scope_metadata_and_recovery) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    sb_database *db = sb_store_database(t.store); sb_err err = {0}; sb_test_response r = {0};
+    const char *shared = "/api/config/default/history", *device = "/api/hosts/self/config-history";
+    sb_test_request_ex(&t, "GET", "/api/config/default", NULL, NULL, NULL, &r);
+    REQUIRE(r.status == 200);
+    sbj *before = sbj_clone(sbj_get(r.json, "profile"));
+    int64_t initial = sbj_get_int(r.json, "base_version", -1);
+    sb_test_response_free(&r);
+
+    REQUIRE(sb_database_execute(db,
+        "UPDATE config_profiles SET name='New name' WHERE id='default';"
+        "UPDATE config_profiles SET name=name WHERE id='default';"
+        "UPDATE config_profiles SET name='Another profile' WHERE id='android-client';"
+        "INSERT INTO hosts(id,name) VALUES ('other','Other');"
+        "INSERT INTO device_config_sync(host_id) VALUES ('self'),('other');"
+        "UPDATE device_config_sync SET patch_version=10,patch='{\"key\":\"private-setting\"}' WHERE host_id='self';"
+        "UPDATE device_config_sync SET patch_version=11,agent_settings='{\"a\":true}' WHERE host_id='self';"
+        "UPDATE device_config_sync SET patch_version=12,patch='{}',agent_settings='{}' WHERE host_id='self';"
+        "UPDATE device_config_sync SET base_seen_version=2,patch=patch;"
+        "UPDATE device_config_sync SET patch_version=13,agent_settings='{\"x\":1}' WHERE host_id='other';",
+        &err) == 0);
+    char *viewer = sb_test_token(&t, "ignored", "history-viewer", "viewer");
+    char *operator = sb_test_token(&t, "ignored", "history-operator", "operator");
+    REQUIRE(viewer && operator);
+    const char *paths[] = {shared, device};
+    for (size_t i = 0; i < 2; ++i) {
+        const char *tokens[] = {"", "legacy-self-token", viewer, operator};
+        for (size_t j = 0; j < 4; ++j) {
+            sb_test_request_ex(&t, "GET", paths[i], NULL, tokens[j], NULL, &r);
+            CHECK_EQ_INT(r.status, j < 2 ? 401 : 403);
+            sb_test_response_free(&r);
+        }
+    }
+    free(viewer); free(operator);
+    sb_test_request_ex(&t, "GET", shared, NULL, NULL, NULL, &r);
+    REQUIRE(r.status == 200); CHECK_STR(r.cache_control, "no-store");
+    REQUIRE(sbj_arr_len(r.json) == 1);
+    const sbj *item = sbj_arr_at(r.json, 0);
+    CHECK_EQ_INT(sbj_obj_len(item), 3);
+    CHECK_EQ_INT(sbj_get_int(item, "version", 0), initial);
+    CHECK(sbj_get_int(item, "saved_at", 0) > 1000000000000LL);
+    long long id = sbj_get_int(item, "id", -1);
+    sb_test_response_free(&r);
+    char *path = sb_asprintf("%s?id=%lld", shared, id);
+    sb_test_request_ex(&t, "GET", path, NULL, NULL, NULL, &r); free(path);
+    REQUIRE(r.status == 200); CHECK_STR(r.cache_control, "no-store");
+    CHECK(sbj_equal(before, sbj_get(r.json, "profile"))); sbj_free(before);
+    sb_test_response_free(&r);
+
+    sb_test_request_ex(&t, "GET", device, NULL, NULL, NULL, &r);
+    REQUIRE(r.status == 200); CHECK_STR(r.cache_control, "no-store");
+    REQUIRE(sbj_arr_len(r.json) == 3); CHECK(!strstr(r.body, "private-setting"));
+    CHECK_EQ_INT(sbj_get_int(sbj_arr_at(r.json, 2), "version", -1), 0);
+    CHECK_EQ_INT(sbj_get_int(sbj_arr_at(r.json, 1), "version", -1), 10);
+    CHECK_EQ_INT(sbj_get_int(sbj_arr_at(r.json, 0), "version", -1), 11);
+    id = sbj_get_int(sbj_arr_at(r.json, 0), "id", -1);
+    sb_test_response_free(&r);
+    const char *other[] = {shared, "/api/hosts/other/config-history"};
+    for (size_t i = 0; i < 2; ++i) {
+        path = sb_asprintf("%s?id=%lld", other[i], id);
+        sb_test_request_ex(&t, "GET", path, NULL, NULL, NULL, &r); free(path);
+        CHECK_EQ_INT(r.status, 404); CHECK(!strstr(r.body, "private-setting")); sb_test_response_free(&r);
+    }
+    const char *bad[] = {"id=", "id=-1", "id=0", "id=1%00", "id=1&id=2", "id=99999999999999999999"};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        path = sb_asprintf("%s?%s", device, bad[i]);
+        sb_test_request_ex(&t, "GET", path, NULL, NULL, NULL, &r); free(path);
+        CHECK_EQ_INT(r.status, 400); sb_test_response_free(&r);
+    }
+    path = sb_asprintf("%s?id=%lld", device, id);
+    sb_test_request_ex(&t, "GET", path, NULL, NULL, NULL, &r); free(path);
+    REQUIRE(r.status == 200); CHECK_STR(r.cache_control, "no-store");
+    sbj *old = sbj_clone(r.json); CHECK(!sbj_has(old, "base") && !sbj_has(old, "config"));
+    CHECK_STR(sbj_get_str(sbj_get(old, "patch"), "key", ""), "private-setting");
+    CHECK(sbj_get_bool(sbj_get(old, "agent_settings"), "a", false)); sb_test_response_free(&r);
+    sb_test_request_ex(&t, "GET", "/api/hosts/self/config-state", NULL, NULL, NULL, &r);
+    REQUIRE(r.status == 200);
+    sbj *write = request_body(r.json, "{}");
+    sbj_set(write, "patch", sbj_clone(sbj_get(old, "patch")));
+    sbj_set(write, "agent_settings", sbj_clone(sbj_get(old, "agent_settings")));
+    sb_test_response_free(&r);
+    char *body = sbj_dump(write, -1); sbj_free(write);
+    sb_test_request_ex(&t, "PUT", "/api/hosts/self/config-state", body, NULL, NULL, &r);
+    REQUIRE(r.status == 200); CHECK(sbj_get_int(r.json, "patch_version", 0) > 12);
+    CHECK(sbj_equal(sbj_get(old, "patch"), sbj_get(r.json, "patch")));
+    CHECK(sbj_equal(sbj_get(old, "agent_settings"), sbj_get(r.json, "agent_settings")));
+    sbj_free(old); sb_test_response_free(&r);
+    sb_test_request_ex(&t, "PUT", "/api/hosts/self/config-state", body, NULL, NULL, &r);
+    CHECK_EQ_INT(r.status, 409); free(body); sb_test_response_free(&r);
+    sb_test_server_stop(&t);
+}
+
+TEST(config_history_retention_cascade_and_transaction_rollback) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    sb_database *db = sb_store_database(t.store); sb_err err = {0};
+    REQUIRE(sb_database_execute(db,
+        "INSERT INTO hosts(id,name) VALUES('removed','Removed');"
+        "INSERT INTO device_config_sync(host_id) VALUES('removed'),('self');"
+        "UPDATE device_config_sync SET patch='{\"a\":1}' WHERE host_id='self';", &err) == 0);
+    for (int i = 0; i < 23; ++i) {
+        REQUIRE(sb_database_execute(db,
+            "UPDATE config_profiles SET name=name||'!' WHERE id='default';"
+            "UPDATE device_config_sync SET patch_version=patch_version+1,patch=json_object('v',patch_version+1)"
+            " WHERE host_id='removed';", &err) == 0);
+    }
+    REQUIRE(sb_database_execute(db,
+        "BEGIN; UPDATE device_config_sync SET patch='{}' WHERE host_id='removed'; ROLLBACK;", &err) == 0);
+    sbj *rows = sb_store_config_history(t.store, "removed", 0, &err);
+    REQUIRE(sbj_arr_len(rows) == 20);
+    CHECK_EQ_INT(sbj_get_int(sbj_arr_at(rows, 0), "version", -1), 22);
+    CHECK_EQ_INT(sbj_get_int(sbj_arr_at(rows, 19), "version", -1), 3);
+    sbj_free(rows);
+    REQUIRE(sb_store_delete_host(t.store, "removed", &err) == 0);
+    rows = sb_store_config_history(t.store, "removed", 0, &err);
+    CHECK(sbj_is_array(rows) && !sbj_arr_len(rows)); sbj_free(rows);
+    rows = sb_store_config_history(t.store, "self", 0, &err);
+    CHECK_EQ_INT(sbj_arr_len(rows), 1); sbj_free(rows);
+    rows = sb_store_config_history(t.store, NULL, 0, &err);
+    CHECK_EQ_INT(sbj_arr_len(rows), 20); sbj_free(rows);
+    sb_test_server_stop(&t);
+}

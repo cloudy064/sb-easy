@@ -292,6 +292,9 @@ int sb_store_update_profile(sb_store *s, const sb_config_profile *profile,
 int sb_store_update_profile_at_version(sb_store *s, const sb_config_profile *profile,
                                        int64_t expected_version, sb_config_profile *out, sb_err *err);
 int sb_store_delete_profile(sb_store *s, const char *id, sb_err *err);
+/* A NULL host selects the shared Default. id=0 lists metadata only.
+ * Details are raw editable sources and must be restricted to administrators. */
+sbj *sb_store_config_history(sb_store *s, const char *host_id, int64_t id, sb_err *err);
 
 int sb_store_list_hosts(sb_store *s, sb_host_vec *out, sb_err *err);
 int sb_store_list_hosts_for_user(sb_store *s, const char *user_id, sb_host_vec *out, sb_err *err);

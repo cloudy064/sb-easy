@@ -1,5 +1,13 @@
 # sb-easy Windows service and local web management
 
+## 0.9.0 development version
+
+The tray shows current status and the default outbound. Right-click to connect,
+disconnect or select a node from the editable default group. The menu lists up
+to 24 candidates. Use the local web page for the full list. Health checks can
+target different HTTPS addresses per group. Automatic groups retry failed
+outbounds and verify switches. Fixed groups keep their selected outbound.
+
 ## 0.8.2 tray activation
 
 Clicking or double-clicking the tray icon opens the local management page once.
@@ -66,7 +74,7 @@ From PowerShell with Visual Studio C tools, Python 3.10+, OpenSSL and Node.js:
 ```
 
 WiX 5.0.2 and its `WixToolset.UI.wixext/5.0.2` extension are required to package
-the service installer. The result is `build/sb-easy-0.8.2-windows-x64.msi`, plus
+the service installer. The result is `build/sb-easy-0.9.0-windows-x64.msi`, plus
 a portable ZIP. `windows/ui` is now browser UI source, also shared by optional
 plugin bundles; it is not a WebView2 desktop client. The native HTTP tests cover
 authorization, foreign-origin rejection, file boundaries and RPC transport.
@@ -78,21 +86,16 @@ it refuses to touch an existing installation or device data.
 The following records the previously published WebView2 preview. Its desktop
 window, WebView2 setup and screenshot smoke instructions do not apply to 0.8.0.
 
-### 0.7.0 unsigned development preview
+### Development identity and published preview
 
 The application version comes from `development.windows.version` in
-[`config/client-releases.json`](../config/client-releases.json); the core version
-comes from [`config/runtime-versions.json`](../config/runtime-versions.json).
-The current source builds application **0.7.0** with sing-box **1.14.3**. Unsigned
-development binaries report `0.7.0-dev`; their ZIP/MSI filenames use `0.7.0` and
-their numeric PE version is `0.7.0.0`. Packaging rejects stale or mixed identities.
-The private UI package's npm metadata is not the application version: the UI
-displays the version reported by its connected service.
+[`config/client-releases.json`](../config/client-releases.json). The source builds
+**0.9.0** with sing-box **1.14.3**. Unsigned development binaries report
+`0.9.0-dev`. The local page uses the version reported by its service.
 
-The [1.1.0 development preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.1) provides **0.7.0 unsigned ZIP/MSI**
-packages with sing-box **1.14.3**, built and tested on the native GitHub Windows
-runner. Publisher signing and full desktop/network/driver acceptance remain
-pending; the preview is not a production-trusted updater release.
+The [Windows 0.8.2 preview](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.8.2-preview.1)
+provides unsigned ZIP and MSI packages with the tray activation fix.
+The 0.9.0 controls require a new build.
 The signed updater and signed extension catalog require 0.7.0 or later; install
 the first trusted updater-capable build manually when it becomes available.
 

@@ -1,5 +1,6 @@
 package io.sbeasy.android.libbox
 
+import io.sbeasy.android.core.AccessTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -11,6 +12,7 @@ internal data class UnderlyingNetwork(
     val interfaceName: String,
     val interfaceIndex: Int,
     val linkSignature: String,
+    val transport: AccessTransport = AccessTransport.OTHER,
 )
 
 internal data class NetworkCandidate(

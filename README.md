@@ -21,16 +21,18 @@ diagnostics, see [local runtime notes](docs/local-runtime.md).
 The server, Linux agent and Windows native application use C11. The retired
 Rust and C++ implementations remain available in Git history.
 
-The current source targets the C server/agent **1.1.0**, Android **1.4.1 (30)**,
-Windows **0.8.0** (service, tray and local browser UI), Linux Desktop **0.1.0**, and macOS/iOS/tvOS **0.1.0 (1)**,
-using sing-box **1.14.3**.
-Android 1.4.1 adds an in-app update check. Managed devices ask their center to select the GitHub Release asset for their CPU. The phone downloads and verifies the APK. [Android 1.4.1 downloads](https://github.com/cloudy064/sb-easy/releases/tag/android-v1.4.1)
+The development versions are C server and Agent **1.2.0**, Android **1.5.0 (32)**,
+Windows **0.9.0**, Linux Desktop **0.1.1**, and macOS/iOS/tvOS **0.1.0 (1)**,
+using sing-box **1.14.3**. See the [device guide](docs/device-tools.md)
+and [configuration rollout and recovery guide](docs/config-sync.md).
 
-The [1.1.0 development preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.1) provides Android 1.4.0 test-signed APKs,
-Windows 0.7.0 unsigned ZIP/MSI packages and a Linux Desktop 0.1.0 unsigned Debian 12 amd64 DEB,
-with corresponding source, third-party notices and SHA-256 checksums.
-Apple clients are supplied as source only. Native device, desktop-session and
-production-signing acceptance is still incomplete; this is not a stable release.
+The manual download page offers separate regular and preview channels.
+[Android 1.4.1](https://github.com/cloudy064/sb-easy/releases/tag/android-v1.4.1)
+uses a test certificate. The verified previews include
+[Windows 0.8.2](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.8.2-preview.1)
+and [Android 1.4.2 and Linux 0.1.1](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.2).
+Windows and Linux preview packages are unsigned. Apple clients are source only.
+[Refresh the verified download list](docs/client-releases.md) after publishing.
 
 Build identities and the verified download inventory are maintained in
 [config/client-releases.json](config/client-releases.json); core revisions,
@@ -155,6 +157,8 @@ selector-group node switching, edits server-owned
 device settings with a durable offline queue, and queues refresh/reload/restart operations
 without exposing the Agent token. The route test opens a short-lived connection
 to report the actual sing-box rule, selector chain and final proxy/direct decision.
+The diagnostic page separately checks for a website response with a proxied HEAD
+request, without browser credentials, query parameters or redirects.
 The configuration page loads raw JSON on demand, edits device patches and resolves
 concurrent server/client changes. The panel's device configuration page exposes
 the same patch; the Default editor checks the version before saving.

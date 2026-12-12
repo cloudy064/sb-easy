@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import io.sbeasy.android.core.ClientDiagnostics
+import io.sbeasy.android.core.AccessTransport
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import java.net.NetworkInterface
 
@@ -61,11 +62,11 @@ internal class UnderlyingNetworkMonitor(
             }
             override fun onAvailable(network: Network) = update {
                 networks.putIfAbsent(network, Facts())
-                ClientDiagnostics.info(TAG, "network available: network=$network")
+                ClientDiagnostics.info(TAG, "network available")
             }
             override fun onLost(network: Network) = update {
                 networks.remove(network)
-                ClientDiagnostics.warn(TAG, "network lost: network=$network")
+                ClientDiagnostics.warn(TAG, "network lost")
             }
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = update {
                 networks[network]?.capabilities = capabilities
@@ -75,7 +76,7 @@ internal class UnderlyingNetworkMonitor(
             }
             override fun onBlockedStatusChanged(network: Network, blocked: Boolean) = update {
                 networks[network]?.blocked = blocked
-                ClientDiagnostics.info(TAG, "network blocked status: network=$network blocked=$blocked")
+                ClientDiagnostics.info(TAG, "network blocked status=$blocked")
             }
         }
         callback = events
@@ -158,14 +159,14 @@ internal class UnderlyingNetworkMonitor(
                 links.dnsServers.map { it.hostAddress.orEmpty() }.sorted().joinToString(),
                 links.routes.map { it.toString() }.sorted().joinToString(),
             ).joinToString(";")
-            val priority = when {
-                caps!!.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 30
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 20
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 10
-                else -> 0
+            val (priority, transport) = when {
+                caps!!.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 30 to AccessTransport.WIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 20 to AccessTransport.OTHER
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 10 to AccessTransport.CELLULAR
+                else -> 0 to AccessTransport.OTHER
             }
             NetworkCandidate(
-                UnderlyingNetwork(network.networkHandle, name, index, signature),
+                UnderlyingNetwork(network.networkHandle, name, index, signature, transport),
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED), priority, facts.blocked,
             )
         }
@@ -182,7 +183,7 @@ internal class UnderlyingNetworkMonitor(
         published = selected
         listener?.updateDefaultInterface(selected?.interfaceName.orEmpty(), selected?.interfaceIndex ?: -1, false, false)
         if (changed) {
-            ClientDiagnostics.info(TAG, "selected underlying network: handle=${selected?.handle} interface=${selected?.interfaceName}")
+            ClientDiagnostics.info(TAG, "underlying network changed")
             onDefaultNetworkChanged(selected)
         }
     }

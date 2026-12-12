@@ -181,17 +181,13 @@ static void read_status(sbw_tray_view *view, sbw_local_web_rpc rpc, void *user) 
         }
         sbj_free(config);
         if (next.editable) {
-            /* The catalog can contain thousands of nodes and rules. Only
-             * inspect again after a config change or a failed first read. */
-            if (view->count && !strcmp(next.etag, view->etag)) {
-                memcpy(next.nodes, view->nodes, sizeof next.nodes);
-                next.count = view->count; next.more = view->more;
-            } else {
-                sbj *inspection = tray_call(rpc, user, "config.inspect", NULL);
-                if (!sbj_get_bool(inspection, "routing_warning", false))
-                    read_nodes(&next, sbj_get(inspection, "active"));
-                sbj_free(inspection);
-            }
+            /* A managed ETag covers neither local subscriptions nor access
+             * to the catalog. Refresh both on each poll and before a switch. */
+            sbj *inspection = tray_call(rpc, user, "config.inspect", NULL);
+            if (!sbj_get_bool(inspection, "routing_warning", false))
+                read_nodes(&next, sbj_get(inspection, "active"));
+            sbj_free(inspection);
+            next.editable = next.count > 0;
         }
     }
     *view = next;

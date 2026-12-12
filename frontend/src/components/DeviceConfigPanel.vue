@@ -9,6 +9,7 @@
     <p v-if="state" class="text-xs text-muted">{{ zh ? '基础版本' : 'Base version' }}: {{ state.base_version }} · {{ zh ? '设备版本' : 'Device version' }}: {{ state.patch_version }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="state">
+      <ConfigHistory :host-id="hostId" :disabled="busy || !!latest || dirty" @restored="refresh" />
       <label>{{ zh ? '设备 patch' : 'Device patch' }}<textarea v-model="draft" spellcheck="false" rows="12" :disabled="busy" /></label>
       <p class="text-xs text-muted">{{ zh ? 'null 删除字段；从 patch 移除字段恢复继承。数组整体替换，可增删列表项；覆盖后的列表不再合并默认列表。' : 'null deletes a field; removing it from the patch restores inheritance. Arrays replace the entire list, including additions and removals.' }}</p>
       <details v-if="runtimeSettings"><summary>{{ zh ? '设备运行设置' : 'Device runtime settings' }}</summary><textarea v-model="settingsDraft" spellcheck="false" rows="8" :disabled="busy" /></details>
@@ -32,6 +33,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import ConfigHistory from './ConfigHistory.vue'
 import client from '../api/client'
 import { useI18n } from '../composables/i18n'
 
@@ -57,6 +59,8 @@ const error = ref('')
 let generation = 0
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
 
+const dirty = computed(() => !!state.value && (draft.value !== pretty(state.value.patch) || settingsDraft.value !== pretty(state.value.agent_settings)))
+
 function accept(value: ConfigState) {
   state.value = value
   latest.value = null
@@ -71,7 +75,7 @@ async function refresh() {
   try {
     const { data } = await client.get<ConfigState>(`/hosts/${encodeURIComponent(props.hostId)}/config-state`)
     if (requested !== generation) return
-    if (state.value && (draft.value !== pretty(state.value.patch) || settingsDraft.value !== pretty(state.value.agent_settings))) {
+    if (state.value && dirty.value) {
       if (data.base_version !== state.value.base_version || data.patch_version !== state.value.patch_version) latest.value = data
     } else accept(data)
   } catch (e: any) {

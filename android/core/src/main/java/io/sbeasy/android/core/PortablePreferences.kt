@@ -77,7 +77,8 @@ object PreferencesPayload {
 
     private fun readRouting(json: JSONObject?): LocalRoutingPolicy? {
         if (json == null) return null
-        keys(json, setOf("schema_version", "default_outbound", "default_automatic_candidates", "health", "preset_revision", "groups"))
+        val fields = setOf("schema_version", "default_outbound", "default_automatic_candidates", "health", "preset_revision", "groups")
+        keys(json, if (json.has("network_preferences")) fields + "network_preferences" else fields)
         require(json.opt("schema_version") == 2) { "不支持的路由偏好版本" }
         keys(json.getJSONObject("health"), setOf("enabled", "probe_url", "interval_seconds", "timeout_millis", "tolerance_millis", "selection"))
         val rows = json.getJSONArray("groups")

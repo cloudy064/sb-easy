@@ -149,8 +149,59 @@ async function main() {
     await modal.locator('.json-err').waitFor()
     assert.equal(await modal.locator('input').first().inputValue(), 'Unsaved local default draft')
     assert.equal((await api('/config/default')).profile.name, 'Concurrent server default')
+    await page.goto(origin + '/profiles')
+    page.on('dialog', dialog => dialog.accept())
+    async function restorePrevious(history) {
+      await history.getByRole('button', { name: 'Version history' }).click()
+      const revisions = history.getByRole('combobox')
+      await revisions.locator('option').nth(1).waitFor({ state: 'attached' })
+      await revisions.selectOption({ index: 1 })
+      await history.getByRole('button', { name: 'Restore this version' }).click()
+      await history.getByText(/Restored on the server/).waitFor()
+    }
+    await restorePrevious(defaultCard.locator('.revisions'))
+    assert.equal((await api('/config/default')).profile.name, 'Shared default browser fixture')
+
+    // Verify a real two-device rollout: a pilot must report success before
+    // the next batch. Preserve the other device's existing settings.
+    const other = await api('/hosts', { name: 'Second rollout fixture', profile_id: 'default', capabilities: { runs_singbox: false } })
+    const otherEndpoint = '/hosts/' + other.id + '/config-state'
+    const original = await api(otherEndpoint)
+    await api(otherEndpoint, { base_version: original.base_version, patch_version: original.patch_version,
+      patch: { log: { timestamp: true } }, agent_settings: { fixture: { keep: 5 } } }, 'PUT')
+    await page.goto(origin + '/devices')
+    const rollout = page.locator('.rollout')
+    await rollout.locator('summary').first().click()
+    await rollout.getByRole('combobox').first().selectOption(host.id)
+    await rollout.getByRole('checkbox', { name: 'Second rollout fixture', exact: true }).check()
+    await rollout.locator('textarea').fill('{"log":{"level":"error"}}')
+    await rollout.getByText('Preview changes', { exact: true }).click()
+    await rollout.getByRole('button', { name: /Apply to pilot/ }).click()
+    const proceed = rollout.getByRole('button', { name: /Apply next batch/ })
+    await proceed.waitFor()
+    assert(await proceed.isDisabled())
+    assert.deepEqual((await api(otherEndpoint)).patch, { log: { timestamp: true } })
+    const trial = await agent('config-state')
+    assert.equal(trial.patch.log.level, 'error')
+    await agent('status', { singbox_running: true, config_etag: trial.etag })
+    await rollout.getByText('Refresh status', { exact: true }).click()
+    await proceed.click()
+    await rollout.getByText('End session', { exact: true }).click()
+    const applied = await api(otherEndpoint)
+    assert.deepEqual(applied.patch, { log: { level: 'error', timestamp: true } })
+    assert.deepEqual(applied.agent_settings, { fixture: { keep: 5 } })
+    await page.goto(origin + '/devices/' + other.id)
+    await restorePrevious(page.locator('.sync-panel .revisions'))
+    const restored = await api(otherEndpoint)
+    assert.deepEqual(restored.patch, { log: { timestamp: true } })
+    // A repeated payload must get a fresh receipt. Previous success cannot
+    // release the next batch when the sequence is A -> B -> A.
+    const repeated = await api(otherEndpoint, { base_version: restored.base_version, patch_version: restored.patch_version,
+      patch: applied.patch, agent_settings: applied.agent_settings }, 'PUT')
+    assert.deepEqual(repeated.config, applied.config)
+    assert.notEqual(repeated.etag, applied.etag)
     assert.deepEqual(errors, [])
-    console.log('PASS shared-default/Tailscale enrollment, panel patch save/conflict/reset and default-editor version checks')
+    console.log('PASS enrollment, patch conflicts, device receipts, command acknowledgement, guarded rollout and both history restores')
   } finally {
     if (browser) await browser.close()
     if (child.exitCode === null) { const exited = once(child, 'exit'); child.kill('SIGTERM'); await exited }

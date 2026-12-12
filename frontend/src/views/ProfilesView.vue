@@ -24,6 +24,7 @@
           </div>
         </div>
         <p class="profile-summary text-xs text-muted">{{ summarize(p) }}</p>
+        <ConfigHistory v-if="p.id === 'default'" :disabled="editor.open" @restored="store.fetchProfiles()" />
       </article>
     </div>
 
@@ -162,6 +163,7 @@ import { useI18n } from '../composables/i18n'
 import { useHostsStore } from '../stores/hosts'
 import { useProxyNodesStore } from '../stores/proxyNodes'
 import client from '../api/client'
+import ConfigHistory from '../components/ConfigHistory.vue'
 import RulesEditor from '../components/RulesEditor.vue'
 import type { ConfigProfile } from '../types'
 

@@ -1,5 +1,6 @@
 package io.sbeasy.android.libbox
 
+import io.sbeasy.android.core.AccessTransport
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -12,8 +13,8 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NetworkHandoverTest {
-    private fun wifi(id: Long, links: String = "address=192.168.1.2") = UnderlyingNetwork(id, "wlan0", 25, links)
-    private fun cellular() = UnderlyingNetwork(113, "rmnet_data3", 24, "mobile")
+    private fun wifi(id: Long, links: String = "address=192.168.1.2") = UnderlyingNetwork(id, "wlan0", 25, links, AccessTransport.WIFI)
+    private fun cellular() = UnderlyingNetwork(113, "rmnet_data3", 24, "mobile", AccessTransport.CELLULAR)
 
     @Test fun `watchdog can force recovery on an unchanged network`() = runTest {
         var calls = 0
@@ -54,6 +55,20 @@ class NetworkHandoverTest {
         handover.changed(cellular()); runCurrent(); advanceTimeBy(400)
         handover.changed(wifi(108)); runCurrent(); advanceTimeBy(1_200); runCurrent()
         assertEquals(listOf(wifi(108)), calls)
+    }
+
+    @Test fun `only a settled transport can trigger the next round of proxy selection`() = runTest {
+        val stable = mutableListOf<AccessTransport>()
+        val handover = NetworkHandover(this) { network, _ -> stable.add(network.transport); true }
+        handover.changed(wifi(107)); advanceTimeBy(1_200); runCurrent()
+        handover.changed(cellular()); advanceTimeBy(400)
+        handover.changed(wifi(108)); advanceTimeBy(400)
+        handover.changed(cellular()); advanceTimeBy(1_199); runCurrent()
+        assertTrue(handover.pending)
+        assertEquals(listOf(AccessTransport.WIFI), stable)
+        advanceTimeBy(1); runCurrent()
+        assertFalse(handover.pending)
+        assertEquals(listOf(AccessTransport.WIFI, AccessTransport.CELLULAR), stable)
     }
 
     @Test fun `two wifi networks with the same interface are distinct handovers`() = runTest {

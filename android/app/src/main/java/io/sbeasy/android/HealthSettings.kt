@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.sbeasy.android.core.AutomaticSelection
 import io.sbeasy.android.core.HealthPolicy
+import io.sbeasy.android.core.NetworkPreferences
 import io.sbeasy.android.core.ProxyItemSnapshot
 
 @Composable
@@ -100,4 +101,38 @@ internal fun AutomaticPoolEditor(name: String, initial: List<String>, nodes: Lis
         }
     }, confirmButton = { TextButton(onClick = { onSave(selected.toList()) }, enabled = !busy && selected.isNotEmpty() && selected.size <= 32) { Text("使用此候选池") } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } })
+}
+
+@Composable
+internal fun NetworkPreferenceEditor(
+    initial: NetworkPreferences, candidates: List<String>, label: NodeLabels, busy: Boolean,
+    error: String?, onDismiss: () -> Unit, onSave: (NetworkPreferences) -> Unit,
+) {
+    var choices by remember(initial, candidates) { mutableStateOf(initial.retain(candidates)) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("默认代理的网络偏好") }, text = {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                Text("仅在自动模式下生效。切网后优先使用检测通过的首选节点。首选不可用时，仍在默认候选池内选择。固定分组保持原出口。",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (initial != initial.retain(candidates)) item {
+                Text("有首选节点已不可用，保存后将清除对应偏好。", color = MaterialTheme.colorScheme.error)
+            }
+            for (wifi in listOf(true, false)) {
+                item { Text(if (wifi) "Wi-Fi" else "移动网络", style = MaterialTheme.typography.titleSmall) }
+                items(listOf<String?>(null) + candidates) { node ->
+                    val current = if (wifi) choices.wifi else choices.cellular
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                        choices = if (wifi) choices.copy(wifi = node) else choices.copy(cellular = node)
+                    }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(current == node, onClick = null, enabled = !busy)
+                        Text(if (node == null) "沿用自动策略" else label(node), modifier = Modifier.weight(1f).padding(start = 8.dp))
+                    }
+                }
+            }
+            error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+        }
+    }, confirmButton = {
+        TextButton(onClick = { onSave(choices) }, enabled = !busy) { Text(if (busy) "保存中…" else "保存") }
+    }, dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } })
 }

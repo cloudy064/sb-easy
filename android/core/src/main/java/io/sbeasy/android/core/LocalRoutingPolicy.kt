@@ -17,13 +17,33 @@ data class LocalRoutingGroup(
     val probeUrl: String? = null,
 )
 
+enum class AccessTransport { WIFI, CELLULAR, OTHER }
+
+/** Only user-selected node tags are stored. Wi-Fi names and network identifiers are never needed. */
+data class NetworkPreferences(val wifi: String? = null, val cellular: String? = null) {
+    val enabled get() = wifi != null || cellular != null
+    fun preferred(transport: AccessTransport): String? = when (transport) {
+        AccessTransport.WIFI -> wifi
+        AccessTransport.CELLULAR -> cellular
+        AccessTransport.OTHER -> null
+    }
+    fun retain(pool: List<String>) = NetworkPreferences(wifi?.takeIf { it in pool }, cellular?.takeIf { it in pool })
+}
+
 data class LocalRoutingPolicy(
     val defaultOutbound: String,
     val groups: List<LocalRoutingGroup>,
     val presetRevision: Int = 0,
     val health: HealthPolicy = HealthPolicy(),
     val defaultAutomaticCandidates: List<String> = emptyList(),
-)
+    val networkPreferences: NetworkPreferences = NetworkPreferences(),
+) {
+    fun withDefaultCandidates(pool: List<String>) = copy(
+        defaultOutbound = LocalRouting.AUTOMATIC,
+        defaultAutomaticCandidates = pool,
+        networkPreferences = networkPreferences.retain(pool),
+    )
+}
 
 data class LocalRoutingSnapshot(
     val policy: LocalRoutingPolicy? = null,
@@ -162,6 +182,9 @@ object LocalRouting {
             }
         }
         validateCandidates(policy.defaultOutbound, policy.defaultAutomaticCandidates)
+        require(policy.networkPreferences == policy.networkPreferences.retain(policy.defaultAutomaticCandidates)) {
+            "网络偏好只能选择默认代理候选池内的节点"
+        }
         require(policy.groups.size <= 32) { "最多创建 32 个分组" }
         require(policy.groups.map { it.id }.distinct().size == policy.groups.size) { "分组 ID 重复" }
         require(policy.groups.map { it.name.lowercase(Locale.ROOT) }.distinct().size == policy.groups.size) { "分组名称重复" }
@@ -190,6 +213,9 @@ object LocalRouting {
         .put("schema_version", 2)
         .put("default_outbound", policy.defaultOutbound)
         .put("default_automatic_candidates", JSONArray(policy.defaultAutomaticCandidates))
+        .put("network_preferences", policy.networkPreferences.takeIf { it.enabled }?.let {
+            JSONObject().put("wifi", it.wifi).put("cellular", it.cellular)
+        })
         .put("health", policy.health.json())
         .put("preset_revision", policy.presetRevision)
         .put("groups", JSONArray().also { groups -> policy.groups.forEach { group ->
@@ -212,6 +238,12 @@ object LocalRouting {
             presetRevision = root.optInt("preset_revision", 0),
             health = HealthPolicy.decode(root.optJSONObject("health")),
             defaultAutomaticCandidates = strings(root.optJSONArray("default_automatic_candidates")),
+            networkPreferences = if (!root.has("network_preferences")) NetworkPreferences() else {
+                val prefs = root.getJSONObject("network_preferences")
+                require(prefs.keys().asSequence().all { it == "wifi" || it == "cellular" }) { "网络偏好包含未知字段" }
+                fun candidate(key: String) = if (prefs.has(key)) prefs.get(key) as? String ?: error("网络偏好须为节点名") else null
+                NetworkPreferences(candidate("wifi"), candidate("cellular"))
+            },
         ).also(::validate)
     }
 

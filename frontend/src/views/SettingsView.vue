@@ -64,8 +64,8 @@
       <div class="card">
         <h3 class="section-title">{{ text('部分资源导入与导出 · JSON', 'Import and export selected resources · JSON') }}</h3>
         <p class="text-sm text-muted mb-4">
-          {{ text('导出节点、订阅和部分应用设置。此文件不含共享默认配置、设备个性设置或账号。导入会更新匹配记录，保留文件中未列出的记录。',
-                  'Exports nodes, subscriptions and selected app settings. Shared defaults, device overrides and accounts are excluded. Import updates matching records and preserves entries omitted from the file.') }}
+          {{ text('导出节点、订阅、已有的 WireGuard 客户端记录和部分应用设置。此文件不含共享默认配置、设备个性设置或账号。导入会更新匹配记录，保留文件中未列出的记录。',
+                  'Exports nodes, subscriptions, existing WireGuard peer records and selected app settings. Shared defaults, device overrides and accounts are excluded. Import updates matching records and preserves entries omitted from the file.') }}
         </p>
         <label class="text-sm"><input v-model="encryptedBackup" type="checkbox" style="width:auto" /> {{ text('加密导出的文件', 'Encrypt exported backup') }}</label>
         <div class="form-group" style="max-width:420px;margin-top:1rem"><label>{{ text('加密导出与导入所用的口令', 'Backup passphrase (for encrypted exports and imports)') }}</label><input v-model="backupPassphrase" type="password" autocomplete="off" /></div>
@@ -76,8 +76,8 @@
           <span v-if="restoreMsg" class="text-xs text-muted" role="status">{{ restoreMsg }}</span>
         </div>
         <div v-if="pendingBackup" style="margin-top:1rem">
-          <p>{{ text(`即将导入 ${pendingBackup.proxy_nodes?.length || 0} 个节点、${pendingBackup.subscriptions?.length || 0} 个订阅。`,
-            `Importing ${pendingBackup.proxy_nodes?.length || 0} nodes and ${pendingBackup.subscriptions?.length || 0} subscriptions.`) }}</p>
+          <p>{{ text(`即将导入 ${pendingBackup.proxy_nodes?.length || 0} 个节点、${pendingBackup.subscriptions?.length || 0} 个订阅、${pendingBackup.wireguard_peers?.length || 0} 条 WireGuard 记录。`,
+            `Importing ${pendingBackup.proxy_nodes?.length || 0} nodes, ${pendingBackup.subscriptions?.length || 0} subscriptions and ${pendingBackup.wireguard_peers?.length || 0} WireGuard peers.`) }}</p>
           <button class="btn-primary" :disabled="backupBusy" @click="applyBackup">{{ text('确认导入', 'Apply this backup') }}</button>
           <button class="btn-ghost" @click="pendingBackup = null">{{ text('取消', 'Cancel') }}</button>
         </div>

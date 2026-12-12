@@ -37,6 +37,7 @@ import io.sbeasy.android.core.ManagedConfig
 import io.sbeasy.android.core.ProxyGroupSnapshot
 import io.sbeasy.android.core.RuntimeBridge
 import io.sbeasy.android.core.RuntimeControl
+import io.sbeasy.android.core.HealthNetwork
 import io.sbeasy.android.core.RuntimeLog
 import io.sbeasy.android.core.RuntimeObservability
 import kotlinx.coroutines.CancellationException
@@ -92,6 +93,13 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
     }) { network, isCurrent ->
         recoverNetwork(network, isCurrent)
     }
+    override val healthNetwork: HealthNetwork?
+        get() {
+            val network = appliedNetwork ?: return null
+            if (!runtimeWanted || handover.pending || platform.underlyingNetwork != network) return null
+            return HealthNetwork(network.transport, recoveryEpoch)
+        }
+
     private var tunDescriptor: ParcelFileDescriptor? = null
 
     override fun onCreate() {
@@ -173,7 +181,7 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
             if (!runtimeWanted || !isCurrent()) return@withLock true
             val config = CoreGraph.repository.activeConfig() ?: return@withLock false
             if (commandServer != null && appliedNetwork == network && rebuildRequestedFor != network) return@withLock true
-            ClientDiagnostics.info(TAG, "recovering libbox network=${network.handle} interface=${network.interfaceName}")
+            ClientDiagnostics.info(TAG, "recovering libbox network")
             try {
                 val result = recoverCoreNetwork(
                     hasCore = commandServer != null,
@@ -184,7 +192,7 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
                     onResetFailure = { ClientDiagnostics.error(TAG, "network reset failed; rebuilding core", it) },
                 )
                 if (result == NetworkRecoveryResult.OBSOLETE) return@withLock true
-                ClientDiagnostics.info(TAG, "network recovery action=$result network=${network.handle}")
+                ClientDiagnostics.info(TAG, "network recovery action=$result")
                 rebuildRequestedFor = null
                 appliedNetwork = network
                 RuntimeBridge.control = this@SbEasyVpnService
@@ -411,7 +419,7 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
                     // Never apply a result for a network that disappeared during the request.
                     if (!runtimeWanted || platform.underlyingNetwork != network || recoveryEpoch != epoch) continue
                     lastCheckFinished = SystemClock.elapsedRealtime()
-                    ClientDiagnostics.info(TAG, "background health network=${network.handle} ok=$healthy " +
+                    ClientDiagnostics.info(TAG, "background health ok=$healthy " +
                         "probe=${url != null} elapsedMs=${SystemClock.elapsedRealtime() - started} " +
                         "reached=$reachedHost error=$failure ${powerState()}")
                     if (healthy) {
@@ -422,7 +430,7 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
                         startForegroundNotification("连接检测未通过 · 保留现有连接")
                     }
                     if (recoveryPolicy.record(network, healthy, SystemClock.elapsedRealtime())) {
-                        ClientDiagnostics.warn(TAG, "sustained probe failure; one core rebuild for this outage network=${network.handle}")
+                        ClientDiagnostics.warn(TAG, "sustained probe failure; one core rebuild for this outage")
                         VpnRuntimeState.runtimeWarning("连接持续异常，正在尝试一次自动恢复")
                         startForegroundNotification("连接持续异常 · 正在恢复")
                         rebuildRequestedFor = network

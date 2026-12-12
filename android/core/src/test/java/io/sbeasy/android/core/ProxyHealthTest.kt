@@ -62,6 +62,23 @@ class ProxyHealthTest {
         }
     }
 
+    @Test fun networkPreferencesAreOptionalAndOnlyReferToTheExplicitPool() {
+        val defaults = LocalRouting.defaults(base).withDefaultCandidates(listOf("A", "B"))
+        assertFalse(LocalRouting.encode(defaults).contains("network_preferences"))
+        assertFalse(LocalRouting.decode(LocalRouting.encode(defaults)).networkPreferences.enabled)
+        val policy = defaults.copy(networkPreferences = NetworkPreferences(wifi = "A", cellular = "B"))
+        val encoded = LocalRouting.encode(policy)
+        assertEquals(policy, LocalRouting.decode(encoded))
+        assertEquals(NetworkPreferences(cellular = "B"), policy.withDefaultCandidates(listOf("B")).networkPreferences)
+        assertNull(policy.networkPreferences.preferred(AccessTransport.OTHER))
+        for (invalid in listOf("direct", "outside", LocalRouting.AUTOMATIC))
+            assertTrue(runCatching { LocalRouting.validate(policy.copy(networkPreferences = NetworkPreferences(wifi = invalid))) }.isFailure)
+        val archive = PortablePreferences(emptyList(), policy, null)
+        assertEquals(policy.networkPreferences, PreferencesPayload.decode(PreferencesPayload.encode(archive)).standaloneRouting!!.networkPreferences)
+        val forged = JSONObject(encoded).also { it.getJSONObject("network_preferences").put("ssid", "unexpected") }
+        assertTrue(runCatching { LocalRouting.decode(forged.toString()) }.isFailure)
+    }
+
     @Test fun automaticSelectorsUseExplicitCandidatePoolAndDnsHandlesHttpCandidate() {
         val original = LocalRouting.defaults(base).copy(defaultOutbound = LocalRouting.AUTOMATIC,
             defaultAutomaticCandidates = listOf("A", "B"), groups = emptyList())

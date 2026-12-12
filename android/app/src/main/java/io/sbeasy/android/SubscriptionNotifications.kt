@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import io.sbeasy.android.core.CoreGraph
 import io.sbeasy.android.core.SubscriptionReminder
 
@@ -25,7 +26,7 @@ internal object SubscriptionNotifications {
         val reminder = SubscriptionReminder.collect(CoreGraph.repository.subscriptions.value, now)
         if (reminder == null) {
             if (prefs.contains("fingerprint")) {
-                prefs.edit().remove("fingerprint").apply()
+                prefs.edit { remove("fingerprint") }
                 manager.cancel(NOTIFICATION_ID)
             }
             return
@@ -54,7 +55,10 @@ internal object SubscriptionNotifications {
             .setContentIntent(open).setAutoCancel(true).build()
         try {
             manager.notify(NOTIFICATION_ID, notice)
-            prefs.edit().putString("fingerprint", reminder.fingerprint).putLong("sent_at", now).apply()
+            prefs.edit {
+                putString("fingerprint", reminder.fingerprint)
+                putLong("sent_at", now)
+            }
         } catch (_: SecurityException) {
             // Permission can be revoked between the check and posting.
         }

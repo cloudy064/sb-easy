@@ -283,6 +283,66 @@ class StandaloneRepositoryTest {
         assertEquals(nodes.first(), repo.health.value.selected[group])
     }
 
+    @Test fun transportChangesRetestAndChooseOnlyHealthyDefaultCandidatesWithoutMovingFixedGroups() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "Local", first + "\n" + second.replace("#Stable", "#Other"), false, 0, false)
+        val initial = repo.routing.value
+        val nodes = initial.availableNodes.filter { it.type !in setOf("direct", "automatic") }.map { it.tag }
+        val preference = NetworkPreferences(nodes.last(), nodes.first())
+        val policy = initial.policy!!.withDefaultCandidates(nodes).copy(networkPreferences = preference)
+        repo.updateLocalRouting(policy)
+        val runtime = HealthRuntime().apply {
+            results = mapOf(nodes.first() to 50, nodes.last() to 70)
+            healthNetwork = HealthNetwork(AccessTransport.WIFI, 1)
+        }
+        RuntimeBridge.control = runtime
+        VpnRuntimeState.connected(repo.activeConfig())
+        assertTrue(repo.runHealthCycle())
+        assertEquals(listOf(initial.defaultTag to nodes.last()), runtime.selections)
+        assertFalse(repo.runHealthCycle())
+        runtime.healthNetwork = null
+        assertFalse(repo.runHealthCycle(force = true))
+        assertEquals(1, runtime.selections.size)
+        runtime.healthNetwork = HealthNetwork(AccessTransport.CELLULAR, 2)
+        assertTrue(repo.runHealthCycle())
+        assertEquals(initial.defaultTag to nodes.first(), runtime.selections.last())
+        assertEquals(AccessTransport.CELLULAR, repo.health.value.transport)
+        runtime.healthNetwork = HealthNetwork(AccessTransport.WIFI, 3)
+        runtime.results = mapOf(nodes.first() to 60)
+        assertTrue(repo.runHealthCycle())
+        assertEquals(initial.defaultTag to nodes.first(), runtime.selections.last())
+        assertTrue(repo.health.value.warnings.any { it.contains("首选节点不可用") })
+        runtime.results = mapOf(nodes.first() to 60, nodes.last() to 45)
+        runtime.healthNetwork = HealthNetwork(AccessTransport.WIFI, 4)
+        assertTrue(repo.runHealthCycle())
+        assertEquals(initial.defaultTag to nodes.last(), runtime.selections.last())
+        assertTrue(runtime.selections.all { it.first == initial.defaultTag && it.second in nodes })
+        repo.selectOutbound(initial.defaultTag, nodes.first())
+        runtime.selections.clear()
+        assertTrue(repo.runHealthCycle(force = true))
+        assertTrue(runtime.selections.isEmpty())
+        assertEquals(0, centerCalls)
+    }
+
+    @Test fun handoverDuringProbeNeverPublishesOrSwitchesOnStaleResults() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "Local", first + "\n" + second.replace("#Stable", "#Other"), false, 0, false)
+        val initial = repo.routing.value
+        val nodes = initial.availableNodes.filter { it.type !in setOf("direct", "automatic") }.map { it.tag }
+        repo.updateLocalRouting(initial.policy!!.withDefaultCandidates(nodes)
+            .copy(networkPreferences = NetworkPreferences(wifi = nodes.last())))
+        val runtime = HealthRuntime()
+        runtime.healthNetwork = HealthNetwork(AccessTransport.WIFI, 1)
+        runtime.probe = { _, _ -> runtime.healthNetwork = HealthNetwork(AccessTransport.CELLULAR, 2); 42 }
+        RuntimeBridge.control = runtime
+        VpnRuntimeState.connected(repo.activeConfig())
+        assertFalse(repo.runHealthCycle())
+        assertTrue(runtime.selections.isEmpty())
+        assertTrue(repo.health.value.byGroup.isEmpty())
+    }
+
     @Test fun healthCycleUsesConfiguredDeadlineAndDiscardsOldRuntimeResults() = runBlocking {
         val repo = repository()
         repo.switchMode(ClientMode.STANDALONE)
@@ -384,6 +444,7 @@ class StandaloneRepositoryTest {
         var failNextApply = false
         var applyCount = 0
         override val configurationGeneration get() = generation
+        override var healthNetwork: HealthNetwork? = HealthNetwork()
         val selections = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
         val probes = java.util.Collections.synchronizedList(mutableListOf<Triple<String, String, Int>>())
         override suspend fun probeOutbound(tag: String, url: String, timeoutMillis: Int): NodeHealthResult {

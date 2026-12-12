@@ -3,6 +3,7 @@ export interface DeviceReceipt {
   online: boolean
   running: boolean
   target_etag: string
+  target_since?: number
   applied_etag: string
   applied_at: number
   status_at: number
@@ -15,8 +16,10 @@ export function progress(host?: DeviceReceipt, expected = host?.target_etag) {
   if (!host || !expected) return 'unknown'
   if (host.target_etag !== expected) return 'waiting'
   if (!host.online) return 'offline'
+  const delivered = host.target_since || 0
+  if (host.status_at < delivered) return 'received'
   if (host.last_error) return 'failed'
-  if (host.applied_etag !== expected || !host.applied_at) return 'received'
+  if (host.applied_etag !== expected || !host.applied_at || host.applied_at < delivered) return 'received'
   return host.running ? 'applied' : 'stopped'
 }
 

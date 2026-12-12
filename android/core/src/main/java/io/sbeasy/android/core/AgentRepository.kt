@@ -33,6 +33,7 @@ class AgentRepository internal constructor(
     val health: StateFlow<HealthSnapshot> = mutableHealth.asStateFlow()
     @Volatile private var lastHealthPolicy: LocalRoutingPolicy? = null
     @Volatile private var lastHealthGeneration = -1L
+    @Volatile private var lastHealthNetwork: HealthNetwork? = null
     private var mode = subscriptionStore.mode()
     private val configStore get() = if (mode == ClientMode.STANDALONE) standaloneConfigStore else managedConfigStore
     private val routingStore get() = if (mode == ClientMode.STANDALONE) standaloneRoutingStore else managedRoutingStore
@@ -362,8 +363,10 @@ class AgentRepository internal constructor(
             fun candidates(previous: List<String>, fixed: String) = previous.filter { it in available }.ifEmpty {
                 if (fixed in available) listOf(fixed) else available.take(1)
             }
-            val updated = if (id == null) policy.copy(defaultOutbound = outboundTag,
-                defaultAutomaticCandidates = if (outboundTag == LocalRouting.AUTOMATIC) candidates(policy.defaultAutomaticCandidates, policy.defaultOutbound) else policy.defaultAutomaticCandidates) else policy.copy(
+            val updated = if (id == null) {
+                if (outboundTag == LocalRouting.AUTOMATIC) policy.withDefaultCandidates(candidates(policy.defaultAutomaticCandidates, policy.defaultOutbound))
+                else policy.copy(defaultOutbound = outboundTag)
+            } else policy.copy(
                 groups = policy.groups.map { if (it.id == id) it.copy(outbound = outboundTag,
                     automaticCandidates = if (outboundTag == LocalRouting.AUTOMATIC) candidates(it.automaticCandidates, it.outbound) else it.automaticCandidates) else it },
             )
@@ -472,11 +475,12 @@ class AgentRepository internal constructor(
         val policy = snapshot.policy ?: return@withLock false
         val now = System.currentTimeMillis()
         val generation = runtime.configurationGeneration
+        val network = runtime.healthNetwork ?: return@withLock false
         val previousCheck = mutableHealth.value.checkedAtMillis
-        if (!force && (!policy.health.enabled || (policy == lastHealthPolicy && generation == lastHealthGeneration &&
+        if (!force && (!policy.health.enabled || (policy == lastHealthPolicy && generation == lastHealthGeneration && network == lastHealthNetwork &&
                 now >= previousCheck && now - previousCheck < policy.health.intervalSeconds * 1000L))) return@withLock false
         val configContent = mutableState.value.config?.content ?: return@withLock false
-        fun stillCurrent() = mutableState.value.config?.content == configContent && mutableRouting.value == snapshot &&
+        fun stillCurrent() = runtime.healthNetwork == network && mutableState.value.config?.content == configContent && mutableRouting.value == snapshot &&
             RuntimeBridge.control === runtime && runtime.configurationGeneration == generation && VpnRuntimeState.state.value.phase == VpnPhase.CONNECTED
         val active = snapshot.selections.filter { (group, node) -> group !in snapshot.blockedGroups && node != "direct" }
         val targets = active.mapValues { (group, node) -> snapshot.automaticGroups[group] ?: listOf(node) }
@@ -498,8 +502,8 @@ class AgentRepository internal constructor(
                 selected[group] = node
             }
             syncMutex.withLock {
-                if (!stillCurrent()) return@withLock
                 for ((group, results) in measured) {
+                    if (!stillCurrent()) break
                     val name = groupName(snapshot, group)
                     val candidates = snapshot.automaticGroups[group]
                     if (candidates == null) {
@@ -507,7 +511,10 @@ class AgentRepository internal constructor(
                         continue
                     }
                     val previous = current.getValue(group)
-                    val chosen = HealthSelection.choose(previous, candidates, results, policy.health)
+                    val preference = if (group == snapshot.defaultTag) policy.networkPreferences.preferred(network.transport) else null
+                    val chosen = HealthSelection.choose(previous, candidates, results, policy.health, preference)
+                    if (preference != null && chosen != null && preference != chosen)
+                        warnings += "当前网络的首选节点不可用，已采用默认候选池策略"
                     if (chosen == null) {
                         selected[group] = previous
                         warnings += "$name：全部候选节点探测失败，保留当前出口，不回退直连"
@@ -527,6 +534,7 @@ class AgentRepository internal constructor(
             syncMutex.withLock applyHealth@ {
                 if (!stillCurrent()) return@applyHealth false
                 for ((group, previous) in changed) {
+                    if (!stillCurrent()) return@applyHealth false
                     val chosen = selected.getValue(group)
                     val check = verified.getValue(group).single().copy(tag = chosen)
                     measured[group] = measured.getValue(group).map { if (it.tag == chosen) check else it }
@@ -540,7 +548,8 @@ class AgentRepository internal constructor(
                     catch (_: Exception) { warnings += "$name：切换后复测失败，恢复原出口失败" }
                 }
                 RuntimeObservability.recordHealthResults(measured)
-                mutableHealth.value = HealthSnapshot(false, System.currentTimeMillis(), measured, selected, warnings + snapshot.warnings)
+                mutableHealth.value = HealthSnapshot(false, System.currentTimeMillis(), measured, selected, warnings + snapshot.warnings, network.transport)
+                lastHealthNetwork = network
                 lastHealthPolicy = policy
                 lastHealthGeneration = generation
                 true
@@ -558,6 +567,7 @@ class AgentRepository internal constructor(
             ?: error("测速组尚未就绪")
         val runtime = requireNotNull(RuntimeBridge.control) { "VPN 未运行" }
         val generation = runtime.configurationGeneration
+        val network = requireNotNull(runtime.healthNetwork) { "网络正在切换或尚未就绪，请稍后测速" }
         val routing = mutableRouting.value
         val targets = before.items.filter { it.type.lowercase() !in setOf("direct", "block", "dns", "selector", "urltest") }.map { it.tag }.distinct()
         require(targets.size <= 512) { "此组超过 512 个节点，请缩小自动候选池后测速" }
@@ -566,7 +576,7 @@ class AgentRepository internal constructor(
         try {
             val measured = runtime.measureGroups(routing, mapOf(groupTag to targets))
             val results = measured.getValue(groupTag)
-            check(RuntimeBridge.control === runtime && runtime.configurationGeneration == generation && routing == mutableRouting.value) {
+            check(RuntimeBridge.control === runtime && runtime.configurationGeneration == generation && routing == mutableRouting.value && network == runtime.healthNetwork) {
                 "测速期间配置已变化，请重试"
             }
             RuntimeObservability.recordHealthResults(measured)

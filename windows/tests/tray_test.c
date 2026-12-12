@@ -24,6 +24,7 @@ static void test_notifications(void) {
 
 typedef struct tray_service {
     bool running, offline, locked, reject, wrong_catalog, independent;
+    bool replaced, inspect_denied, routing_warning;
     unsigned changes, inspections;
     const char *etag, *mode, *tag;
 } tray_service;
@@ -58,9 +59,12 @@ static char *fixture_rpc(const char *body, size_t length, void *user) {
         sbj_set(result, "health", sbj_parse_cstr("{\"groups\":[{\"id\":\"default\",\"selected\":\"auto-live\"}]}"));
     } else if (!strcmp(method, "config.inspect")) {
         ++service->inspections;
+        if (service->inspect_denied) ok = false;
+        sbj_set_bool(result, "routing_warning", service->routing_warning);
         sbj *active = sbj_object();
         sbj_set_str(active, "etag", service->wrong_catalog ? "wrong" : service->etag);
-        sbj_set(active, "nodes", sbj_parse_cstr("[{\"type\":\"block\",\"tag\":\"block\"},"
+        sbj_set(active, "nodes", sbj_parse_cstr(service->replaced ? "[{\"type\":\"vless\",\"tag\":\"new\"}]" :
+            "[{\"type\":\"block\",\"tag\":\"block\"},"
             "{\"type\":\"selector\",\"tag\":\"sb-easy-local-default\"},{\"type\":\"direct\",\"tag\":\"direct\"},"
             "{\"type\":\"vless\",\"tag\":\"A&B\"},{\"type\":\"vless\",\"tag\":\"A&B\"},"
             "{\"type\":\"vless\",\"tag\":\"日本 01\"}]"));
@@ -113,7 +117,7 @@ static void test_controls(void) {
     strcpy_s(job.etag, sizeof job.etag, "v1");
     service.reject = true;
     CHECK(sbw_tray_run(&view, &job, fixture_rpc, &service) && service.changes == 2);
-    CHECK(view.automatic && service.inspections == 1);
+    CHECK(view.automatic);
     service.reject = false;
     CHECK(!sbw_tray_run(&view, &job, fixture_rpc, &service));
     CHECK(!view.automatic && !view.inherited && !strcmp(view.outbound, "A&B"));
@@ -140,9 +144,46 @@ static void test_controls(void) {
     CHECK(!wcscmp(label, L"A"));
 }
 
+static void test_catalog_refresh(void) {
+    tray_service service = {0};
+    service.running = true;
+    service.etag = "managed-v1"; service.mode = "node"; service.tag = "日本 01";
+    sbw_tray_view view = {0};
+    sbw_tray_job poll = {0}, job = {0};
+    CHECK(!sbw_tray_run(&view, &poll, fixture_rpc, &service));
+    CHECK(view.editable && view.count == 2);
+    job.command = SBW_TRAY_SELECT;
+    strcpy_s(job.etag, sizeof job.etag, view.etag);
+    strcpy_s(job.node, sizeof job.node, view.nodes[0]);
+
+    /* A local subscription can change while the menu is open, without
+     * changing the managed profile's ETag. Never submit its removed tag. */
+    service.replaced = true;
+    CHECK(sbw_tray_run(&view, &job, fixture_rpc, &service));
+    CHECK(!service.changes && view.count == 1 && !strcmp(view.nodes[0], "new"));
+    service.replaced = false;
+    CHECK(!sbw_tray_run(&view, &poll, fixture_rpc, &service));
+    CHECK(view.count == 2 && !strcmp(view.nodes[0], "A&B"));
+
+    job.command = SBW_TRAY_INHERIT;
+    service.inspect_denied = true;
+    CHECK(sbw_tray_run(&view, &job, fixture_rpc, &service));
+    CHECK(!view.editable && !view.count && !service.changes);
+    service.inspect_denied = false; service.routing_warning = true;
+    CHECK(sbw_tray_run(&view, &job, fixture_rpc, &service));
+    CHECK(!view.editable && !view.count && !service.changes);
+    service.routing_warning = false; service.wrong_catalog = true;
+    CHECK(sbw_tray_run(&view, &job, fixture_rpc, &service));
+    CHECK(!view.editable && !view.count && !service.changes);
+    service.wrong_catalog = false;
+    CHECK(!sbw_tray_run(&view, &poll, fixture_rpc, &service));
+    CHECK(view.editable && view.count == 2 && !service.changes);
+}
+
 int main(void) {
     test_notifications();
     test_controls();
+    test_catalog_refresh();
     sbw_error error = {0};
     const char body[] = "{\"version\":1,\"id\":\"test\",\"method\":\"status.get\",\"params\":{}}";
     sbj *request = sbw_tray_request(body, sizeof body - 1, &error);

@@ -69,13 +69,15 @@ data class HealthSnapshot(
     val byGroup: Map<String, List<NodeHealthResult>> = emptyMap(),
     val selected: Map<String, String> = emptyMap(),
     val warnings: List<String> = emptyList(),
+    val transport: AccessTransport? = null,
 )
 
 object HealthSelection {
     /** Null means every allowed candidate failed. It never means direct or an unlisted node. */
-    fun choose(current: String?, candidates: List<String>, results: List<NodeHealthResult>, policy: HealthPolicy): String? {
+    fun choose(current: String?, candidates: List<String>, results: List<NodeHealthResult>, policy: HealthPolicy, preferred: String? = null): String? {
         val byTag = results.associateBy { it.tag }
         val healthy = candidates.distinct().mapNotNull { tag -> byTag[tag]?.takeIf { it.healthy && it.latencyMillis!! <= policy.timeoutMillis } }
+        healthy.find { it.tag == preferred }?.let { return it.tag }
         val fastest = healthy.minByOrNull { it.latencyMillis!! } ?: return null
         val retained = healthy.firstOrNull { it.tag == current }
         if (retained == null) return fastest.tag

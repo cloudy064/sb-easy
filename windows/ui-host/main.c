@@ -24,6 +24,7 @@ typedef struct desktop {
     HANDLE cancel;
     sbw_local_web *web;
     wchar_t *url, *pipe, *receipt;
+    sbw_tray_input tray_input;
     bool tray_added, background, offline;
 } desktop;
 static desktop *current;
@@ -134,17 +135,21 @@ static void add_tray(desktop *app) {
     icon.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_SB_EASY), IMAGE_ICON,
         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     wcscpy_s(icon.szTip, sizeof icon.szTip / sizeof *icon.szTip, L"sb-easy · 本地网页管理");
-    app->tray_added = Shell_NotifyIconW(NIM_ADD, &icon) != FALSE; icon.uVersion = NOTIFYICON_VERSION_4;
-    if (app->tray_added) Shell_NotifyIconW(NIM_SETVERSION, &icon);
+    app->tray_added = Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
+    icon.uVersion = NOTIFYICON_VERSION_4;
+    app->tray_input.has_click = false;
+    app->tray_input.version4 = app->tray_added && Shell_NotifyIconW(NIM_SETVERSION, &icon);
 }
 static void remove_tray(desktop *app) {
     if (!app->tray_added) return;
     NOTIFYICONDATAW icon = {0}; icon.cbSize = sizeof icon; icon.hWnd = app->window; icon.uID = 1;
     Shell_NotifyIconW(NIM_DELETE, &icon); app->tray_added = false;
 }
-static void tray_action(desktop *app, LPARAM action) {
-    if (LOWORD(action) == WM_LBUTTONUP || LOWORD(action) == NIN_SELECT || LOWORD(action) == NIN_KEYSELECT) open_web(app);
-    if (LOWORD(action) == WM_RBUTTONUP || LOWORD(action) == WM_CONTEXTMENU) {
+static void tray_action(desktop *app, LPARAM notification) {
+    sbw_tray_action action = sbw_tray_notification(&app->tray_input, notification,
+                                                 (DWORD)GetMessageTime(), GetDoubleClickTime());
+    if (action == SBW_TRAY_OPEN) open_web(app);
+    else if (action == SBW_TRAY_MENU) {
         POINT point; GetCursorPos(&point); HMENU menu = CreatePopupMenu(); if (!menu) return;
         AppendMenuW(menu, MF_STRING, COMMAND_OPEN, L"打开网页"); AppendMenuW(menu, MF_STRING, COMMAND_EXPORT, L"导出诊断");
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL); AppendMenuW(menu, MF_STRING, COMMAND_EXIT, L"退出托盘（保留后台服务）");

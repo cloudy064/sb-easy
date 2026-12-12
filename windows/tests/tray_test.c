@@ -1,7 +1,29 @@
 #include "test_support.h"
 #include "../ui-host/tray_bridge.h"
+#include <shellapi.h>
+
+static void test_notifications(void) {
+    sbw_tray_input modern = {0}, legacy = {0};
+    modern.version4 = true;
+    const LPARAM select_icon = MAKELPARAM(NIN_SELECT, 1);
+    CHECK(sbw_tray_notification(&modern, MAKELPARAM(WM_LBUTTONUP, 1), 0, 500) == SBW_TRAY_IGNORE);
+    CHECK(sbw_tray_notification(&modern, select_icon, 0, 500) == SBW_TRAY_OPEN);
+    CHECK(sbw_tray_notification(&modern, MAKELPARAM(WM_LBUTTONDBLCLK, 1), 100, 500) == SBW_TRAY_IGNORE);
+    CHECK(sbw_tray_notification(&modern, select_icon, 110, 500) == SBW_TRAY_IGNORE);
+    CHECK(sbw_tray_notification(&modern, MAKELPARAM(NIN_KEYSELECT, 1), 120, 500) == SBW_TRAY_OPEN);
+    CHECK(sbw_tray_notification(&modern, MAKELPARAM(WM_RBUTTONUP, 1), 130, 500) == SBW_TRAY_IGNORE);
+    CHECK(sbw_tray_notification(&modern, MAKELPARAM(WM_CONTEXTMENU, 1), 130, 500) == SBW_TRAY_MENU);
+    CHECK(sbw_tray_notification(&modern, select_icon, 501, 500) == SBW_TRAY_OPEN);
+
+    CHECK(sbw_tray_notification(&legacy, WM_LBUTTONUP, MAXDWORD - 10, 250) == SBW_TRAY_OPEN);
+    CHECK(sbw_tray_notification(&legacy, WM_LBUTTONUP, 10, 250) == SBW_TRAY_IGNORE);
+    CHECK(sbw_tray_notification(&legacy, WM_LBUTTONUP, 250, 250) == SBW_TRAY_OPEN);
+    CHECK(sbw_tray_notification(&legacy, WM_RBUTTONUP, 300, 250) == SBW_TRAY_MENU);
+    CHECK(sbw_tray_notification(&legacy, NIN_SELECT, 600, 250) == SBW_TRAY_IGNORE);
+}
 
 int main(void) {
+    test_notifications();
     sbw_error error = {0};
     const char body[] = "{\"version\":1,\"id\":\"test\",\"method\":\"status.get\",\"params\":{}}";
     sbj *request = sbw_tray_request(body, sizeof body - 1, &error);
@@ -34,6 +56,6 @@ int main(void) {
     CHECK(sbw_tray_arguments(2, background, &silent) && silent);
     CHECK(sbw_tray_arguments(2, open, &silent) && !silent);
     CHECK(!sbw_tray_arguments(2, bad, &silent));
-    puts("Tray RPC allowlist, fixed loopback URL and launch arguments passed.");
+    puts("Tray notifications, RPC allowlist, fixed loopback URL and launch arguments passed.");
     return 0;
 }

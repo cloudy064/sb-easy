@@ -1,7 +1,30 @@
 #include "tray_bridge.h"
+#include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+
+sbw_tray_action sbw_tray_notification(sbw_tray_input *input, LPARAM notification,
+                                      DWORD message_time, UINT double_click_time) {
+    const UINT event = LOWORD(notification);
+    /* A v4 gesture can send both the mouse-up and the corresponding shell
+     * notification. Use raw mouse events only for legacy registrations. */
+    if (input->version4) {
+        if (event == WM_CONTEXTMENU) return SBW_TRAY_MENU;
+        if (event == NIN_KEYSELECT) return SBW_TRAY_OPEN;
+        if (event != NIN_SELECT) return SBW_TRAY_IGNORE;
+    } else {
+        if (event == WM_RBUTTONUP) return SBW_TRAY_MENU;
+        if (event != WM_LBUTTONUP) return SBW_TRAY_IGNORE;
+    }
+    /* Open on the first click, even if launching the browser takes longer
+     * than the double-click interval. Message timestamps wrap as DWORDs. */
+    if (input->has_click && message_time - input->last_click <= double_click_time)
+        return SBW_TRAY_IGNORE;
+    input->has_click = true;
+    input->last_click = message_time;
+    return SBW_TRAY_OPEN;
+}
 
 sbj *sbw_tray_request(const char *body, size_t length, sbw_error *error) {
     static const char *methods[] = {

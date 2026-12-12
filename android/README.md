@@ -4,7 +4,7 @@
 
 总览页显示 VPN 开关、默认代理、实时流量与配置同步状态。点默认代理可以搜索和选择节点，节点名称旁会显示本地订阅来源。代理页可逐个调整服务分组。订阅、诊断和设置有独立入口。窄屏使用底部导航，宽度达到 720 dp 时改用侧栏。
 
-当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.6.0 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.3.0-preview.1) 提供五种测试签名 APK、对应源码和校验值。此版沿用 1.5.0 的测试证书，新增指定网站的节点对比、质量评分和自动切换记录。
+当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.7.0 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.4.0-preview.1) 提供五种测试签名 APK、对应源码和校验值。此版沿用 1.6.0 的测试证书，新增与 Windows 的前台自动同步。
 
 与 Windows 互传订阅和固定域名组时，可以选择「跨端加密导出」，也可以在独立模式中使用[前台自动同步](#跨端自动同步)。Android 接收前请先断开 VPN，再解密、预览并确认新增。[查看传输步骤和限制](../docs/preferences-format.md#transfer-between-windows-and-android)。
 
@@ -16,7 +16,7 @@
 
 VPN 连接后，在“代理”中点任一可用分组的“按网站选节点”。输入公开的 HTTPS 域名或网址（端口 443），勾选 1–32 个代理节点，自动组只能选候选池内的节点。每个节点都会收到发往该目标的测试流量，请避免输入私人链接。应用移除查询参数和片段，不发送浏览器凭据。测试不改变出口，点“选用”并确认后才会将分组固定到选中的节点。
 
-比较使用本地鉴权的 `POST /proxies/{tag}/sb-site` 接口，直接通过候选节点发送 HEAD 请求，不跟随跳转，不向中心上报，也不写入 sing-box 的 URLTest 历史。只将 2xx 视为此次测试成功。403、429、重定向和不支持 HEAD 都会单独显示，不能据此判断代理失效。网站实际登录和业务功能仍需另行验证。构建 1.6.0 需用本版 `scripts/build-libbox.sh` 重新生成四架构 AAR 和来源清单。
+比较使用本地鉴权的 `POST /proxies/{tag}/sb-site` 接口，直接通过候选节点发送 HEAD 请求，不跟随跳转，不向中心上报，也不写入 sing-box 的 URLTest 历史。只将 2xx 视为此次测试成功。403、429、重定向和不支持 HEAD 都会单独显示，不能据此判断代理失效。网站实际登录和业务功能仍需另行验证。从 1.6.0 起构建应用需用本版 `scripts/build-libbox.sh` 重新生成四架构 AAR 和来源清单。
 
 网站比较与常规测速分别评分。最近最多 10 次中，响应成功率乘以速度、稳定性和基础分的合计，满分 100。速度最多 25 分，成功样本平均耗时达到 2 秒时降到 0 分。稳定性最多 15 分，最大和最小耗时相差 1 秒时降到 0 分。基础分为 60 分。分数只用于对比，自动切换仍按用户设置执行。关闭比较页会清空本次样本，切换网络会重新计分。常规测速只检查能否收到响应，不判断 HTTP 状态。
 

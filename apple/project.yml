@@ -247,6 +247,24 @@
           "embed": false
         },
         {
+          "sdk": "AppKit.framework"
+        },
+        {
+          "sdk": "ApplicationServices.framework"
+        },
+        {
+          "sdk": "CoreText.framework"
+        },
+        {
+          "sdk": "IOUSBHost.framework"
+        },
+        {
+          "sdk": "UniformTypeIdentifiers.framework"
+        },
+        {
+          "sdk": "libbsm.tbd"
+        },
+        {
           "sdk": "Network.framework"
         },
         {

@@ -22,9 +22,20 @@ int main(void) {
     CHECK(!sb_windows_runtime_apply(&state, SB_WINDOWS_FORGET));
     CHECK(sb_windows_runtime_apply(&state, SB_WINDOWS_CORE_HEALTHY));
     CHECK(state.phase == SB_WINDOWS_RUNNING && state.core_running);
+    CHECK(!sb_windows_runtime_probe(&state, "CORE_HEALTH_TIMEOUT"));
+    CHECK(!sb_windows_runtime_probe(&state, "CORE_HEALTH_FAILED"));
+    CHECK(!sb_windows_runtime_probe(&state, NULL));
+    CHECK(!state.missed_probes);
+    CHECK(!sb_windows_runtime_probe(&state, "CORE_HEALTH_TIMEOUT"));
+    CHECK(!sb_windows_runtime_probe(&state, "CORE_CANCELLED"));
+    CHECK(!sb_windows_runtime_probe(&state, "CORE_HEALTH_TIMEOUT"));
+    CHECK(sb_windows_runtime_probe(&state, "CORE_HEALTH_TIMEOUT"));
     CHECK(sb_windows_runtime_apply(&state, SB_WINDOWS_CONFIG_FAILED));
     CHECK(state.phase == SB_WINDOWS_ROLLING_BACK && !state.core_running);
     CHECK(sb_windows_runtime_apply(&state, SB_WINDOWS_ROLLBACK_SUCCEEDED));
+    CHECK(!state.missed_probes);
+    CHECK(sb_windows_runtime_probe(&state, "CORE_HEALTH_IDENTITY"));
+    CHECK(sb_windows_runtime_probe(&state, "CORE_HEALTH_EXITED"));
     CHECK(state.phase == SB_WINDOWS_RUNNING && state.core_running);
     CHECK(sb_windows_runtime_apply(&state, SB_WINDOWS_CORE_FAILED));
     CHECK(state.phase == SB_WINDOWS_DEGRADED && !state.core_running);
@@ -36,6 +47,7 @@ int main(void) {
     CHECK(strcmp(sb_windows_phase_name(state.phase), "UNENROLLED") == 0);
     CHECK(!sb_windows_runtime_apply(&state, (sb_windows_event)999));
     CHECK(!sb_windows_runtime_apply(NULL, SB_WINDOWS_START));
+    CHECK(!sb_windows_runtime_probe(NULL, "CORE_HEALTH_TIMEOUT"));
     sb_windows_recovery recovery = {0};
     CHECK(!sb_windows_recovery_due(&recovery, 100));
     sb_windows_recovery_request(&recovery, true, 100);

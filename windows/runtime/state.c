@@ -30,6 +30,19 @@ void sb_windows_runtime_init(sb_windows_runtime_state *state) {
     state->phase = SB_WINDOWS_UNENROLLED;
     state->enrolled = false;
     state->core_running = false;
+    state->missed_probes = 0;
+}
+
+bool sb_windows_runtime_probe(sb_windows_runtime_state *state, const char *failure) {
+    if (!state || !state->core_running) return false;
+    if (!failure) {
+        state->missed_probes = 0;
+        return false;
+    }
+    if (!strcmp(failure, "CORE_CANCELLED")) return false;
+    if (strcmp(failure, "CORE_HEALTH_TIMEOUT") && strcmp(failure, "CORE_HEALTH_FAILED"))
+        return true; /* Process exit or unexpected listener ownership. */
+    return ++state->missed_probes >= 3;
 }
 
 bool sb_windows_runtime_apply(sb_windows_runtime_state *state, sb_windows_event event) {
@@ -81,6 +94,7 @@ bool sb_windows_runtime_apply(sb_windows_runtime_state *state, sb_windows_event 
     default:
         return false;
     }
+    next.missed_probes = 0;
     *state = next;
     return true;
 }

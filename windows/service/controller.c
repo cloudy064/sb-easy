@@ -62,7 +62,7 @@ struct sbw_controller {
     bool management_running;
     HANDLE interface_notification;
     volatile LONG network_generation;
-    LONG network_observed;
+    LONG network_observed, health_generation;
     uint64_t network_due_ms;
     uint64_t extensions_checked_ms;
     int64_t telemetry_upload, telemetry_download;
@@ -205,6 +205,13 @@ static sbj *config_summary(sbw_controller *controller) {
     sbj_set(result, "validation", validation);
     return result;
 }
+/* local_identity is rollback metadata, never part of a downloaded candidate.
+ * Comparing it after recovery would restart the same revision on the next poll. */
+static sbj *active_source(const sbj *source) {
+    sbj *config = sbj_clone(source);
+    sbj_del(config, "local_identity");
+    return config;
+}
 static sbj *persisted_state(sbw_controller *controller, const sbj *identity, const sbj *candidate, const sbj *last_good) {
     sbj *state = sbj_object();
     sbj_set_int(state, "version", 1);
@@ -213,7 +220,7 @@ static sbj *persisted_state(sbw_controller *controller, const sbj *identity, con
     sbj_set(state, "managed_archive", sbj_clone(controller->managed_archive));
     sbj_set(state, "independent_archive", sbj_clone(controller->independent_archive));
     sbj_set(state, "identity", sbj_clone(identity));
-    sbj_set(state, "candidate", candidate ? sbj_clone(candidate) : sbj_null());
+    sbj_set(state, "candidate", candidate ? active_source(candidate) : sbj_null());
     sbj *good = last_good ? sbj_clone(last_good) : sbj_null();
     /* Saved node credentials and local policy are part of the known-good
      * configuration. Keep them with the base bytes across stopped edits. */
@@ -291,7 +298,7 @@ sbw_controller *sbw_controller_new(sbw_control_plane *remote, sbw_store *store, 
             sbj_get_bool(controller->management_settings, "auto_connect", false) &&
             !sbj_get_bool(controller->management_settings, "manual_disconnect", false), GetTickCount64());
         controller->identity = sbj_is_null(identity) ? NULL : sbj_clone(identity);
-        controller->candidate = sbj_is_null(candidate) ? NULL : sbj_clone(candidate);
+        controller->candidate = sbj_is_null(candidate) ? NULL : active_source(candidate);
         controller->last_good = !last_good || sbj_is_null(last_good) ? NULL : sbj_clone(last_good);
         if (controller->identity) sb_windows_runtime_apply(&controller->runtime, SB_WINDOWS_ENROLL);
     } else sbw_fail(&controller->startup_error, "STORAGE_CORRUPT", "Stored device state is unavailable; it was left unchanged.");
@@ -470,8 +477,22 @@ static void observe_core(sbw_controller *controller, bool health) {
     sbw_error error = {0}; sbw_core_status status = {0};
     int polled = sbw_core_poll(controller->core, &status, &error);
     if (polled != 0 && sb_streq(error.code, "CORE_BUSY")) return;
-    if (polled == 0 && status.process_running && (!health ||
-        sbw_runtime_config_health(&controller->active_config, status.process_id, controller->monitor_stop, 600, &error) == 0)) return;
+    if (polled == 0 && status.process_running) {
+        if (!health) return; /* A process poll cannot clear a failed health probe. */
+        int rc = sbw_runtime_config_health(&controller->active_config, status.process_id,
+                                           controller->monitor_stop, 600, &error);
+        AcquireSRWLockExclusive(&controller->state_lock);
+        unsigned previous = controller->runtime.missed_probes;
+        bool lost = sb_windows_runtime_probe(&controller->runtime, rc ? error.code : NULL);
+        ReleaseSRWLockExclusive(&controller->state_lock);
+        if (!lost) {
+            if (rc && !sb_streq(error.code, "CORE_CANCELLED"))
+                sbw_core_event(controller->core, "core.probe-miss", error.code);
+            if (!rc && previous) sbw_core_event(controller->core, "core.probe-recovered", "running");
+            return;
+        }
+    }
+    sbw_core_event(controller->core, "core.loss", error.code[0] ? error.code : "process-exit");
     bool tun = controller->active_config.has_tun;
     sbw_core_stop(controller->core, NULL);
     AcquireSRWLockExclusive(&controller->state_lock);
@@ -568,7 +589,8 @@ static int connection_stop(sbw_controller *controller, sbw_error *error) {
     ReleaseSRWLockExclusive(&controller->state_lock);
     return stopped;
 }
-static int connection_activate(sbw_controller *controller, const sbj *source, const sbj *identity, bool force, sbw_error *error) {
+static int connection_activate(sbw_controller *controller, const sbj *source, const sbj *identity,
+                               bool force, const char *reason, sbw_error *error) {
     if (!controller->identity) return sbw_fail(error, "NOT_ENROLLED", "Enroll this device before starting a connection.");
     if (!source) return sbw_fail(error, "NO_CANDIDATE", "Download a candidate configuration before starting.");
     if (sbw_identity_is_independent(identity) && !sbj_arr_len(sbj_get(identity, "local_subscriptions")))
@@ -588,6 +610,7 @@ static int connection_activate(sbw_controller *controller, const sbj *source, co
         ReleaseSRWLockExclusive(&controller->state_lock);
         sbw_runtime_config_free(&next); return sbw_fail(error, failure.code, failure.message);
     }
+    sbw_core_event(controller->core, "core.activate", reason);
     if (connection_stop(controller, &failure) != 0) {
         sbw_runtime_config_free(&next); return sbw_fail(error, failure.code, failure.message);
     }
@@ -599,10 +622,10 @@ static int connection_activate(sbw_controller *controller, const sbj *source, co
      * If durable commit fails, restore the previous known-good process. */
     if (started && save_state(controller, identity, sbw_identity_is_independent(identity) ? source : controller->candidate, source, &failure) == 0) {
         AcquireSRWLockExclusive(&controller->state_lock);
-        sbj *saved_identity = sbj_clone(identity), *saved_good = sbj_clone(source), *saved_active = sbj_clone(source);
+        sbj *saved_identity = sbj_clone(identity), *saved_good = sbj_clone(source), *saved_active = active_source(source);
         sbj_set(saved_good, "local_identity", sbj_clone(identity));
         if (sbw_identity_is_independent(identity)) {
-            sbj *saved_candidate = sbj_clone(source); sbj_free(controller->candidate); controller->candidate = saved_candidate;
+            sbj *saved_candidate = sbj_clone(saved_active); sbj_free(controller->candidate); controller->candidate = saved_candidate;
         }
         sbj_free(controller->identity); controller->identity = saved_identity;
         sbj_free(controller->last_good); controller->last_good = saved_good;
@@ -631,6 +654,7 @@ static int connection_activate(sbw_controller *controller, const sbj *source, co
     sbw_runtime_config_free(&next);
     bool rollback = safe_to_restore && controller->last_good && !cancelled(controller, NULL);
     if (rollback) {
+        sbw_core_event(controller->core, "core.activate", "rollback");
         AcquireSRWLockExclusive(&controller->state_lock);
         controller->runtime.phase = SB_WINDOWS_ROLLING_BACK;
         ReleaseSRWLockExclusive(&controller->state_lock);
@@ -652,7 +676,7 @@ static int connection_activate(sbw_controller *controller, const sbj *source, co
     if (rollback) {
         const sbj *good_identity = sbj_get(controller->last_good, "local_identity");
         if (good_identity) { sbj *restored_identity = sbj_clone(good_identity); sbj_free(controller->identity); controller->identity = restored_identity; }
-        controller->active = sbj_clone(controller->last_good);
+        controller->active = active_source(controller->last_good);
         controller->active_config = next; memset(&next, 0, sizeof next);
         sb_windows_runtime_apply(&controller->runtime, SB_WINDOWS_ROLLBACK_SUCCEEDED);
         sbw_fail(&controller->runtime_error, "ROLLED_BACK", "The new configuration could not be activated. The last working configuration was restored.");
@@ -1008,7 +1032,7 @@ static int apply_local_identity(sbw_controller *controller, const sbj *identity,
         sbj_clone(live ? controller->active : controller->candidate);
     if (!source) return error && error->code[0] ? -1 : sbw_fail(error, "NO_CANDIDATE", "Download the shared configuration first.");
     int result = -1;
-    if (live) result = connection_activate(controller, source, identity, true, error);
+    if (live) result = connection_activate(controller, source, identity, true, "local-settings", error);
     else {
         sbw_runtime_config next = {0};
         result = prepare_with_identity(identity, source, &next, error);
@@ -1142,6 +1166,7 @@ static void refresh_due_subscription(sbw_controller *controller, HANDLE cancel) 
     if (!due) return;
     char *id = sb_strdup(due); sbw_error error = {0};
     sbj *identity = sbw_subscriptions_refresh(controller->identity, id, cancel, &error);
+    if (identity) sbw_core_event(controller->core, "subscription.refresh", "apply");
     if (!identity || apply_local_identity(controller, identity, &error) != 0)
         record_subscription_failure(controller, id, &error);
     sbj_free(identity); free(id);
@@ -1204,11 +1229,11 @@ static int management_commands(sbw_controller *controller, HANDLE cancel, sbw_er
             if (sb_streq(name, "reload")) {
                 executed = refresh_configuration(controller, true, cancel, &operation);
                 if (!executed && controller->runtime.core_running)
-                    executed = connection_activate(controller, controller->candidate, controller->identity, false, &operation);
+                    executed = connection_activate(controller, controller->candidate, controller->identity, false, "command-reload", &operation);
             } else if (sb_streq(name, "restart")) {
                 if (!controller->recovery.desired_connected || sbj_get_bool(controller->management_settings, "manual_disconnect", false))
                     sbw_fail(&operation, "MANUALLY_DISCONNECTED", "The user disconnected this device; reconnect locally before restarting remotely.");
-                else executed = connection_activate(controller, controller->candidate, controller->identity, true, &operation);
+                else executed = connection_activate(controller, controller->candidate, controller->identity, true, "command-restart", &operation);
             } else sbw_fail(&operation, "UNKNOWN_COMMAND", "This client does not implement the requested command.");
             sbj_set_str(receipt, "status", !executed ? "done" : "failed");
             sbj_set_str(receipt, "result", !executed ? "Command completed." : operation.message);
@@ -1272,7 +1297,7 @@ static void health_tick(sbw_controller *controller) {
     sbj *groups = sbw_routing_groups(controller->active ? controller->active : controller->candidate, controller->identity);
     sbj *policy = sbw_health_policy(controller->identity);
     sbw_health_step(controller->health, groups, policy, io.pid,
-        InterlockedCompareExchange(&controller->network_generation, 0, 0), GetTickCount64(), &transport);
+        controller->health_generation, GetTickCount64(), &transport);
     sbj_free(groups); sbj_free(policy);
     sbj *snapshot = sbw_health_snapshot(controller->health);
     AcquireSRWLockExclusive(&controller->state_lock);
@@ -1322,17 +1347,12 @@ void sbw_controller_background_tick(sbw_controller *controller, uint64_t now) {
     }
     if (controller->network_due_ms && now >= controller->network_due_ms) {
         controller->network_due_ms = 0;
-        if (controller->recovery.desired_connected && controller->core && controller->identity &&
-            controller->candidate && sbj_get_bool(controller->management_settings, "auto_reconnect", true)) {
-            sbw_error network_error = {0};
-            const sbj *source = controller->last_good ? controller->last_good : controller->candidate;
-            const sbj *identity = source == controller->last_good ? sbj_get(source, "local_identity") : NULL;
-            if (connection_activate(controller, source, identity ? identity : controller->identity, true, &network_error) != 0 && !controller->runtime.core_running) {
-                AcquireSRWLockExclusive(&controller->state_lock);
-                sb_windows_recovery_failed(&controller->recovery, now); controller->runtime_error = network_error;
-                ReleaseSRWLockExclusive(&controller->state_lock);
-            }
-        }
+        /* Interface notifications also cover harmless metric and parameter
+         * changes. sing-box tracks the default interface itself. Refresh node
+         * probes, leaving process replacement to the monitor and retry policy. */
+        controller->health_generation = controller->network_observed;
+        if (controller->runtime.core_running)
+            sbw_core_event(controller->core, "network.change", "keep-running");
     }
     if (controller->runtime.core_running) {
         AcquireSRWLockExclusive(&controller->state_lock);
@@ -1346,7 +1366,7 @@ void sbw_controller_background_tick(sbw_controller *controller, uint64_t now) {
          * falls back to the last actually working bytes after rejection. */
         const sbj *source = controller->recovery.attempts && controller->last_good ? controller->last_good : controller->candidate;
         const sbj *identity = source == controller->last_good ? sbj_get(source, "local_identity") : NULL;
-        int activated = connection_activate(controller, source, identity ? identity : controller->identity, false, &recovery_error);
+        int activated = connection_activate(controller, source, identity ? identity : controller->identity, false, "recovery", &recovery_error);
         if (activated != 0 && !controller->runtime.core_running) {
             AcquireSRWLockExclusive(&controller->state_lock);
             sb_windows_recovery_failed(&controller->recovery, now);
@@ -1366,7 +1386,7 @@ void sbw_controller_background_tick(sbw_controller *controller, uint64_t now) {
             const char *etag = sbj_get_str(controller->candidate, "etag", "");
             if (!controller->auto_attempted_etag || !sb_streq(controller->auto_attempted_etag, etag)) {
                 sb_str_set(&controller->auto_attempted_etag, etag);
-                if (connection_activate(controller, controller->candidate, controller->identity, false, &operation) != 0) cycle_error = operation;
+                if (connection_activate(controller, controller->candidate, controller->identity, false, "managed-config", &operation) != 0) cycle_error = operation;
             } else if (controller->core_error.code[0]) cycle_error = controller->core_error;
             else if (controller->runtime_error.code[0]) cycle_error = controller->runtime_error;
         }
@@ -1419,9 +1439,7 @@ static VOID CALLBACK interface_changed(PVOID context, PMIB_IPINTERFACE_ROW row, 
     (void)type;
     if (!row) return;
     MIB_IF_ROW2 adapter = {0}; adapter.InterfaceLuid = row->InterfaceLuid;
-    /* Ignore the core's own virtual interfaces: otherwise opening a TUN would
-     * recursively trigger another reconnect. Physical link/address changes
-     * and explicit system resume notifications restart with a short debounce. */
+    /* TUN creation must not invalidate the physical network probe cycle. */
     if (GetIfEntry2(&adapter) == NO_ERROR && adapter.InterfaceAndOperStatusFlags.HardwareInterface)
         sbw_controller_network_changed(context);
 }
@@ -1846,7 +1864,7 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
             if (!updated && resume) {
                 if (!source || !identity) updated = sbw_fail(error, "UPDATE_HEALTH_FAILED", "The previous connected configuration is unavailable.");
                 else {
-                    updated = connection_activate(controller, source, identity, false, error);
+                    updated = connection_activate(controller, source, identity, false, "update-resume", error);
                     if (!updated) { AcquireSRWLockExclusive(&controller->state_lock);
                         sb_windows_recovery_request(&controller->recovery, true, GetTickCount64());
                         ReleaseSRWLockExclusive(&controller->state_lock); }
@@ -1919,7 +1937,7 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
         sbw_error intent_error = {0};
         int intended = connection_intent(controller, connect, &intent_error);
         if (intended != 0 && connect) { if (error) *error = intent_error; goto done; }
-        int changed = connect ? connection_activate(controller, controller->candidate, controller->identity, false, error) : connection_stop(controller, error);
+        int changed = connect ? connection_activate(controller, controller->candidate, controller->identity, false, "manual-connect", error) : connection_stop(controller, error);
         if (connect && changed != 0 && !controller->runtime.core_running) {
             AcquireSRWLockExclusive(&controller->state_lock);
             sb_windows_recovery_failed(&controller->recovery, GetTickCount64());

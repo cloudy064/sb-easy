@@ -1,5 +1,22 @@
 # sb-easy Windows service and local web management
 
+## 0.11.2 connection stability
+
+Physical adapter notifications and resume now refresh node checks after a
+two-second quiet period. A running sing-box process tracks the default route
+itself. A real change of upstream network can still interrupt open sockets.
+
+The running service tolerates two consecutive missed local health probes.
+A successful probe clears that count. An exited process or a listener owned
+by a different process still fails immediately. With automatic recovery
+enabled the service retries with backoff. Manual disconnect stays in effect.
+
+If a connection drops, export an offline diagnostic bundle from the tray.
+Check `core.activate` for the requested change and `core.loss` for unexpected
+failures. `network.change keep-running` means the service kept the process.
+`core.launch check` validates configuration. Only `core.launch run` starts
+a serving instance.
+
 ## 0.11.1 foreground sync
 
 Open **设置 → 加密偏好与个人同步** and sign in to the same panel
@@ -78,10 +95,10 @@ The destination keeps its existing settings. See the
 
 The application version comes from `development.windows.version` in
 [`config/client-releases.json`](../config/client-releases.json). The source builds
-**0.11.1** with sing-box **1.14.3**. Unsigned development binaries report
-`0.11.1-dev`. The local page uses the version reported by its service.
+**0.11.2** with sing-box **1.14.3**. Unsigned development binaries report
+`0.11.2-dev`. The local page uses the version reported by its service.
 
-The [Windows 0.11.1 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.4.0-preview.2)
+The [Windows 0.11.2 preview](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.11.2-preview.1)
 provides unsigned MSI and portable ZIP packages. Exit the tray before upgrading
 an existing MSI installation. The upgrade restarts the service and can briefly
 interrupt active connections.
@@ -164,7 +181,7 @@ From PowerShell with Visual Studio C tools, Python 3.10+, OpenSSL and Node.js:
 ```
 
 WiX 5.0.2 and its `WixToolset.UI.wixext/5.0.2` extension are required to package
-the service installer. The result is `build/sb-easy-0.11.1-windows-x64.msi`, plus
+the service installer. The result is `build/sb-easy-0.11.2-windows-x64.msi`, plus
 a portable ZIP. `windows/ui` is now browser UI source, also shared by optional
 plugin bundles; it is not a WebView2 desktop client. The native HTTP tests cover
 authorization, foreign-origin rejection, file boundaries and RPC transport.
@@ -208,7 +225,7 @@ This is not a completed or signed VPN release.
   commands with durable receipts. New configuration is checked, activated and
   health-checked before replacing the known-good source and local policy.
   Manual disconnect persists across restarts. Optional boot connection and
-  bounded recovery handle core exits, physical-interface changes and resume.
+  bounded recovery handle core exits and persistent health failures.
   The default boot-connection setting is off; closing the UI does not stop work.
 - Local custom routing groups support domain suffixes and Windows process names,
   with validated default/node choices and DNS detours. Diagnostics can request

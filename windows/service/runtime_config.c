@@ -460,9 +460,15 @@ void sbw_runtime_config_free(sbw_runtime_config *config) {
 static int listener_owner(unsigned short port, DWORD expected_pid) {
     DWORD size = 0;
     DWORD result = GetExtendedTcpTable(NULL, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
-    if (result != ERROR_INSUFFICIENT_BUFFER || !size || size > 4U * 1024U * 1024U) return -1;
-    MIB_TCPTABLE_OWNER_PID *table = sb_xmalloc(size);
-    result = GetExtendedTcpTable(table, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    if (result != ERROR_INSUFFICIENT_BUFFER) return -1;
+    MIB_TCPTABLE_OWNER_PID *table = NULL;
+    /* A listener can appear between the size query and the snapshot, especially
+     * while the core opens its ports. Retry only when Windows requests more space. */
+    for (unsigned attempt = 0; attempt < 4 && result == ERROR_INSUFFICIENT_BUFFER; ++attempt) {
+        if (!size || size > 4U * 1024U * 1024U) break;
+        table = sb_xrealloc(table, size);
+        result = GetExtendedTcpTable(table, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    }
     int owner = 0;
     if (result != NO_ERROR) owner = -1;
     else for (DWORD i = 0; i < table->dwNumEntries; ++i) {

@@ -33,11 +33,15 @@ typedef struct sb_windows_runtime_state {
     sb_windows_phase phase;
     bool enrolled;
     bool core_running;
+    unsigned missed_probes;
 } sb_windows_runtime_state;
 
 void sb_windows_runtime_init(sb_windows_runtime_state *state);
 /* Invalid transitions return false and leave state unchanged. */
 bool sb_windows_runtime_apply(sb_windows_runtime_state *state, sb_windows_event event);
+/* Only completed health probes count. NULL denotes a successful probe.
+ * Return true when the running process must be stopped. */
+bool sb_windows_runtime_probe(sb_windows_runtime_state *state, const char *failure);
 const char *sb_windows_phase_name(sb_windows_phase phase);
 
 /* Retry scheduling is independent of the clock and platform. A manual stop

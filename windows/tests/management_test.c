@@ -139,6 +139,15 @@ static sbw_core_status process_status(sbw_core *core) {
     }
     return status;
 }
+static size_t event_count(sbw_core *core, const char *name) {
+    sbj *snapshot = sbw_core_logs(core);
+    const sbj *lines = sbj_get(snapshot, "lines");
+    size_t count = 0;
+    for (size_t i = 0; i < sbj_arr_len(lines); ++i)
+        if (strstr(sbj_as_str(sbj_arr_at(lines, i), ""), name)) ++count;
+    sbj_free(snapshot);
+    return count;
+}
 static void connection_management(const wchar_t *fixture) {
     wchar_t temporary[32768], name[128]; CHECK(GetTempPathW(32768, temporary));
     swprintf_s(name, 128, L"sb-easy-management-%lu-%llu", GetCurrentProcessId(), (unsigned long long)GetTickCount64());
@@ -156,6 +165,25 @@ static void connection_management(const wchar_t *fixture) {
     result = call(controller, "status.get", NULL);
     CHECK(sbj_string_is(sbj_get(sbj_get(result, "config"), "active_etag"), "revision-2")); sbj_free(result);
     DWORD second_pid = process_status(core).process_id; CHECK(second_pid && second_pid != initial_pid);
+    /* Interface churn and a later resume both use the same notification path. */
+    size_t activations = event_count(core, "core.activate");
+    CHECK(activations == 2); /* Initial start and revision-2. */
+    sbw_controller_network_changed(controller);
+    sbw_controller_background_tick(controller, now += 10);
+    sbw_controller_network_changed(controller);
+    sbw_controller_background_tick(controller, now += 1000);
+    sbw_controller_background_tick(controller, now += 1001);
+    CHECK(event_count(core, "network.change") == 0);
+    CHECK(process_status(core).process_id == second_pid);
+    sbw_controller_background_tick(controller, now += 1000);
+    CHECK(event_count(core, "network.change") == 1);
+    CHECK(process_status(core).process_id == second_pid);
+    sbw_controller_network_changed(controller);
+    sbw_controller_background_tick(controller, now += 3000);
+    sbw_controller_background_tick(controller, now += 5000);
+    CHECK(event_count(core, "network.change") == 2);
+    CHECK(event_count(core, "core.activate") == activations);
+    CHECK(process_status(core).process_id == second_pid);
     /* Invalid candidate remains observable without replacing healthy bytes. */
     sbj_set_str(data.storage.download, "etag", "bad-3");
     sbj_set_str(data.storage.download, "content", "{\"mode\":\"check_fail\"}");
@@ -169,25 +197,35 @@ static void connection_management(const wchar_t *fixture) {
     HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, second_pid); CHECK(process);
     CHECK(TerminateProcess(process, 23)); CHECK(WaitForSingleObject(process, 2000) == WAIT_OBJECT_0); CloseHandle(process);
     sbw_controller_poll(controller);
+    sbw_core_status exited = process_status(core);
+    CHECK(!exited.process_running && exited.has_exit_code && exited.exit_code == 23);
+    sbw_controller_network_changed(controller);
     sbw_controller_background_tick(controller, now += 15000);
     result = call(controller, "status.get", NULL);
     CHECK(sbj_get_bool(result, "core_running", false));
     CHECK(sbj_string_is(sbj_get(sbj_get(result, "config"), "active_etag"), "revision-2")); sbj_free(result);
-    CHECK(process_status(core).process_id != second_pid);
     DWORD recovered_pid = process_status(core).process_id;
-    sbw_controller_network_changed(controller);
-    sbw_controller_background_tick(controller, now += 10);
-    CHECK(process_status(core).process_id == recovered_pid); /* Debounced. */
-    sbw_controller_network_changed(controller);
-    sbw_controller_background_tick(controller, now += 1000);
-    CHECK(process_status(core).process_id == recovered_pid);
+    CHECK(recovered_pid && recovered_pid != second_pid);
+    CHECK(event_count(core, "core.activate") == activations + 1);
     sbw_controller_background_tick(controller, now += 2001);
-    CHECK(process_status(core).process_id != recovered_pid); /* Resume/network recovery. */
+    CHECK(process_status(core).process_id == recovered_pid);
+    /* Last-good carries local rollback metadata. A matching server revision
+     * after the rejected candidate must not cause a second activation. */
+    unsigned downloads = data.storage.downloads;
+    sbj_set_str(data.storage.download, "etag", "revision-2");
+    sbj_set_str(data.storage.download, "content", "{\"revision\":2}");
+    sbw_controller_background_tick(controller, now += 15000);
+    CHECK(data.storage.downloads == downloads + 1);
+    CHECK(process_status(core).process_id == recovered_pid);
+    CHECK(event_count(core, "core.activate") == activations + 1);
     result = call(controller, "connection.stop", NULL); sbj_free(result);
     sbw_controller_network_changed(controller);
     sbw_controller_background_tick(controller, now += 15000);
+    sbw_controller_network_changed(controller);
+    sbw_controller_background_tick(controller, now += 1000);
     sbw_controller_background_tick(controller, now += 2001);
     CHECK(!process_status(core).process_running);
+    CHECK(event_count(core, "core.activate") == activations + 1);
     sbw_controller_free(controller); controller = controller_new(&data); core = attach_core(controller, fixture, directory);
     sbw_controller_background_tick(controller, now += 15000);
     CHECK(!process_status(core).process_running);
@@ -209,6 +247,6 @@ int wmain(int argc, wchar_t **argv) {
     int helper = sbw_core_signal_helper(argc, argv); if (helper >= 0) return helper;
     CHECK(argc == 2);
     settings_and_commands(); connection_management(argv[1]);
-    puts("Background settings, sync, status, telemetry privacy, durable ACKs, auto-connect, recovery and manual-disconnect tests passed.");
+    puts("Background settings, sync, status, telemetry privacy, durable ACKs, auto-connect, network changes, recovery and manual-disconnect tests passed.");
     return 0;
 }

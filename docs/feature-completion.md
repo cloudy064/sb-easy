@@ -75,3 +75,10 @@
 Windows 原生 [CI](https://github.com/cloudy064/sb-easy/actions/runs/39955786558/job/120421161533) 已通过 UI 57/57、CTest 36/36、签名/篡改拒绝与 ZIP/MSI 打包；实际 MSI 安装、从合成 0.3.99 基线升级、修复、降级拒绝、卸载及数据保留通过。生产启动器中的 statistics 测试插件验证 AppContainer、私有工作/临时目录、环境过滤、文件/进程/句柄及子进程限制。交互式 WebView、真实 WFP/WinDivert/TUN 和完整 HTTP/capture 插件集成仍待验收。
 
 此次发布未部署生产服务，也未配置生产应用/插件信任根、APT 仓库或签名证书；预览发布不表示全部 F01–F19 验收完成。
+
+## 1.3.0 预览版验证范围
+
+- [指定网站对比、节点评分和移动端或桌面端切换记录](device-tools.md)已覆盖本地 Web、Windows 和 Android。应用内网站对比仅用于手动诊断。
+- [Windows 与 Android 个人偏好](preferences-format.md)可通过加密文件导入，冲突时保留目标机设置。同平台同步使用原账号存档。
+- [分批应用设备设置](config-sync.md)支持保存加密进度、手动恢复和按批回退。浏览器用例覆盖错误口令、过期进度及其他设备设置的保留。
+- Windows 仍需原生桌面验收托盘通知，Android 仍需在真机上验证 VPN 切网。正式发行签名与升级验收独立进行。

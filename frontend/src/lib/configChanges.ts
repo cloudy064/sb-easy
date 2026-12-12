@@ -48,7 +48,9 @@ export function deviceWrite(current: DeviceState, patch: Settings, settings = cu
   return { base_version: current.base_version, patch_version: current.patch_version, patch, agent_settings: settings }
 }
 
-export function sameVersion(a: DeviceState, b: DeviceState) {
+export type Revision = Pick<DeviceState, 'base_version' | 'patch_version' | 'etag'>
+
+export function sameVersion(a: Revision, b: Revision) {
   return a.base_version === b.base_version && a.patch_version === b.patch_version && a.etag === b.etag
 }
 

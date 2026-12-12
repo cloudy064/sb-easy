@@ -18,6 +18,7 @@ typedef struct {
     bool local_proxy_egress;           /* default true */
     sbj *outbound_server_overrides;    /* object: tag -> server string */
     sbj *outbound_overrides;           /* object: tag -> outbound object */
+    sbj *selector_selections;         /* effective selector tag -> chosen node */
     char *default_proxy_outbound;      /* NULL == std::nullopt */
     /* Legacy route rules are migrated to server-owned agent_settings and
      * prepended after the panel config is rendered. JSON array. */

@@ -237,6 +237,19 @@ TEST(config_transform_contract) {
     sbj_free(t); sbj_free(options.local_route_rules); options.local_route_rules = sbj_array();
     options.local_proxy_egress = true;
 
+    /* A saved choice names the effective node shown in the local UI. */
+    sbj_set_str(options.selector_selections, "Proxy", "local-node-b");
+    text = sb_prepare_agent_config(input, strlen(input), &options, &err);
+    REQUIRE(text);
+    t = sbj_parse_cstr(text);
+    free(text);
+    CHECK_STR(sbj_as_str(at_path(t, "outbounds", 0, "default"), NULL), "local-node-b");
+    sbj_free(t);
+    sbj_set_str(options.selector_selections, "Proxy", "node-b");
+    CHECK(sb_prepare_agent_config(input, strlen(input), &options, &err) == NULL);
+    CHECK_EQ_INT(err.code, SB_ERR_VALIDATION);
+    sbj_del(options.selector_selections, "Proxy");
+
     /* default outside the selector is rejected */
     sb_str_set(&options.default_proxy_outbound, "missing-node");
     CHECK(sb_prepare_agent_config(input, strlen(input), &options, &err) == NULL);

@@ -1157,18 +1157,7 @@ static int confirmed_options(const sbj *settings, sb_agent_config_options *optio
     defaults.local_proxy_egress = false;
     int rc = sb_agent_config_options_from_json(settings, &defaults, options, err);
     sb_agent_config_options_free(&defaults);
-    if (rc) return rc;
-    const sbj *selections = sbj_get(settings, "selector_selections");
-    if (selections) {
-        if (!sbj_is_object(selections)) { sb_agent_config_options_free(options); return sb_fail(err, SB_ERR_VALIDATION, "selector_selections must be an object"); }
-        const char *tag; const sbj *selection;
-        SBJ_OBJ_FOREACH(selections, i, tag, selection) {
-            if (!*tag || !sbj_is_string(selection) || !selection->v.str.len) {
-                sb_agent_config_options_free(options); return sb_fail(err, SB_ERR_VALIDATION, "selector_selections must map group names to node names");
-            }
-        }
-    }
-    return 0;
+    return rc;
 }
 
 /* sing-box restores cached selector choices before reading selector.default.
@@ -1200,7 +1189,7 @@ static int reconcile_selectors(agent_runtime *rt, sb_err *err) {
 }
 
 /* The caller owns this private snapshot. Reuse its configuration for hashing
- * and selector edits without cloning it again on each poll. */
+ * without cloning it again on each poll. */
 static int apply_confirmed_state(agent_runtime *rt, sbj *snapshot, sb_err *err) {
     if (sbj_get_int(snapshot, "base_version", 0) == 0) return 0;
     sbj *signature = sbj_object();
@@ -1218,27 +1207,6 @@ static int apply_confirmed_state(agent_runtime *rt, sbj *snapshot, sb_err *err) 
     sbj *input = sbj_get(signature, "config");
     sb_agent_config_options options;
     if (confirmed_options(settings, &options, err)) { free(hash); sbj_free(signature); return -1; }
-    const sbj *selections = sbj_get(settings, "selector_selections");
-    sbj *outbounds = sbj_get(input, "outbounds");
-    const char *group; const sbj *selection;
-    SBJ_OBJ_FOREACH(selections, i, group, selection) {
-        bool matched = false;
-        sbj *outbound;
-        SBJ_ARR_FOREACH(outbounds, j, outbound) {
-            if (!sbj_string_is(sbj_get(outbound, "tag"), group)) continue;
-            const sbj *candidate;
-            if (sbj_string_is(sbj_get(outbound, "type"), "selector")) {
-                SBJ_ARR_FOREACH(sbj_get(outbound, "outbounds"), k, candidate) {
-                    if (sbj_equal(candidate, selection)) { matched = true; break; }
-                }
-            }
-            if (matched) sbj_set(outbound, "default", sbj_clone(selection));
-        }
-        if (!matched) {
-            sb_agent_config_options_free(&options); sbj_free(signature); free(hash);
-            return sb_fail(err, SB_ERR_VALIDATION, "Saved selector choice is absent from the current server configuration");
-        }
-    }
     sb_agent_config_response response = {0};
     response.body = sbj_dump(input, 2); sbj_free(signature);
     response.etag = sb_strdup(sbj_get_str(snapshot, "etag", ""));

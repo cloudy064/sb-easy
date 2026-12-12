@@ -25,6 +25,7 @@ void sb_agent_config_options_init(sb_agent_config_options *o) {
     o->local_proxy_egress = true;
     o->outbound_server_overrides = sbj_object();
     o->outbound_overrides = sbj_object();
+    o->selector_selections = sbj_object();
     o->default_proxy_outbound = NULL;
     o->local_route_rules = sbj_array();
 }
@@ -33,6 +34,7 @@ void sb_agent_config_options_free(sb_agent_config_options *o) {
     if (!o) return;
     sbj_free(o->outbound_server_overrides);
     sbj_free(o->outbound_overrides);
+    sbj_free(o->selector_selections);
     free(o->default_proxy_outbound);
     sbj_free(o->local_route_rules);
     memset(o, 0, sizeof *o);
@@ -46,6 +48,7 @@ void sb_agent_config_options_copy(sb_agent_config_options *dst,
                                          : sbj_object();
     dst->outbound_overrides =
         src->outbound_overrides ? sbj_clone(src->outbound_overrides) : sbj_object();
+    dst->selector_selections = src->selector_selections ? sbj_clone(src->selector_selections) : sbj_object();
     dst->default_proxy_outbound = sb_strdup(src->default_proxy_outbound);
     dst->local_route_rules =
         src->local_route_rules ? sbj_clone(src->local_route_rules) : sbj_array();
@@ -212,7 +215,8 @@ out:
 char *sb_prepare_agent_config(const char *body, size_t len,
                               const sb_agent_config_options *options, sb_err *err) {
     const sbj *local_rules = options->local_route_rules;
-    if (!options->local_proxy_egress && json_empty(local_rules)) return sb_strndup(body, len);
+    if (!options->local_proxy_egress && json_empty(local_rules) && json_empty(options->selector_selections))
+        return sb_strndup(body, len);
     /* A NULL member is treated as the default empty array. */
     if (local_rules && !sbj_is_array(local_rules)) {
         sb_fail(err, SB_ERR_VALIDATION, "local_route_rules must be a JSON array");
@@ -259,6 +263,32 @@ char *sb_prepare_agent_config(const char *body, size_t len,
     if (sbj_obj_len(renamed) > 0) {
         rewrite_tag_references(config, renamed);
         ++changes;
+    }
+
+    /* The UI selects from the running engine. Match its effective tags and
+     * choices after per-device replacements, renames and route defaults. */
+    const char *group;
+    const sbj *selection;
+    SBJ_OBJ_FOREACH(options->selector_selections, i, group, selection) {
+        bool matched = false;
+        sbj *outbound;
+        SBJ_ARR_FOREACH(outbounds, j, outbound) {
+            if (!sbj_string_is(sbj_get(outbound, "type"), "selector") ||
+                !sbj_string_is(sbj_get(outbound, "tag"), group)) continue;
+            const sbj *candidate;
+            SBJ_ARR_FOREACH(sbj_get(outbound, "outbounds"), k, candidate) {
+                if (sbj_equal(candidate, selection)) { matched = true; break; }
+            }
+            if (matched && !sbj_equal(sbj_get(outbound, "default"), selection)) {
+                sbj_set(outbound, "default", sbj_clone(selection));
+                ++changes;
+            }
+            break;
+        }
+        if (!matched) {
+            sb_fail(err, SB_ERR_VALIDATION, "Saved selector choice is absent from the effective configuration");
+            goto out;
+        }
     }
 
     sbj *dns = sbj_get(config, "dns");
@@ -362,6 +392,8 @@ out:
 sbj *sb_agent_config_options_to_json(const sb_agent_config_options *options) {
     sbj *value = sbj_object();
     sbj_set_bool(value, "local_proxy_egress", options->local_proxy_egress);
+    if (sbj_obj_len(options->selector_selections))
+        sbj_set(value, "selector_selections", sbj_clone(options->selector_selections));
     sbj_set(value, "default_proxy_outbound", sbj_str(options->default_proxy_outbound));
     sbj_set(value, "outbound_server_overrides",
             options->outbound_server_overrides ? sbj_clone(options->outbound_server_overrides)
@@ -434,6 +466,23 @@ int sb_agent_config_options_from_json(const sbj *value,
             sb_fail(err, SB_ERR_VALIDATION, "default_proxy_outbound must be a string or null");
             goto fail;
         }
+    }
+    found = sbj_get(value, "selector_selections");
+    if (found) {
+        if (!sbj_is_object(found)) {
+            sb_fail(err, SB_ERR_VALIDATION, "selector_selections must be an object");
+            goto fail;
+        }
+        const char *tag;
+        const sbj *selection;
+        SBJ_OBJ_FOREACH(found, i, tag, selection) {
+            if (!*tag || !sbj_is_string(selection) || !selection->v.str.len) {
+                sb_fail(err, SB_ERR_VALIDATION, "selector_selections must map group names to node names");
+                goto fail;
+            }
+        }
+        sbj_free(options.selector_selections);
+        options.selector_selections = sbj_clone(found);
     }
     found = sbj_get(value, "outbound_server_overrides");
     if (found) {

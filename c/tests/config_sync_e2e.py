@@ -256,6 +256,22 @@ def run(args, root):
         wait(lambda: a["controller"].is_selected("direct") and not ui.request("/api/config-state")["pending"])
         print("PASS selector cache is reconciled, local choice uploads and reset restores inherited choice")
 
+        # Both a per-device replacement and the final proxy default must yield
+        # to an explicit choice made against the effective list of nodes.
+        current = server_api.request(a["path"])
+        overrides = {"local_proxy_egress": True, "default_proxy_outbound": "direct",
+                     "outbound_overrides": {"Choice": {"type": "selector", "tag": "Choice",
+                                                       "outbounds": ["direct", "alternate"], "default": "direct"}}}
+        update(a["path"], current, current["patch"], {**overrides, "selector_selections": {"Choice": "alternate"}})
+        wait(lambda: a["controller"].is_selected("alternate") and b["controller"].is_selected("direct"))
+        current = server_api.request(a["path"])
+        update(a["path"], current, current["patch"], overrides)
+        wait(lambda: a["controller"].is_selected("direct"))
+        current = server_api.request(a["path"])
+        update(a["path"], current, current["patch"], {})
+        wait(lambda: ui.request("/api/config-state")["agent_settings"] == {})
+        print("PASS explicit choice wins over replacement and final defaults, reset restores default")
+
         # Durable outbox while the server is unavailable, including an agent restart.
         stop(server)
         state = ui.request("/api/config-state")

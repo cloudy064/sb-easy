@@ -16,7 +16,7 @@
   const pages = [
     { id: 'overview', title: '运行概览', short: '概览', icon: 'overview' },
     { id: 'proxies', title: '代理策略', short: '代理', icon: 'switch' },
-    { id: 'test', title: '路由测试', short: '测试', icon: 'route' },
+    { id: 'test', title: '网络诊断', short: '诊断', icon: 'route' },
     { id: 'settings', title: '设备设置', short: '设置', icon: 'settings' },
     { id: 'config', title: '运行配置', short: '配置', icon: 'config' },
   ] as const satisfies readonly { id: string; title: string; short: string; icon: IconName }[]
@@ -101,7 +101,7 @@
     {:else if page === 'proxies'}
       <Proxies {notify} {onSessionExpired}/>
     {:else if page === 'test'}
-      <RouteTest {onSessionExpired}/>
+      <RouteTest {navigate} {onSessionExpired}/>
     {:else if page === 'settings'}
       <DeviceSettings bind:changed {notify} {onSessionExpired}/>
     {:else}

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { NativeBridge } from '../lib/bridge'
+import { BridgeError, type NativeBridge } from '../lib/bridge'
+import { probeAdvice } from '../lib/health'
 import type { RouteDelayResult, RouteProbeResult } from '../lib/protocol'
 const props = defineProps<{ bridge: NativeBridge; connected: boolean; disabled: boolean; canProbe: boolean; canDelay: boolean; nodes: { tag: string; label?: string }[] }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
@@ -13,7 +14,10 @@ async function run(kind: 'probe' | 'delay') {
   try {
     if (kind === 'probe') { probe.value = null; probe.value = await props.bridge.request('routing.probe', { url: url.value.trim(), timeout_ms: 10000 }, { timeoutMs: 25000 }) }
     else { delay.value = null; delay.value = await props.bridge.request('routing.delay', { target: target.value, url: url.value.trim(), timeout_ms: 5000 }, { timeoutMs: 15000 }) }
-  } catch (failure) { error.value = failure instanceof Error ? failure.message : '测试失败，请检查服务日志。' }
+  } catch (failure) {
+    const advice = failure instanceof BridgeError ? probeAdvice(failure.code) : ''
+    error.value = advice || (failure instanceof Error ? failure.message : '测试失败，请检查服务日志。')
+  }
   finally { pending.value = null; emit('busy', false) }
 }
 </script>
@@ -27,6 +31,7 @@ async function run(kind: 'probe' | 'delay') {
     <div v-if="delay" class="probe-summary" role="status"><strong>{{ delay.target }}</strong><span>{{ delay.delay_ms }} ms</span><small>本次主动测试 · 不改变节点选择</small></div>
     <div v-if="probe" class="probe-result" role="status">
       <div class="probe-summary"><strong>{{ probe.success ? '请求成功' : '请求失败' }}</strong><span>{{ probe.elapsed_ms }} ms</span><span>{{ probe.http_status ? `HTTP ${probe.http_status}` : '未收到 HTTP 响应' }}</span><code v-if="probe.error_code">{{ probe.error_code }}</code></div>
+      <p v-if="!probe.success" class="diagnostic-error">{{ probeAdvice(probe.error_code, probe.http_status) || '请求未成功，请核对目标网址并尝试其他节点。' }}</p>
       <dl class="diagnostic-list"><div><dt>目标</dt><dd>{{ probe.host }}:{{ probe.port }}</dd></div><div><dt>命中规则</dt><dd>{{ probe.evidence.connection?.rule || '本次连接未采集到规则' }}</dd></div><div><dt>选择链</dt><dd>{{ probe.evidence.connection?.chains.join(' → ') || '未观测到' }}</dd></div><div><dt>目标地址</dt><dd>{{ probe.evidence.connection?.metadata.destinationIP || '未观测到' }}</dd></div><div><dt>DNS 模式</dt><dd>{{ probe.evidence.connection?.metadata.dnsMode || '未单独观测到 DNS 请求' }}</dd></div><div><dt>公网出口 IP</dt><dd>此探测未检测</dd></div></dl>
       <p class="input-hint">这是服务自身发出的测试流量；应用专属进程规则请在“活动连接”中查看对应应用。短连接可能在采样前结束，缺失证据不会推断为直连。</p>
       <details v-if="probe.evidence.logs.length"><summary>本次关联日志</summary><pre>{{ probe.evidence.logs.join('\n') }}</pre></details>

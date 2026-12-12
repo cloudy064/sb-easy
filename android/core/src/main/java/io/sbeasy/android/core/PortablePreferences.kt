@@ -83,7 +83,8 @@ object PreferencesPayload {
         val rows = json.getJSONArray("groups")
         for (index in 0 until rows.length()) {
             val row = rows.getJSONObject(index)
-            keys(row, setOf("id", "name", "domains", "outbound", "automatic_candidates"))
+            if (!row.has("probe_url")) row.put("probe_url", JSONObject.NULL)
+            keys(row, setOf("id", "name", "domains", "outbound", "automatic_candidates", "probe_url"))
             row.put("include_official_app", false)
         }
         return LocalRouting.decode(json.toString())

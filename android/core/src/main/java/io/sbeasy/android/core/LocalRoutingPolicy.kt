@@ -14,6 +14,7 @@ data class LocalRoutingGroup(
     val includeOfficialApp: Boolean = true,
     val packages: List<String> = emptyList(),
     val automaticCandidates: List<String> = emptyList(),
+    val probeUrl: String? = null,
 )
 
 data class LocalRoutingPolicy(
@@ -33,7 +34,10 @@ data class LocalRoutingSnapshot(
     val selections: Map<String, String> = emptyMap(),
     val automaticGroups: Map<String, List<String>> = emptyMap(),
     val blockedGroups: Set<String> = emptySet(),
-)
+) {
+    fun probeUrl(tag: String): String = policy?.groups?.find { groupTags[it.id] == tag }?.probeUrl
+        ?: policy?.health?.probeUrl ?: HealthPolicy().probeUrl
+}
 
 data class LocalRoutingResult(
     val content: String,
@@ -165,6 +169,7 @@ object LocalRouting {
             require(group.id.matches(idPattern) && group.id != "default") { "无效分组 ID" }
             require(group.name.isNotBlank() && group.name.length <= 40) { "分组名称须为 1–40 个字符" }
             require(group.outbound.isNotBlank()) { "请选择 ${group.name} 的代理" }
+            group.probeUrl?.let(HealthPolicy::validateProbeUrl)
             validateCandidates(group.outbound, group.automaticCandidates)
             require(group.domains.isNotEmpty() || effectivePackages(group).isNotEmpty()) { "每组至少填写一个域名或选择一个应用" }
             if (group.domains.isNotEmpty()) require(normalizeDomains(group.domains.joinToString("\n")) == group.domains) { "请使用规范化后的域名" }
@@ -191,7 +196,7 @@ object LocalRouting {
             groups.put(JSONObject().put("id", group.id).put("name", group.name)
                 .put("domains", JSONArray(group.domains)).put("outbound", group.outbound)
                 .put("include_official_app", group.includeOfficialApp).put("packages", JSONArray(group.packages))
-                .put("automatic_candidates", JSONArray(group.automaticCandidates)))
+                .put("automatic_candidates", JSONArray(group.automaticCandidates)).put("probe_url", group.probeUrl))
         } }).toString()
 
     fun decode(content: String): LocalRoutingPolicy {
@@ -201,7 +206,8 @@ object LocalRouting {
             objects(root.getJSONArray("groups")).map { group ->
                 LocalRoutingGroup(group.getString("id"), group.getString("name"),
                     strings(group.getJSONArray("domains")), group.getString("outbound"),
-                    group.optBoolean("include_official_app", true), strings(group.optJSONArray("packages")), strings(group.optJSONArray("automatic_candidates")))
+                    group.optBoolean("include_official_app", true), strings(group.optJSONArray("packages")), strings(group.optJSONArray("automatic_candidates")),
+                    if (group.isNull("probe_url")) null else group.getString("probe_url"))
             },
             presetRevision = root.optInt("preset_revision", 0),
             health = HealthPolicy.decode(root.optJSONObject("health")),

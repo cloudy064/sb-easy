@@ -33,6 +33,7 @@ typedef struct {
 
 typedef struct {
     long status;
+    int transport_code; /* CURLcode on failure, zero on success. */
     char *body;            /* NUL-terminated, may contain NULs; body_len is exact */
     size_t body_len;
     char *etag;            /* ETag response header or NULL */

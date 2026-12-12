@@ -90,6 +90,9 @@ class NativeHealthApiTest {
                 client.newCall(request("/proxies/automatic").put("{\"name\":\"working\"}".toRequestBody("application/json".toMediaType())).build()).execute().use {
                     assertEquals(204, it.code)
                 }
+                https.enqueue(MockResponse().setResponseCode(204).setHeadersDelay(25, TimeUnit.MILLISECONDS))
+                assertTrue("Selector must pass a fresh probe after switching", api.probe("automatic", url, 1500).healthy)
+                assertEquals("HEAD", https.takeRequest(1, TimeUnit.SECONDS)!!.method)
                 for ((tag, expected) in listOf("automatic" to "working", "fixed" to "failed")) {
                     client.newCall(request("/proxies/$tag").build()).execute().use { response ->
                         assertEquals(expected, JSONObject(response.body!!.string()).getString("now"))

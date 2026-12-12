@@ -35,10 +35,7 @@ data class HealthPolicy(
     val selection: AutomaticSelection = AutomaticSelection.FAILOVER,
 ) {
     fun validate() {
-        val url = probeUrl.toHttpUrlOrNull()
-        require(probeUrl.length <= 2048 && url?.isHttps == true && url.username.isEmpty() && url.password.isEmpty() && url.fragment == null) {
-            "探测网址须为 HTTPS，且不能含用户名、密码或片段"
-        }
+        validateProbeUrl(probeUrl)
         require(intervalSeconds in 30..86400) { "探测间隔须为 30–86400 秒" }
         // Both sing-box 1.13 and 1.14 parse this Clash API parameter as a signed 16-bit integer.
         require(timeoutMillis in 500..30000) { "探测超时须为 500–30000 毫秒" }
@@ -48,6 +45,13 @@ data class HealthPolicy(
         .put("interval_seconds", intervalSeconds).put("timeout_millis", timeoutMillis)
         .put("tolerance_millis", toleranceMillis).put("selection", selection.name.lowercase())
     companion object {
+        fun validateProbeUrl(value: String) {
+            val url = value.toHttpUrlOrNull()
+            require(value.length <= 2048 && url?.isHttps == true && url.username.isEmpty() && url.password.isEmpty() && url.fragment == null) {
+                "探测网址须为 HTTPS，且不能含用户名、密码或片段"
+            }
+        }
+
         fun decode(json: JSONObject?): HealthPolicy = if (json == null) HealthPolicy() else HealthPolicy(
             json.optBoolean("enabled", true), json.optString("probe_url", "https://www.gstatic.com/generate_204"),
             json.optInt("interval_seconds", 180), json.optInt("timeout_millis", 5000), json.optInt("tolerance_millis", 100),
@@ -62,7 +66,7 @@ data class NodeHealthResult(val tag: String, val latencyMillis: Int?, val error:
 data class HealthSnapshot(
     val checking: Boolean = false,
     val checkedAtMillis: Long = 0,
-    val results: List<NodeHealthResult> = emptyList(),
+    val byGroup: Map<String, List<NodeHealthResult>> = emptyMap(),
     val selected: Map<String, String> = emptyMap(),
     val warnings: List<String> = emptyList(),
 )

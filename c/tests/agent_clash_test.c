@@ -240,6 +240,13 @@ static void *proxy_main(void *arg) {
         p->request = request;
         p->clash->route_port = ntohs(peer.sin_port);
         pthread_mutex_unlock(&p->clash->mutex);
+        if (strstr(request, "CONNECT probe.invalid:80 ")) {
+            send_text(client, "HTTP/1.1 200 Connection established\r\n\r\n");
+            char *head = read_request(client, &header_len);
+            if (strstr(head, "HEAD /status HTTP/1.1\r\n") && !strstr(head, "secret"))
+                send_text(client, "HTTP/1.1 403 Forbidden\r\nContent-Length: 2000\r\n\r\n");
+            free(head);
+        }
         close(client);
     }
 }
@@ -618,6 +625,20 @@ TEST(agent_clash_route_test) {
     pthread_mutex_lock(&fixture.mutex);
     CHECK_CONTAINS(inbound.request, "CONNECT [2001:db8::1]:8080 HTTP/1.1\r\n");
     pthread_mutex_unlock(&fixture.mutex);
+
+    /* A restricted site can respond through the selected route. A successful
+     * CONNECT alone is not evidence of an HTTP response. */
+    result = sb_agent_clash_diagnose(clash, "http://probe.invalid/status?secret=yes#private", &err);
+    REQUIRE(result != NULL);
+    CHECK(!sbj_get(result, "url"));
+    CHECK_STR(sbj_get_str(result, "outbound", ""), "node-a");
+    CHECK_EQ_INT(sbj_get_int(sbj_get(result, "site"), "status", 0), 403);
+    sbj_free(result);
+    result = sb_agent_clash_diagnose(clash, "https://empty.invalid/", &err);
+    REQUIRE(result != NULL);
+    CHECK(!sbj_get(sbj_get(result, "site"), "status"));
+    CHECK(sbj_is_string(sbj_get(sbj_get(result, "site"), "error")));
+    sbj_free(result);
 
     /* URL validation (std::invalid_argument -> SB_ERR_VALIDATION). */
     static const struct {

@@ -23,6 +23,7 @@ class SubscriptionRefreshService : JobService() {
         refresh = scope.launch {
             try {
                 CoreGraph.repository.refreshSubscriptions()
+                SubscriptionNotifications.check(this@SubscriptionRefreshService)
                 jobFinished(params, false)
             } catch (cancelled: CancellationException) {
                 throw cancelled

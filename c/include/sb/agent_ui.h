@@ -26,7 +26,7 @@ typedef struct {
     sbj *(*proxies)(void *user, sb_err *err);
     sbj *(*select_proxy)(const char *group, size_t group_len, const char *proxy,
                          size_t proxy_len, void *user, sb_err *err);
-    sbj *(*test_route)(const char *url, void *user, sb_err *err);
+    sbj *(*test_route)(const char *url, bool probe_site, void *user, sb_err *err);
     int (*request_action)(const char *action, void *user, sb_err *err);
     void *user;
     /* Optional versioned configuration synchronization callbacks. */

@@ -45,6 +45,23 @@ class ProxyHealthTest {
         assertEquals(policy, HealthPolicy.decode(policy.json()))
     }
 
+    @Test fun groupProbeUrlIsOptionalValidatedAndPreservedByPreferences() {
+        val original = LocalRoutingGroup("sample", "Sample", listOf("sample.example"), "A", includeOfficialApp = false)
+        val legacy = LocalRoutingPolicy("A", listOf(original))
+        assertFalse(LocalRouting.encode(legacy).contains("sample.example/check"))
+        for (url in listOf(null, "https://sample.example/check")) {
+            val policy = legacy.copy(groups = listOf(original.copy(probeUrl = url)))
+            assertEquals(policy, LocalRouting.decode(LocalRouting.encode(policy)))
+            val portable = PortablePreferences(emptyList(), policy, null)
+            assertEquals(portable, PreferencesPayload.decode(PreferencesPayload.encode(portable)))
+            val snapshot = LocalRouting.render(base, policy, includeGeoRules = false).snapshot
+            assertEquals(url ?: policy.health.probeUrl, snapshot.probeUrl(snapshot.groupTags.getValue("sample")))
+        }
+        for (url in listOf("http://target.example", "https://user:pass@example.com", "https://example.com/#secret")) {
+            assertTrue(runCatching { LocalRouting.validate(legacy.copy(groups = listOf(original.copy(probeUrl = url)))) }.isFailure)
+        }
+    }
+
     @Test fun automaticSelectorsUseExplicitCandidatePoolAndDnsHandlesHttpCandidate() {
         val original = LocalRouting.defaults(base).copy(defaultOutbound = LocalRouting.AUTOMATIC,
             defaultAutomaticCandidates = listOf("A", "B"), groups = emptyList())

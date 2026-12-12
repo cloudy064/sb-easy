@@ -82,12 +82,13 @@ export interface UpdateStatus {
 }
 export interface HealthPolicy {
   enabled: boolean; probe_url: string; interval_seconds: number; timeout_millis: number; tolerance_millis: number
+  group_probe_urls?: Record<string, string>
   selection: 'failover' | 'fastest'
 }
 export interface HealthSnapshot {
   running: boolean; checking: boolean; checked_at: number; completed: number; total: number; error_code: string
-  results: { tag: string; success: boolean; delay_ms: number | null; error_code: string }[]
-  groups: { id: string; selected: string; automatic: boolean; error_code: string }[]
+  results: { tag: string; group_id?: string; success: boolean; delay_ms: number | null; error_code: string }[]
+  groups: { id: string; selected: string; automatic: boolean; error_code: string; failures?: number; verified?: boolean }[]
 }
 export interface StatusResult extends DeviceMetadata {
   management?: ManagementStatus
@@ -360,8 +361,17 @@ function validCloud(value: unknown): value is PreferencesCloud {
     (value.session_id === '' || validSession(value.session_id)) && safeCount(value.revision) && (value.updated_at === undefined || safeCount(value.updated_at)) &&
     (value.deleted === undefined || typeof value.deleted === 'boolean') && (value.envelope === undefined || value.envelope === null || validPreferencesEnvelope(value.envelope))
 }
+export function validHealthUrl(value: unknown): value is string {
+  return boundedString(value, 2048) && new TextEncoder().encode(value).length <= 2048 &&
+    validProbeUrl(value) && value.startsWith('https://') && !/[#\\]/.test(value) &&
+    !!value.slice(8).split(/[/?]/)[0] && !value.slice(8).split(/[/?]/)[0]?.includes('@')
+}
 function validHealthPolicy(value: unknown): value is HealthPolicy {
-  if (!isRecord(value) || Object.keys(value).length !== 6 || typeof value.enabled !== 'boolean' || !boundedString(value.probe_url, 2048) || !validProbeUrl(value.probe_url) || !value.probe_url.startsWith('https://') || /[#\\]/.test(value.probe_url) || value.probe_url.slice(8).split(/[/?]/)[0]?.includes('@')) return false
+  if (!isRecord(value) || typeof value.enabled !== 'boolean' || !validHealthUrl(value.probe_url)) return false
+  const urls = value.group_probe_urls
+  if (urls !== undefined && (!isRecord(urls) || Object.keys(urls).length > 64 ||
+      !Object.entries(urls).every(([id, url]) => /^[a-z0-9-]{1,64}$/.test(id) && validHealthUrl(url)))) return false
+  if (Object.keys(value).length !== (urls === undefined ? 6 : 7)) return false
   return safeCount(value.interval_seconds) && value.interval_seconds >= 30 && value.interval_seconds <= 86400 &&
     safeCount(value.timeout_millis) && value.timeout_millis >= 500 && value.timeout_millis <= 30000 &&
     safeCount(value.tolerance_millis) && value.tolerance_millis <= 10000 && ['failover', 'fastest'].includes(value.selection as string)
@@ -369,8 +379,15 @@ function validHealthPolicy(value: unknown): value is HealthPolicy {
 function validHealthSnapshot(value: unknown): value is HealthSnapshot {
   return isRecord(value) && typeof value.running === 'boolean' && typeof value.checking === 'boolean' &&
     ['checked_at', 'completed', 'total'].every(key => safeCount(value[key])) && typeof value.error_code === 'string' && value.error_code.length <= 128 &&
-    Array.isArray(value.results) && value.results.length <= 256 && value.results.every(r => isRecord(r) && boundedString(r.tag, 512) && typeof r.success === 'boolean' && (r.delay_ms === null || (safeCount(r.delay_ms) && r.delay_ms <= 30000)) && typeof r.error_code === 'string' && r.error_code.length <= 128) &&
-    Array.isArray(value.groups) && value.groups.length <= 64 && value.groups.every(g => isRecord(g) && boundedString(g.id, 64) && typeof g.selected === 'string' && g.selected.length <= 512 && typeof g.automatic === 'boolean' && typeof g.error_code === 'string' && g.error_code.length <= 128)
+    Array.isArray(value.results) && value.results.length <= 256 && value.results.every(r => isRecord(r) &&
+      (r.group_id === undefined || boundedString(r.group_id, 64)) && boundedString(r.tag, 512) &&
+      typeof r.success === 'boolean' && (r.delay_ms === null || (safeCount(r.delay_ms) && r.delay_ms <= 30000)) &&
+      typeof r.error_code === 'string' && r.error_code.length <= 128) &&
+    Array.isArray(value.groups) && value.groups.length <= 64 && value.groups.every(g => isRecord(g) &&
+      (g.failures === undefined || (safeCount(g.failures) && g.failures <= 2)) &&
+      (g.verified === undefined || typeof g.verified === 'boolean') && boundedString(g.id, 64) &&
+      typeof g.selected === 'string' && g.selected.length <= 512 && typeof g.automatic === 'boolean' &&
+      typeof g.error_code === 'string' && g.error_code.length <= 128)
 }
 function optionalProbeTimeout(value: unknown, max: number): boolean { return value === undefined || (safeCount(value) && value >= 1000 && value <= max) }
 function validSubscriptionSource(value: unknown): boolean {

@@ -613,6 +613,11 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
         }
+        val proxyIntent = launchIntent?.let {
+            PendingIntent.getActivity(this, 2, Intent(it).setAction(ACTION_OPEN_PROXIES)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
         val stopIntent = PendingIntent.getService(
             this,
             1,
@@ -626,6 +631,7 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent)
+            .apply { if (proxyIntent != null) addAction(0, "切换节点", proxyIntent) }
             .addAction(0, "停止", stopIntent)
             .build()
 
@@ -638,6 +644,7 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
     }
 
     companion object {
+        const val ACTION_OPEN_PROXIES = "io.sbeasy.android.action.OPEN_PROXIES"
         const val ACTION_START = "io.sbeasy.android.action.START_VPN"
         const val ACTION_STOP = "io.sbeasy.android.action.STOP_VPN"
         private const val TAG = "SbEasyVpnService"

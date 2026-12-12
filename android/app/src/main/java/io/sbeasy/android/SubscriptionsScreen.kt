@@ -73,6 +73,8 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                 TextButton(onClick = { showHelp = !showHelp }) { Text(if (showHelp) "收起说明" else "支持的格式与更新方式") }
                 if (showHelp) {
                     Text("支持订阅 URL、分享链接、Clash YAML、sing-box JSON 和 Base64。仅导入节点，不导入路由、DNS、分组和脚本。独立模式默认代理公网流量，私网直连。可前往代理页编辑分组。", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    Text("允许通知后，订阅将在到期前 3 天或剩余流量不超过 10% 时提醒。后台检查每天最多通知一次，可在系统通知设置中关闭订阅提醒。",
+                        style = MaterialTheme.typography.bodySmall, color = Muted, modifier = Modifier.padding(top = 8.dp))
                     Text("自动更新最短间隔为 15 分钟，系统省电可能延迟更新。失败时保留原节点，已选出口与分组保存在本机。", style = MaterialTheme.typography.bodySmall, color = Muted, modifier = Modifier.padding(top = 8.dp))
                 }
                 message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }

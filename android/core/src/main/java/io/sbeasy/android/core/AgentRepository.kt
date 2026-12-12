@@ -3,11 +3,6 @@ package io.sbeasy.android.core
 import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -431,7 +426,7 @@ class AgentRepository internal constructor(
         }
         val previousSnapshot = mutableRouting.value
         val selectionOnly = previousSnapshot.policy?.let { old ->
-            old.groups.map { it.copy(outbound = "") } == policy.groups.map { it.copy(outbound = "") }
+            old.groups.map { it.copy(outbound = "", probeUrl = null) } == policy.groups.map { it.copy(outbound = "", probeUrl = null) }
         } == true && LocalRouting.sameDnsConfiguration(previous.content, rendered.content) &&
             LocalRouting.sameSelectorCandidates(previous.content, rendered.content)
         val nextSnapshot = LocalRouting.render(base.content, policy, mutableState.value.enrollment?.server.orEmpty(), mode == ClientMode.MANAGED).snapshot
@@ -481,47 +476,69 @@ class AgentRepository internal constructor(
         if (!force && (!policy.health.enabled || (policy == lastHealthPolicy && generation == lastHealthGeneration &&
                 now >= previousCheck && now - previousCheck < policy.health.intervalSeconds * 1000L))) return@withLock false
         val configContent = mutableState.value.config?.content ?: return@withLock false
-        val groups = RuntimeObservability.groups.value.associate { it.tag to it.selected }
-        val tags = (snapshot.selections.filterKeys { it !in snapshot.blockedGroups }.values + snapshot.automaticGroups.values.flatten())
-            .filter { it != "direct" && it != LocalRouting.AUTOMATIC }.distinct()
+        fun stillCurrent() = mutableState.value.config?.content == configContent && mutableRouting.value == snapshot &&
+            RuntimeBridge.control === runtime && runtime.configurationGeneration == generation && VpnRuntimeState.state.value.phase == VpnPhase.CONNECTED
+        val active = snapshot.selections.filter { (group, node) -> group !in snapshot.blockedGroups && node != "direct" }
+        val targets = active.mapValues { (group, node) -> snapshot.automaticGroups[group] ?: listOf(node) }
+        val observed = RuntimeObservability.groups.value.associate { it.tag to it.selected }
+        val current = active.mapValues { (group, node) ->
+            if (group in snapshot.automaticGroups) observed[group]?.takeIf { it in targets.getValue(group) }
+                ?: mutableHealth.value.selected[group]?.takeIf { it in targets.getValue(group) } ?: node
+            else node
+        }
         mutableHealth.value = mutableHealth.value.copy(checking = true)
         try {
-            val semaphore = Semaphore(8)
-            val measured = coroutineScope {
-                tags.map { tag -> async {
-                    semaphore.withPermit {
-                        try { runtime.probeOutbound(tag, policy.health.probeUrl, policy.health.timeoutMillis) }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { NodeHealthResult(tag, null, "节点探测失败") }
-                    }
-                } }.awaitAll()
+            val measured = runtime.measureGroups(snapshot, targets, current).toMutableMap()
+            val selected = linkedMapOf<String, String>()
+            val changed = linkedMapOf<String, String>()
+            val warnings = mutableListOf<String>()
+            suspend fun switch(group: String, node: String) {
+                runtime.selectOutbound(group, node)
+                RuntimeObservability.markSelection(group, node)
+                selected[group] = node
             }
-            syncMutex.withLock applyHealth@ {
-                if (mutableState.value.config?.content != configContent || mutableRouting.value.policy != policy ||
-                    RuntimeBridge.control !== runtime || runtime.configurationGeneration != generation || VpnRuntimeState.state.value.phase != VpnPhase.CONNECTED) {
-                    mutableHealth.value = mutableHealth.value.copy(checking = false)
-                    return@applyHealth false
-                }
-                val selected = linkedMapOf<String, String>()
-                val warnings = mutableListOf<String>()
-                for ((groupTag, candidates) in snapshot.automaticGroups) {
-                    val current = groups[groupTag] ?: mutableHealth.value.selected[groupTag] ?: snapshot.selections[groupTag]
-                    val chosen = HealthSelection.choose(current, candidates, measured, policy.health)
-                    if (chosen == null) {
-                        warnings += "${groupName(snapshot, groupTag)}：全部候选节点探测失败，保留当前出口，不回退直连"
-                    } else {
-                        // Reapply even when observations agree: a restarted core may have restored
-                        // its initial selector before the command monitor publishes its first snapshot.
-                        try {
-                            runtime.selectOutbound(groupTag, chosen)
-                            RuntimeObservability.markSelection(groupTag, chosen)
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { warnings += "${groupName(snapshot, groupTag)}：切换失败，保留当前出口"; continue }
-                        selected[groupTag] = chosen
+            syncMutex.withLock {
+                if (!stillCurrent()) return@withLock
+                for ((group, results) in measured) {
+                    val name = groupName(snapshot, group)
+                    val candidates = snapshot.automaticGroups[group]
+                    if (candidates == null) {
+                        if (results.none { it.healthy }) warnings += "$name：固定节点探测失败，保持原出口"
+                        continue
                     }
+                    val previous = current.getValue(group)
+                    val chosen = HealthSelection.choose(previous, candidates, results, policy.health)
+                    if (chosen == null) {
+                        selected[group] = previous
+                        warnings += "$name：全部候选节点探测失败，保留当前出口，不回退直连"
+                        continue
+                    }
+                    // A restarted core can reset its selector before the first observation arrives.
+                    try {
+                        switch(group, chosen)
+                        if (chosen != previous) changed[group] = previous
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { warnings += "$name：切换失败，保留当前出口" }
                 }
-                val fixed = snapshot.selections.filterKeys { it !in snapshot.automaticGroups && it !in snapshot.blockedGroups }.values.toSet()
-                measured.filter { it.tag in fixed && !it.healthy }.forEach { warnings += "固定节点「${it.tag}」探测失败，保持原出口" }
+            }
+            if (!stillCurrent()) return@withLock false
+            // Test through the selector after switching. Never wait for network I/O under syncMutex.
+            val verified = runtime.measureGroups(snapshot, changed.keys.associateWith { listOf(it) })
+            syncMutex.withLock applyHealth@ {
+                if (!stillCurrent()) return@applyHealth false
+                for ((group, previous) in changed) {
+                    val chosen = selected.getValue(group)
+                    val check = verified.getValue(group).single().copy(tag = chosen)
+                    measured[group] = measured.getValue(group).map { if (it.tag == chosen) check else it }
+                    if (check.healthy) continue
+                    val name = groupName(snapshot, group)
+                    try {
+                        // Only roll back to a member of this group's explicit candidate pool.
+                        switch(group, previous)
+                        warnings += "$name：切换后复测失败，已恢复原出口"
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { warnings += "$name：切换后复测失败，恢复原出口失败" }
+                }
                 RuntimeObservability.recordHealthResults(measured)
                 mutableHealth.value = HealthSnapshot(false, System.currentTimeMillis(), measured, selected, warnings + snapshot.warnings)
                 lastHealthPolicy = policy
@@ -541,21 +558,20 @@ class AgentRepository internal constructor(
             ?: error("测速组尚未就绪")
         val runtime = requireNotNull(RuntimeBridge.control) { "VPN 未运行" }
         val generation = runtime.configurationGeneration
-        val healthPolicy = mutableRouting.value.policy?.health ?: HealthPolicy()
+        val routing = mutableRouting.value
         val targets = before.items.filter { it.type.lowercase() !in setOf("direct", "block", "dns", "selector", "urltest") }.map { it.tag }.distinct()
         require(targets.size <= 512) { "此组超过 512 个节点，请缩小自动候选池后测速" }
         val startedAt = System.currentTimeMillis()
-        val semaphore = Semaphore(8)
         mutableHealth.value = mutableHealth.value.copy(checking = true)
         try {
-            val results = coroutineScope { targets.map { tag -> async { semaphore.withPermit {
-                runtime.probeOutbound(tag, healthPolicy.probeUrl, healthPolicy.timeoutMillis)
-            } } }.awaitAll() }
-            check(RuntimeBridge.control === runtime && runtime.configurationGeneration == generation) { "测速期间配置已变化，请重试" }
-            RuntimeObservability.recordHealthResults(results)
-            mutableHealth.value = mutableHealth.value.copy(checking = false, checkedAtMillis = System.currentTimeMillis(),
-                results = mutableHealth.value.results.filter { it.tag !in targets } + results)
-            mutableState.value.enrollment?.let { enrollment ->
+            val measured = runtime.measureGroups(routing, mapOf(groupTag to targets))
+            val results = measured.getValue(groupTag)
+            check(RuntimeBridge.control === runtime && runtime.configurationGeneration == generation && routing == mutableRouting.value) {
+                "测速期间配置已变化，请重试"
+            }
+            RuntimeObservability.recordHealthResults(measured)
+            mutableHealth.value = mutableHealth.value.copy(checking = false, byGroup = mutableHealth.value.byGroup + measured)
+            if (routing.probeUrl(groupTag) == routing.probeUrl(routing.defaultTag)) mutableState.value.enrollment?.let { enrollment ->
                 withContext(Dispatchers.IO) { runCatching { client.reportLatencies(enrollment, results.associate { it.tag to it.latencyMillis }) } }
             }
             GroupTestResult(groupTag, results.count { it.healthy }, results.size, System.currentTimeMillis() - startedAt)
@@ -922,6 +938,7 @@ class AgentRepository internal constructor(
     }
 
     private fun publishRouting(base: ManagedConfig, policy: LocalRoutingPolicy) {
+        if (mutableRouting.value.policy != policy) mutableHealth.value = HealthSnapshot()
         mutableRouting.value = LocalRouting.render(base.content, policy, mutableState.value.enrollment?.server.orEmpty(), mode == ClientMode.MANAGED).snapshot
     }
 

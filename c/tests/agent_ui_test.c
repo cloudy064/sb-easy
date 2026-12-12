@@ -132,7 +132,7 @@ static sbj *cb_select_proxy(const char *group, size_t group_len, const char *pro
     return result;
 }
 
-static sbj *cb_test_route(const char *url, void *user, sb_err *err) {
+static sbj *cb_test_route(const char *url, bool probe_site, void *user, sb_err *err) {
     fixture_state *state = user;
     if (strcmp(url, "explode") == 0) {
         sb_fail(err, SB_ERR_GENERIC, "route test exploded");
@@ -150,6 +150,7 @@ static sbj *cb_test_route(const char *url, void *user, sb_err *err) {
         "\"outbound\":\"node-a\",\"chains\":[\"node-a\",\"Proxy\"],"
         "\"rule\":\"domain_suffix=example.com => route(Proxy)\",\"rule_payload\":\"\"}");
     sbj_set_str(result, "url", url);
+    sbj_set_bool(result, "probe_site", probe_site);
     return result;
 }
 
@@ -523,6 +524,11 @@ TEST(agent_ui_contract) {
     CHECK_STR(json_str(route_test.json, "outbound"), "node-a");
     CHECK_STR(json_str(route_test.json, "kind"), "proxy");
     CHECK_STR(state.tested_url, "https://example.com/path");
+    CHECK(!sbj_get_bool(route_test.json, "probe_site", true));
+    ui_response_free(&route_test);
+    route_test = request(&c, "POST", "/api/route-test", "{\"url\":\"example.com\",\"probe_site\":true}");
+    CHECK_EQ_INT(route_test.status, 200);
+    CHECK(sbj_get_bool(route_test.json, "probe_site", false));
     ui_response_free(&route_test);
 
     /* Agent UI should reject a route test without a URL. */

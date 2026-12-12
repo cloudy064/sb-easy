@@ -4,6 +4,15 @@
     <p v-if="error" role="alert" class="notice error">{{ error }}</p><p v-if="message" role="status" class="notice">{{ message }}</p>
     <section class="card"><div class="flex-between"><h3>{{ text('告警事件', 'Alert events') }}</h3><label><input v-model="activeOnly" type="checkbox" @change="run(loadAlerts)" /> {{ text('只看未恢复', 'Active only') }}</label></div>
       <p class="text-sm text-muted">{{ text('每 30 秒评估一次。确认表示已读；条件消失后结束，再次触发会创建新事件。节点探测超过一小时后显示数据过期。', 'Evaluated every 30 seconds. Acknowledgement marks an event as read; a recurrence creates a new event. Node probes become stale after one hour.') }}</p>
+      <div class="actions">
+        <button v-if="notifications.supported" class="btn-secondary btn-sm" :aria-pressed="notifications.enabled" @click="notifications.toggle">
+          {{ notifications.enabled ? text('关闭浏览器通知', 'Disable notifications') : text('开启浏览器通知', 'Enable notifications') }}
+        </button>
+        <p class="text-sm text-muted">{{ notifications.supported
+          ? text('管理中心打开期间，每分钟检查新增和恢复的告警。通知只显示数量。', 'While the panel is open, check every minute for new and resolved alerts. Only counts are displayed.')
+          : text('当前环境不支持桌面通知，请使用支持通知的浏览器和 HTTPS。', 'Use HTTPS and a browser that supports notifications.') }}</p>
+      </div>
+      <p role="status" v-if="notifications.warning" class="error">{{ notifications.warning }}</p>
       <p v-if="!alerts.length" class="text-muted">{{ text('没有符合条件的事件', 'No matching events') }}</p>
       <div v-for="alert in alerts" :key="alert.id" class="event"><div><strong>{{ kind(alert.kind) }}</strong><p class="text-sm">{{ resourceName(alert.resource_id) }}</p><p class="text-xs text-muted">{{ when(alert.opened_at) }} <span v-if="alert.resolved_at"> → {{ when(alert.resolved_at) }}</span></p></div><span v-if="alert.resolved_at">{{ text('已结束', 'Ended') }}</span><span v-else-if="alert.acknowledged_at">{{ text('已确认', 'Acknowledged') }}</span><button v-else class="btn-secondary btn-sm" :disabled="busy" @click="run(() => acknowledge(alert.id))">{{ text('确认', 'Acknowledge') }}</button></div>
     </section>
@@ -29,7 +38,9 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import client from '../api/client'
 import { useI18n } from '../composables/i18n'
+import { useAlertNotifications } from '../stores/alertNotifications'
 import DeviceHistoryPanel from '../components/DeviceHistoryPanel.vue'
+const notifications = useAlertNotifications()
 const { locale } = useI18n(), text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
 import { deviceError, progress, stages, type DeviceReceipt } from '../lib/receipts'
 interface Host extends DeviceReceipt { name: string; app_version: string; core_version: string }

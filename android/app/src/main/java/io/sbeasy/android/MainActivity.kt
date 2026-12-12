@@ -120,6 +120,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val incomingDestination = mutableStateOf<Destination?>(null)
     private val incomingEnrollment = mutableStateOf<String?>(null)
     private var pendingScanResult: ((String) -> Unit)? = null
     private var pendingScanError: ((String) -> Unit)? = null
@@ -150,9 +151,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         ClientDiagnostics.info("MainActivity", "activity created app=${BuildConfig.VERSION_NAME}")
         enableEdgeToEdge()
-        acceptEnrollmentIntent(intent)
+        if (savedInstanceState == null) acceptLaunchIntent(intent)
         setContent {
             SbEasyApp(
+                initialDestination = incomingDestination.value,
+                onDestinationConsumed = { incomingDestination.value = null },
                 initialEnrollmentUri = incomingEnrollment.value,
                 onEnrollmentConsumed = { incomingEnrollment.value = null },
                 onScan = ::scanEnrollment,
@@ -177,10 +180,15 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        acceptEnrollmentIntent(intent)
+        acceptLaunchIntent(intent)
     }
 
-    private fun acceptEnrollmentIntent(intent: Intent?) {
+    private fun acceptLaunchIntent(intent: Intent?) {
+        incomingDestination.value = when (intent?.action) {
+            SbEasyVpnService.ACTION_OPEN_PROXIES -> Destination.Proxies
+            SubscriptionNotifications.OPEN_FEEDS -> Destination.Feeds
+            else -> null
+        }
         intent?.data?.toString()?.takeIf { it.startsWith("sbeasy://enroll") }?.let {
             incomingEnrollment.value = it
         }
@@ -289,6 +297,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun SbEasyApp(
+    initialDestination: Destination?,
+    onDestinationConsumed: () -> Unit,
     initialEnrollmentUri: String?,
     onEnrollmentConsumed: () -> Unit,
     onScan: ((String) -> Unit, (String) -> Unit) -> Unit,
@@ -304,6 +314,12 @@ private fun SbEasyApp(
 
     LaunchedEffect(control.mode) {
         if (control.mode == ClientMode.STANDALONE && control.config == null) selectedTab = Destination.Feeds
+    }
+    LaunchedEffect(initialDestination) {
+        if (initialDestination != null) {
+            selectedTab = initialDestination
+            onDestinationConsumed()
+        }
     }
     LaunchedEffect(control.enrollment?.hostId) {
         if (control.enrollment != null && vpn.phase != VpnPhase.CONNECTED) {
@@ -487,6 +503,17 @@ private fun ProxiesScreen(
     val changingVpn = phase == VpnPhase.STARTING || phase == VpnPhase.STOPPING
     val canEdit = !busy && !changingVpn
     val latencyGroup = groups.firstOrNull { it.type.equals("urltest", ignoreCase = true) } ?: groups.firstOrNull { it.tag == routing.defaultTag }
+    fun testNodes(tag: String, title: String) {
+        scope.launch {
+            testing = true
+            error = null
+            message = null
+            runCatching { CoreGraph.repository.testGroup(tag) }
+                .onSuccess { message = "$title · ${it.tested}/${it.total} 个节点返回结果" }
+                .onFailure { error = it.message }
+            testing = false
+        }
+    }
     val runtimeGroups = remember(groups) { groups.associateBy { it.tag } }
     val rows = listOf(Triple(routing.defaultTag, "默认代理", null)) + policy.groups.map {
         Triple(routing.groupTags.getValue(it.id), it.name, it)
@@ -509,17 +536,8 @@ private fun ProxiesScreen(
                             routing.selections[routing.defaultTag] ?: policy.defaultOutbound)
                     }, modifier = Modifier.weight(1f), enabled = canEdit && policy.groups.size < 32) { Text("创建分组") }
                     OutlinedButton(onClick = {
-                        scope.launch {
-                            val target = latencyGroup ?: return@launch
-                            testing = true
-                            error = null
-                            message = null
-                            runCatching { CoreGraph.repository.testGroup(target.tag) }
-                                .onSuccess { message = "测速完成：${it.tested}/${it.total} 个节点返回结果" }
-                                .onFailure { error = it.message }
-                            testing = false
-                        }
-                    }, modifier = Modifier.weight(1f), enabled = canEdit && !testing && phase == VpnPhase.CONNECTED && latencyGroup != null) {
+                        latencyGroup?.let { testNodes(it.tag, "默认测速") }
+                    }, modifier = Modifier.weight(1f), enabled = canEdit && !testing && !health.checking && phase == VpnPhase.CONNECTED && latencyGroup != null) {
                         Text(if (testing) "测速中…" else "节点测速")
                     }
                 }
@@ -558,6 +576,23 @@ private fun ProxiesScreen(
                         Text("选择节点")
                     }
                 }
+                if (!blocked && selected != "direct") {
+                    val latest = health.byGroup[tag]?.find { it.tag == selected }
+                    val target = group?.probeUrl?.let { android.net.Uri.parse(it).host } ?: "默认网址"
+                    val status = when {
+                        latest == null -> "未检测"
+                        latest.healthy -> "${latest.latencyMillis} ms"
+                        else -> "不可用"
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("$target · $status", color = if (latest?.healthy == false) Warn else Muted,
+                            fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { testNodes(tag, name) },
+                            enabled = canEdit && !testing && !health.checking && phase == VpnPhase.CONNECTED && runtimeGroups[tag] != null) {
+                            Text("本组测速")
+                        }
+                    }
+                }
                 if (automatic) TextButton(onClick = { editingPool = group?.id ?: "default"; error = null }, enabled = canEdit) {
                     Text("编辑候选池（${(group?.automaticCandidates ?: policy.defaultAutomaticCandidates).size} 个节点）")
                 }
@@ -582,7 +617,8 @@ private fun ProxiesScreen(
             }
             if (expanded) {
                 val choice = if (automatic) LocalRouting.AUTOMATIC else selected.takeUnless { blocked }
-                NodePicker(name, routing.availableNodes, choice, nodeLabel, health.results, latencyGroup?.items.orEmpty(),
+                val globalResults = if (group?.probeUrl == null) health.byGroup[latencyGroup?.tag].orEmpty() else emptyList()
+                NodePicker(name, routing.availableNodes, choice, nodeLabel, globalResults + health.byGroup[tag].orEmpty(),
                     canEdit, error, onDismiss = { expandedTag = null }) { node ->
                     error = null
                     if (node == LocalRouting.AUTOMATIC) {
@@ -602,8 +638,10 @@ private fun ProxiesScreen(
         item {
             AppCard {
                 Text("节点健康", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text(if (health.checking) "正在探测已用节点和自动候选池…" else if (health.checkedAtMillis > 0)
-                    "最近检测 ${java.text.DateFormat.getTimeInstance().format(java.util.Date(health.checkedAtMillis))} · ${health.results.count { it.healthy }}/${health.results.size} 可用"
+                val measurements = health.byGroup.values.flatten()
+                val mostRecent = measurements.maxOfOrNull { it.checkedAtMillis } ?: health.checkedAtMillis
+                Text(if (health.checking) "正在探测已用节点和自动候选池…" else if (mostRecent > 0)
+                    "最近检测 ${java.text.DateFormat.getTimeInstance().format(java.util.Date(mostRecent))} · ${measurements.count { it.healthy }}/${measurements.size} 项可用"
                     else "尚未检测", color = Muted, fontSize = 12.sp)
                 Text(if (policy.health.enabled) "每 ${policy.health.intervalSeconds} 秒检测 · 超时 ${policy.health.timeoutMillis} ms" else "后台探测已关闭",
                     color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
@@ -698,6 +736,7 @@ private fun RoutingGroupEditor(
     onSave: (LocalRoutingGroup) -> Unit,
 ) {
     var name by remember(original.id) { mutableStateOf(original.name) }
+    var probeUrl by remember(original.id) { mutableStateOf(original.probeUrl.orEmpty()) }
     var domains by remember(original.id) { mutableStateOf(original.domains.joinToString("\n")) }
     var includeApp by remember(original.id) { mutableStateOf(original.includeOfficialApp) }
     var packages by remember(original.id) { mutableStateOf(original.packages.joinToString("\n")) }
@@ -713,6 +752,10 @@ private fun RoutingGroupEditor(
                 OutlinedTextField(domains, { domains = it }, label = { Text("域名，每行一个") }, minLines = 5, maxLines = 10,
                     enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
                 Text("例如 anthropic.com，会同时匹配其子域名。域名和应用任一命中即跟随本组出口；两者至少填写一个。",
+                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                OutlinedTextField(probeUrl, { probeUrl = it }, label = { Text("本组 HTTPS 探测网址（可选）") },
+                    singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+                Text("留空沿用默认网址。请使用无需登录的公开地址，避免填写密钥。测速仅检查连接，不代表账号服务可用。",
                     color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 OutlinedTextField(packages, { packages = it }, label = { Text("应用包名，每行一个（可选）") }, minLines = 2, maxLines = 5,
                     enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
@@ -733,7 +776,7 @@ private fun RoutingGroupEditor(
             TextButton(onClick = {
                 runCatching {
                     val updated = original.copy(name = name.trim(), domains = if (domains.isBlank()) emptyList() else LocalRouting.normalizeDomains(domains),
-                        includeOfficialApp = includeApp, packages = LocalRouting.normalizePackages(packages))
+                        includeOfficialApp = includeApp, packages = LocalRouting.normalizePackages(packages), probeUrl = probeUrl.trim().ifEmpty { null })
                     LocalRouting.validate(policy.copy(groups = policy.groups.filterNot { it.id == updated.id } + updated))
                     updated
                 }.onSuccess(onSave).onFailure { error = it.message }

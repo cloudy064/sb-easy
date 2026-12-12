@@ -550,12 +550,13 @@ static void handle_route_test(sb_agent_ui *ui, const request *req, response *res
         return;
     }
     const sbj *found = sbj_get(value, "url");
-    if (!sbj_is_object(value) || !sbj_is_string(found)) {
+    if (!sbj_is_object(value) || !sbj_is_string(found) || strlen(found->v.str.ptr) != found->v.str.len) {
         sbj_free(value);
         response_error(resp, 400, "请输入要测试的 URL");
         return;
     }
-    sbj *result = ui->callbacks.test_route(found->v.str.ptr, ui->callbacks.user, &err);
+    bool probe = sbj_get_bool(value, "probe_site", false);
+    sbj *result = ui->callbacks.test_route(found->v.str.ptr, probe, ui->callbacks.user, &err);
     sbj_free(value);
     response_from_result(resp, result, &err);
 }

@@ -17,15 +17,21 @@
 #include "tray_smoke.h"
 
 static const wchar_t default_pipe[] = L"\\\\.\\pipe\\sb-easy-control-v1";
-enum { TRAY_MESSAGE = WM_APP + 1, OPEN_MESSAGE, UPDATE_CLOSE_MESSAGE,
-    COMMAND_OPEN = 100, COMMAND_EXPORT, COMMAND_EXIT, UPDATE_TIMER = 1 };
+enum { TRAY_MESSAGE = WM_APP + 1, OPEN_MESSAGE, UPDATE_CLOSE_MESSAGE, TRAY_REFRESH,
+    COMMAND_OPEN = 100, COMMAND_EXPORT, COMMAND_EXIT, COMMAND_START, COMMAND_STOP, COMMAND_INHERIT,
+    COMMAND_NODE = 200, UPDATE_TIMER = 1 };
 typedef struct desktop {
     HWND window;
     HANDLE cancel;
     sbw_local_web *web;
     wchar_t *url, *pipe, *receipt;
     sbw_tray_input tray_input;
-    bool tray_added, background, offline;
+    HANDLE worker, wake;
+    SRWLOCK lock;
+    sbw_tray_view view;
+    sbw_tray_job job;
+    const wchar_t *failure_notice;
+    bool tray_added, background, offline, menu_open;
 } desktop;
 static desktop *current;
 static UINT taskbar_created;
@@ -134,7 +140,7 @@ static void add_tray(desktop *app) {
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP; icon.uCallbackMessage = TRAY_MESSAGE;
     icon.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_SB_EASY), IMAGE_ICON,
         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    wcscpy_s(icon.szTip, sizeof icon.szTip / sizeof *icon.szTip, L"sb-easy · 本地网页管理");
+    wcscpy_s(icon.szTip, sizeof icon.szTip / sizeof *icon.szTip, L"sb-easy · 读取服务状态中");
     app->tray_added = Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
     icon.uVersion = NOTIFYICON_VERSION_4;
     app->tray_input.has_click = false;
@@ -145,32 +151,160 @@ static void remove_tray(desktop *app) {
     NOTIFYICONDATAW icon = {0}; icon.cbSize = sizeof icon; icon.hWnd = app->window; icon.uID = 1;
     Shell_NotifyIconW(NIM_DELETE, &icon); app->tray_added = false;
 }
+/* The UI only exchanges snapshots with one serial worker. Never hold the
+ * lock across an RPC, a Windows menu, or a shell notification. */
+static DWORD WINAPI tray_worker(void *context) {
+    desktop *app = context;
+    HANDLE events[] = {app->cancel, app->wake};
+    sbw_tray_view view = {0};
+    for (;;) {
+        DWORD event = WaitForMultipleObjects(2, events, FALSE, 15000);
+        if (event != WAIT_TIMEOUT && event != WAIT_OBJECT_0 + 1) break;
+        sbw_tray_job job = {0};
+        if (event != WAIT_TIMEOUT) {
+            AcquireSRWLockShared(&app->lock);
+            job = app->job;
+            ReleaseSRWLockShared(&app->lock);
+        }
+        const wchar_t *notice = sbw_tray_run(&view, &job, request_service, app);
+        if (WaitForSingleObject(app->cancel, 0) == WAIT_OBJECT_0) break;
+        AcquireSRWLockExclusive(&app->lock);
+        app->view = view;
+        if (job.command != SBW_TRAY_POLL) {
+            app->failure_notice = notice;
+            app->job.command = SBW_TRAY_POLL;
+        }
+        ReleaseSRWLockExclusive(&app->lock);
+        PostMessageW(app->window, TRAY_REFRESH, notice != NULL, 0);
+    }
+    return 0;
+}
+
+static const wchar_t *tray_phase(const sbw_tray_view *view, sbw_tray_command pending) {
+    if (pending == SBW_TRAY_CONNECT) return L"正在连接";
+    if (pending == SBW_TRAY_DISCONNECT) return L"正在断开";
+    if (pending != SBW_TRAY_POLL) return L"正在切换出口";
+    return view->phase ? view->phase : L"读取服务状态中";
+}
+static void refresh_icon(desktop *app, bool notify) {
+    if (!app->tray_added) return;
+    NOTIFYICONDATAW icon = {0}; icon.cbSize = sizeof icon; icon.hWnd = app->window; icon.uID = 1;
+    AcquireSRWLockShared(&app->lock);
+    const wchar_t *phase = tray_phase(&app->view, app->job.command);
+    const wchar_t *notice = app->failure_notice;
+    char tag[SBW_TRAY_TAG]; memcpy(tag, app->view.outbound, sizeof tag);
+    ReleaseSRWLockShared(&app->lock);
+    wchar_t label[80];
+    sbw_tray_label(label, 80, tag, false);
+    icon.uFlags = NIF_TIP | NIF_SHOWTIP;
+    swprintf_s(icon.szTip, 128, L"sb-easy · %ls%ls%ls", phase, *label ? L" · " : L"", label);
+    if (notify && notice) {
+        icon.uFlags |= NIF_INFO;
+        icon.dwInfoFlags = NIIF_WARNING;
+        wcscpy_s(icon.szInfoTitle, 64, L"sb-easy");
+        wcscpy_s(icon.szInfo, 256, notice);
+    }
+    Shell_NotifyIconW(NIM_MODIFY, &icon);
+}
+
+static void queue_action(desktop *app, const sbw_tray_view *view, UINT choice) {
+    sbw_tray_job job = {0};
+    if (choice == COMMAND_START && view->can_start) job.command = SBW_TRAY_CONNECT;
+    else if (choice == COMMAND_STOP && view->can_stop) job.command = SBW_TRAY_DISCONNECT;
+    else if (view->editable) {
+        if (choice == COMMAND_INHERIT) job.command = SBW_TRAY_INHERIT;
+        else if (choice >= COMMAND_NODE && choice - COMMAND_NODE < view->count) {
+            job.command = SBW_TRAY_SELECT;
+            memcpy(job.node, view->nodes[choice - COMMAND_NODE], sizeof job.node);
+        } else return;
+        if (view->automatic && MessageBoxW(app->window,
+                L"切换默认出口会退出这个分组的自动选线。继续切换？", L"sb-easy",
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return;
+        job.automatic = view->automatic;
+        memcpy(job.etag, view->etag, sizeof job.etag);
+    } else return;
+    AcquireSRWLockExclusive(&app->lock);
+    if (app->job.command == SBW_TRAY_POLL) {
+        app->job = job;
+        app->failure_notice = NULL;
+        SetEvent(app->wake);
+    }
+    ReleaseSRWLockExclusive(&app->lock);
+    refresh_icon(app, false);
+}
+
+static void append_exits(HMENU menu, const sbw_tray_view *view) {
+    HMENU exits = CreatePopupMenu(); if (!exits) return;
+    AppendMenuW(exits, MF_STRING | (view->inherited ? MF_CHECKED | MF_GRAYED : 0), COMMAND_INHERIT, L"使用配置中的默认出口");
+    AppendMenuW(exits, MF_SEPARATOR, 0, NULL);
+    for (size_t i = 0; i < view->count; ++i) {
+        wchar_t label[96]; sbw_tray_label(label, 96, view->nodes[i], true);
+        bool selected = !view->inherited && !view->automatic && !strcmp(view->nodes[i], view->outbound);
+        AppendMenuW(exits, MF_STRING | (selected ? MF_CHECKED | MF_GRAYED : 0), COMMAND_NODE + i, label);
+    }
+    if (view->more) AppendMenuW(exits, MF_STRING, COMMAND_OPEN, L"在网页查看全部节点…");
+    if (!AppendMenuW(menu, MF_POPUP, (UINT_PTR)exits, L"切换默认出口")) DestroyMenu(exits);
+}
+
+static void tray_menu(desktop *app) {
+    HMENU menu = CreatePopupMenu(); if (!menu) return;
+    /* TrackPopupMenu runs a nested message loop. Keep the displayed choices
+     * stable even if a new catalog arrives before the user clicks. */
+    AcquireSRWLockShared(&app->lock);
+    sbw_tray_view view = app->view;
+    sbw_tray_command pending = app->job.command;
+    const wchar_t *notice = app->failure_notice;
+    ReleaseSRWLockShared(&app->lock);
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, tray_phase(&view, pending));
+    if (*view.outbound) {
+        wchar_t label[96], line[128];
+        sbw_tray_label(label, 96, view.outbound, true);
+        swprintf_s(line, 128, L"%ls · %ls", view.automatic ? L"自动出口" : L"默认出口", label);
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, line);
+    }
+    if (notice) AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, notice);
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, COMMAND_OPEN, L"打开网页");
+    if (pending == SBW_TRAY_POLL && app->worker) {
+        if (view.can_start) AppendMenuW(menu, MF_STRING, COMMAND_START, L"连接");
+        if (view.can_stop) AppendMenuW(menu, MF_STRING, COMMAND_STOP, L"断开连接");
+        if (view.editable && view.count) append_exits(menu, &view);
+    }
+    AppendMenuW(menu, MF_STRING, COMMAND_EXPORT, L"导出诊断");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, COMMAND_EXIT, L"退出托盘（保留后台服务）");
+    POINT point; GetCursorPos(&point);
+    SetForegroundWindow(app->window);
+    UINT choice = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                       point.x, point.y, 0, app->window, NULL);
+    DestroyMenu(menu); PostMessageW(app->window, WM_NULL, 0, 0);
+    if (!choice || WaitForSingleObject(app->cancel, 0) == WAIT_OBJECT_0) return;
+    if (choice == COMMAND_OPEN) open_web(app);
+    else if (choice == COMMAND_EXIT) DestroyWindow(app->window);
+    else if (choice == COMMAND_EXPORT) {
+        sbw_error error = {0}; wchar_t *dir = sbw_executable_directory(&error);
+        wchar_t *path = dir ? sbw_path_join(dir, L"Export-Diagnostics.cmd") : NULL;
+        if (path) ShellExecuteW(app->window, L"open", path, NULL, dir, SW_HIDE);
+        free(path); free(dir);
+    } else if (app->worker && pending == SBW_TRAY_POLL) queue_action(app, &view, choice);
+}
+
 static void tray_action(desktop *app, LPARAM notification) {
     sbw_tray_action action = sbw_tray_notification(&app->tray_input, notification,
                                                  (DWORD)GetMessageTime(), GetDoubleClickTime());
     if (action == SBW_TRAY_OPEN) open_web(app);
-    else if (action == SBW_TRAY_MENU) {
-        POINT point; GetCursorPos(&point); HMENU menu = CreatePopupMenu(); if (!menu) return;
-        AppendMenuW(menu, MF_STRING, COMMAND_OPEN, L"打开网页"); AppendMenuW(menu, MF_STRING, COMMAND_EXPORT, L"导出诊断");
-        AppendMenuW(menu, MF_SEPARATOR, 0, NULL); AppendMenuW(menu, MF_STRING, COMMAND_EXIT, L"退出托盘（保留后台服务）");
-        SetForegroundWindow(app->window);
-        UINT choice = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, app->window, NULL);
-        DestroyMenu(menu); PostMessageW(app->window, WM_NULL, 0, 0);
-        if (choice == COMMAND_OPEN) open_web(app);
-        else if (choice == COMMAND_EXIT) DestroyWindow(app->window);
-        else if (choice == COMMAND_EXPORT) {
-            sbw_error error = {0}; wchar_t *dir = sbw_executable_directory(&error);
-            wchar_t *path = dir ? sbw_path_join(dir, L"Export-Diagnostics.cmd") : NULL;
-            if (path) ShellExecuteW(app->window, L"open", path, NULL, dir, SW_HIDE);
-            free(path); free(dir);
-        }
+    else if (action == SBW_TRAY_MENU && !app->menu_open) {
+        app->menu_open = true;
+        tray_menu(app);
+        app->menu_open = false;
     }
 }
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     desktop *app = current; if (!app) return DefWindowProcW(window, message, wparam, lparam);
-    if (taskbar_created && message == taskbar_created) { add_tray(app); return 0; }
+    if (taskbar_created && message == taskbar_created) { add_tray(app); refresh_icon(app, false); return 0; }
     switch (message) {
     case OPEN_MESSAGE: open_web(app); return 0;
+    case TRAY_REFRESH: refresh_icon(app, wparam != 0); return 0;
     case TRAY_MESSAGE: tray_action(app, lparam); return 0;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if (wparam) DestroyWindow(window); return 0;
@@ -257,12 +391,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     app.url = sbw_tray_browser_url(sbw_local_web_port(app.web), sbw_local_web_token(app.web), &error); if (!app.url) goto done;
     add_tray(&app);
     if (!app.tray_added) { MessageBoxW(NULL, L"无法添加系统托盘图标，请重启资源管理器后重试。", L"sb-easy", MB_OK | MB_ICONERROR); goto done; }
+    InitializeSRWLock(&app.lock);
+    app.wake = CreateEventW(NULL, FALSE, TRUE, NULL);
+    if (app.wake) app.worker = CreateThread(NULL, 0, tray_worker, &app, 0, NULL);
+    if (!app.worker) {
+        app.view.phase = L"快捷操作不可用，请打开网页";
+        refresh_icon(&app, false);
+    }
     if (!app.background) open_web(&app);
     MSG message; BOOL next;
     while ((next = GetMessageW(&message, NULL, 0, 0)) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
     result = next < 0 ? 1 : 0;
 done:
     if (app.cancel) SetEvent(app.cancel);
+    if (app.worker) { WaitForSingleObject(app.worker, INFINITE); CloseHandle(app.worker); }
+    if (app.wake) CloseHandle(app.wake);
     if (app.web) sbw_local_web_stop(app.web);
     remove_tray(&app); if (app.window && IsWindow(app.window)) DestroyWindow(app.window);
     if (app.url) { SecureZeroMemory(app.url, wcslen(app.url) * sizeof *app.url); free(app.url); }

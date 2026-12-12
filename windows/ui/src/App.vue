@@ -10,6 +10,7 @@ import UsageModePanel from './components/UsageMode.vue'
 import PreferencesPanel from './components/PreferencesPanel.vue'
 import UpdatesPanel from './components/UpdatesPanel.vue'
 import HealthSettingsPanel from './components/HealthSettings.vue'
+import { subscriptionNotices } from './lib/health'
 import RoutingDiagnostics from './components/RoutingDiagnostics.vue'
 import ExtensionView from './components/ExtensionView.vue'
 import ExtensionsPanel from './components/ExtensionsPanel.vue'
@@ -84,6 +85,7 @@ const routingGroups = computed(() => (config.value?.routing_groups ?? []).map(gr
 }))
 const sourceFilter = ref('')
 const subscriptionSummary = computed(() => config.value?.subscriptions)
+const subscriptionWarnings = computed(() => subscriptionNotices(subscriptionSummary.value?.local ?? [], Date.now() / 1000))
 const sourceMap = computed(() => {
   const map = new Map<string, { key: string; name: string }>()
   for (const scope of ['managed', 'local'] as const) for (const sub of subscriptionSummary.value?.[scope] ?? [])
@@ -688,6 +690,10 @@ onBeforeUnmount(() => {
       <div v-if="actionNotice && !(actionFailed && status?.runtime_error && actionNotice.includes(status.runtime_error.message))" class="action-notice" :class="{ failed: actionFailed }" :role="actionFailed ? 'alert' : 'status'">{{ actionNotice }}</div>
 
       <template v-if="page === 'overview'">
+        <aside v-if="subscriptionWarnings.length" class="action-notice" role="status">
+          <div v-for="(warning, index) in subscriptionWarnings" :key="index">{{ warning }}</div>
+          <button class="text-button" @click="selectPage('proxies')">查看订阅</button>
+        </aside>
         <section class="connection-card" :class="{ 'is-running': status?.core_running }" aria-labelledby="connection-title" aria-live="polite" :aria-busy="locked" data-testid="connection-summary">
           <div class="connection-copy">
             <div class="state-kicker"><span class="state-dot" :class="{ ready: status?.core_running }"></span>本机代理</div>

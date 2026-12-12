@@ -79,3 +79,154 @@ bool sbw_tray_arguments(int count, const wchar_t *const *arguments, bool *backgr
     if (!wcscmp(arguments[1], L"--background")) { *background = true; return true; }
     return false;
 }
+
+void sbw_tray_label(wchar_t *text, size_t capacity, const char *tag, bool menu) {
+    if (!capacity) return;
+    /* Local subscriptions prefix every tag with local-<UUID>/. */
+    if (!strncmp(tag, "local-", 6) && strspn(tag + 6, "0123456789abcdef-") == 36 && tag[42] == '/' && tag[43])
+        tag += 43;
+    wchar_t *wide = sbw_wide(tag, NULL);
+    size_t n = 0;
+    for (size_t i = 0; wide && wide[i]; ++i) {
+        wchar_t ch = wide[i];
+        if (ch < 32 || (ch >= 0x202a && ch <= 0x202e) || (ch >= 0x2066 && ch <= 0x2069)) ch = L' ';
+        bool pair = ch >= 0xd800 && ch <= 0xdbff;
+        bool escape = menu && ch == L'&';
+        if (n + (pair || escape ? 2U : 1U) >= capacity) break;
+        text[n++] = ch;
+        if (pair) text[n++] = wide[++i];
+        if (escape) text[n++] = L'&';
+    }
+    text[n] = 0;
+    free(wide);
+}
+
+/* Reuse the local web host's allowlist, request ID checks, verified service
+ * pipe and cancellation. Never surface raw RPC responses in notifications. */
+static sbj *tray_call(sbw_local_web_rpc rpc, void *user, const char *method, sbj *params) {
+    sbj *request = sbj_object();
+    sbj_set_int(request, "version", 1); sbj_set_str(request, "id", "tray");
+    sbj_set_str(request, "method", method); sbj_set(request, "params", params ? params : sbj_object());
+    char *body = sbj_dump(request, -1);
+    sbj_free(request);
+    char *raw = rpc(body, strlen(body), user);
+    sbw_secret_free(body);
+    sbj *reply = raw ? sbw_json_parse(raw, strlen(raw), 32, NULL) : NULL;
+    sbw_secret_free(raw);
+    sbj *result = sbj_get_bool(reply, "ok", false) ? sbj_take(reply, "result") : NULL;
+    sbj_free(reply);
+    return result;
+}
+
+static const sbj *default_group(const sbj *groups) {
+    for (size_t i = 0; i < sbj_arr_len(groups); ++i) {
+        const sbj *group = sbj_arr_at(groups, i);
+        if (sbj_string_is(sbj_get(group, "id"), "default")) return group;
+    }
+    return NULL;
+}
+static bool copy_tag(char *dest, const sbj *tag) {
+    if (!sbw_json_string(tag, SBW_TRAY_TAG - 1, false)) return false;
+    memcpy(dest, tag->v.str.ptr, tag->v.str.len + 1);
+    return true;
+}
+static bool has_node(const sbw_tray_view *view, const char *tag) {
+    for (size_t i = 0; i < view->count; ++i) if (!strcmp(view->nodes[i], tag)) return true;
+    return false;
+}
+static void read_nodes(sbw_tray_view *view, const sbj *catalog) {
+    if (!sbj_string_is(sbj_get(catalog, "etag"), view->etag)) return;
+    const sbj *nodes = sbj_get(catalog, "nodes");
+    for (size_t i = 0; i < sbj_arr_len(nodes); ++i) {
+        const sbj *node = sbj_arr_at(nodes, i);
+        const char *type = sbj_get_str(node, "type", ""), *tag = sbj_get_str(node, "tag", "");
+        if (!*type || !strcmp(type, "block") || !strcmp(type, "direct") ||
+            !strncmp(tag, "sb-easy-local-", 14) || has_node(view, tag)) continue;
+        if (view->count == SBW_TRAY_NODES) { view->more = true; break; }
+        if (copy_tag(view->nodes[view->count], sbj_get(node, "tag"))) ++view->count;
+    }
+}
+static void read_status(sbw_tray_view *view, sbw_local_web_rpc rpc, void *user) {
+    sbw_tray_view next = {0};
+    sbj *status = tray_call(rpc, user, "status.get", NULL);
+    const sbj *phase = sbj_get(status, "phase");
+    bool running = sbj_get_bool(status, "core_running", false);
+    bool stopped = sbj_string_is(phase, "STOPPED"), degraded = sbj_string_is(phase, "DEGRADED");
+    next.running = running; next.stopped = stopped && !running;
+    next.can_start = !running && (stopped || degraded) && sbj_get_bool(status, "connection_available", false) &&
+        (sbj_get_bool(status, "enrolled", false) || sbj_string_is(sbj_get(status, "mode"), "independent"));
+    next.can_stop = running || degraded || sbj_string_is(phase, "RUNNING");
+    if (!status) next.phase = L"本地服务不可用";
+    else if (degraded) next.phase = L"连接异常";
+    else if (sbj_string_is(phase, "STARTING")) next.phase = L"正在连接";
+    else if (sbj_string_is(phase, "STOPPING")) next.phase = L"正在断开";
+    else if (sbj_string_is(phase, "ROLLING_BACK")) next.phase = L"正在恢复配置";
+    else if (running) next.phase = L"已连接";
+    else if (stopped) next.phase = next.can_start ? L"已断开" : L"请打开网页完成配置";
+    else next.phase = L"服务状态未知";
+    sbj_free(status);
+
+    if (running) {
+        sbj *config = tray_call(rpc, user, "config.summary", NULL);
+        const sbj *group = default_group(sbj_get(config, "routing_groups"));
+        if (group && sbj_get_bool(config, "routing_live", false)) {
+            const sbj *mode = sbj_get(group, "mode");
+            next.automatic = sbj_string_is(mode, "automatic");
+            next.inherited = sbj_string_is(mode, "server");
+            const sbj *health = default_group(sbj_get(sbj_get(config, "health"), "groups"));
+            if (!next.automatic || !copy_tag(next.outbound, sbj_get(health, "selected")))
+                copy_tag(next.outbound, sbj_get(group, "outbound"));
+            next.editable = sbj_get_bool(group, "editable", false) &&
+                            copy_tag(next.etag, sbj_get(config, "active_etag"));
+        }
+        sbj_free(config);
+        if (next.editable) {
+            /* The catalog can contain thousands of nodes and rules. Only
+             * inspect again after a config change or a failed first read. */
+            if (view->count && !strcmp(next.etag, view->etag)) {
+                memcpy(next.nodes, view->nodes, sizeof next.nodes);
+                next.count = view->count; next.more = view->more;
+            } else {
+                sbj *inspection = tray_call(rpc, user, "config.inspect", NULL);
+                if (!sbj_get_bool(inspection, "routing_warning", false))
+                    read_nodes(&next, sbj_get(inspection, "active"));
+                sbj_free(inspection);
+            }
+        }
+    }
+    *view = next;
+}
+
+const wchar_t *sbw_tray_run(sbw_tray_view *view, const sbw_tray_job *job, sbw_local_web_rpc rpc, void *user) {
+    read_status(view, rpc, user);
+    if (job->command == SBW_TRAY_POLL) return NULL;
+    bool connect = job->command == SBW_TRAY_CONNECT;
+    bool route = job->command == SBW_TRAY_SELECT || job->command == SBW_TRAY_INHERIT;
+    const char *method;
+    sbj *params = NULL;
+    if (route) {
+        bool select_node = job->command == SBW_TRAY_SELECT;
+        if (!view->editable || strcmp(view->etag, job->etag) || view->automatic != job->automatic ||
+            (select_node && !has_node(view, job->node))) return L"可用出口已变化，请重新选择。";
+        method = "routing.set";
+        params = sbj_object();
+        sbj_set_str(params, "group", "default");
+        sbj_set_str(params, "mode", select_node ? "node" : "server");
+        if (select_node) sbj_set_str(params, "node", job->node);
+    } else {
+        if (connect ? !view->can_start : job->command != SBW_TRAY_DISCONNECT || !view->can_stop)
+            return L"连接状态已变化，请重试。";
+        method = connect ? "connection.start" : "connection.stop";
+    }
+    sbj *reply = tray_call(rpc, user, method, params);
+    bool ok = sbj_is_object(reply);
+    sbj_free(reply);
+    read_status(view, rpc, user);
+    if (route) {
+        bool matches = job->command == SBW_TRAY_INHERIT ? view->inherited :
+            !view->inherited && !view->automatic && !strcmp(view->outbound, job->node);
+        if (!ok || !matches) return L"未能确认默认出口已切换，请打开网页检查分流设置。";
+    } else if (!ok || (connect ? !view->running : !view->stopped))
+        return connect ? L"未能确认连接，请打开网页查看详情。" : L"未能确认断开，请打开网页查看详情。";
+    return NULL;
+}

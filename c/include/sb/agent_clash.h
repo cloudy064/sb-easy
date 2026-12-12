@@ -59,6 +59,9 @@ sbj *sb_agent_clash_select_proxy_n(sb_agent_clash *clash, const char *group, siz
  * inbound and returns the actual Clash connection chain selected by sing-box.
  * URL validation errors are SB_ERR_VALIDATION (C++ std::invalid_argument). */
 sbj *sb_agent_clash_test_route(sb_agent_clash *clash, const char *url, sb_err *err);
+/* Optional HTTP HEAD through the configured proxy, separately from route evidence. */
+sbj *sb_agent_clash_diagnose(sb_agent_clash *clash, const char *url, sb_err *err);
+
 
 #ifdef __cplusplus
 }

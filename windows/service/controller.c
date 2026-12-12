@@ -1841,15 +1841,16 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
             ReleaseSRWLockShared(&controller->state_lock);
         }
     } else if (sb_streq(method, "routing.health.check")) {
-        sbw_health_reset(controller->health);
+        sbw_health_request(controller->health);
         AcquireSRWLockExclusive(&controller->state_lock);
-        sbj_free(controller->health_snapshot); controller->health_snapshot = sbw_health_snapshot(NULL);
         result = config_summary(controller); ReleaseSRWLockExclusive(&controller->state_lock);
     } else if (sb_streq(method, "routing.health.set")) {
         if (!controller->identity) { sbw_fail(error, "NOT_ENROLLED", "Set up managed or independent mode first."); goto done; }
         new_identity = sbw_health_change(controller->identity, params, error);
         if (new_identity && !save_state(controller, new_identity, controller->candidate, controller->last_good, error)) {
+            sbw_health_reset(controller->health);
             AcquireSRWLockExclusive(&controller->state_lock);
+            sbj_free(controller->health_snapshot); controller->health_snapshot = sbw_health_snapshot(NULL);
             sbj_free(controller->identity); controller->identity = new_identity; new_identity = NULL;
             result = config_summary(controller); ReleaseSRWLockExclusive(&controller->state_lock);
         }

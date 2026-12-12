@@ -63,6 +63,7 @@
 import { ref, watch, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../Icon.vue'
+import { useAlertNotifications } from '../../stores/alertNotifications'
 import { useAuthStore } from '../../stores/auth'
 import { useTheme } from '../../composables/theme'
 import { useI18n } from '../../composables/i18n'
@@ -70,6 +71,13 @@ import { useI18n } from '../../composables/i18n'
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+const alerts = useAlertNotifications()
+watch(() => auth.username, alerts.restore, { immediate: true })
+watch(() => alerts.enabled && auth.username, (enabled, _, cleanup) => {
+  if (enabled) cleanup(alerts.start(() => void router.push('/observability')))
+}, { immediate: true })
+onMounted(() => window.addEventListener('storage', alerts.restore))
+onBeforeUnmount(() => window.removeEventListener('storage', alerts.restore))
 const { theme, toggle } = useTheme()
 const { t, text, locale, toggle: toggleLocale } = useI18n()
 const zh = computed(() => locale.value === 'zh')

@@ -89,6 +89,7 @@ sbj *sbw_routing_change(const sbj *identity,const sbj *params,bool remove,sbw_er
     if (remove && !found) { sbj_free(groups);sbw_fail(error,"ROUTING_GROUP_NOT_FOUND","This local group no longer exists.");return NULL; }
     if (!local_valid(groups)) {sbj_free(groups);goto invalid;}
     sbj *out=sbj_clone(identity);sbj_set(out,"windows_local_groups",groups);
+    if (remove) sbj_del(sbj_get(sbj_get(out, "windows_health"), "group_probe_urls"), sbj_get_str(params, "id", ""));
     sbj_del(sbj_get(out,"windows_routing"),sbj_get_str(params,"id",""));return out;
 invalid:
     sbw_fail(error,"INVALID_REQUEST","Use a custom- group ID, a label, non-overlapping lowercase domains and executable names, and a valid node or default mode.");return NULL;

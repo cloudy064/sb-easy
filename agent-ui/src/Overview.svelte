@@ -104,7 +104,7 @@
     <p>管理中心 <b>{centerAddress(status.server)}</b></p>
     <div class="actions">
       <button on:click={() => navigate('proxies')}>选择代理<Icon name="arrow" size={17}/></button>
-      <button on:click={() => navigate('test')}><Icon name="route" size={17}/>路由测试</button>
+      <button on:click={() => navigate('test')}><Icon name="route" size={17}/>网络诊断</button>
     </div>
   </div>
 </section>

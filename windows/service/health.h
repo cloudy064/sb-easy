@@ -22,6 +22,8 @@ const char *sbw_health_choose(const char *current, const sbj *candidates,
 sbw_health *sbw_health_new(void);
 void sbw_health_free(sbw_health *health);
 void sbw_health_reset(sbw_health *health);
+/* Start the next check now without resetting consecutive failures. */
+void sbw_health_request(sbw_health *health);
 /* Serialized by the controller mutation lock. A step does at most one node
  * probe or one selector mutation. PID/network/policy/group changes discard
  * incomplete cycles, so stale probes cannot select a different generation. */

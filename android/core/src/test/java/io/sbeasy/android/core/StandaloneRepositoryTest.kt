@@ -203,7 +203,9 @@ class StandaloneRepositoryTest {
         assertEquals(fixedChoices, repo.routing.value.policy!!.groups.map { it.outbound })
         assertTrue(repo.health.value.warnings.any { it.contains("固定节点") })
         assertFalse(repo.runHealthCycle())
-        assertEquals(2, runtime.probes.size)
+        // Initial A/B, one retry for failed A (shared with the fixed groups), and a selector-level verification.
+        assertEquals(4, runtime.probes.size)
+        assertEquals(snapshot.defaultTag, runtime.probes.last().first)
         repo.invalidateHealth()
         assertTrue(repo.runHealthCycle())
         assertEquals(2, runtime.selections.size)
@@ -212,6 +214,73 @@ class StandaloneRepositoryTest {
         assertEquals(2, runtime.selections.size)
         assertTrue(repo.health.value.warnings.any { it.contains("全部候选") })
         assertEquals(0, centerCalls)
+    }
+
+    @Test fun differentTargetsForSameNodesAreIsolatedAndManualRetestsStayInGroup() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "Local", first + "\n" + second.replace("#Stable", "#Other"), false, 0, false)
+        val initial = repo.routing.value
+        val nodes = initial.availableNodes.filter { it.type !in setOf("direct", "automatic") }.map { it.tag }
+        val url = "https://target.example/probe"
+        val policy = initial.policy!!.copy(defaultOutbound = nodes.first(), groups = listOf(
+            LocalRoutingGroup("service", "Service", listOf("target.example"), LocalRouting.AUTOMATIC, automaticCandidates = nodes, probeUrl = url),
+            LocalRoutingGroup("fixed", "Fixed", listOf("fixed.example"), nodes.first(), probeUrl = url),
+        ))
+        repo.updateLocalRouting(policy)
+        val routing = repo.routing.value
+        val service = routing.groupTags.getValue("service")
+        val fixed = routing.groupTags.getValue("fixed")
+        val runtime = HealthRuntime().apply {
+            probe = { tag, target -> if (target == url && tag == nodes.first()) null else 56 }
+        }
+        RuntimeBridge.control = runtime
+        VpnRuntimeState.connected(repo.activeConfig())
+        RuntimeObservability.updateGroups(routing.selections.map { (group, node) ->
+            ProxyGroupSnapshot(group, "selector", true, node, nodes.map { ProxyItemSnapshot(it, "trojan", 0, 0) })
+        })
+        assertTrue(repo.runHealthCycle())
+        assertEquals(listOf(service to nodes.last()), runtime.selections)
+        assertEquals(2, runtime.probes.count { it.first == nodes.first() && it.second == url })
+        assertEquals(1, runtime.probes.count { it.first == nodes.first() && it.second == policy.health.probeUrl })
+        assertEquals(1, runtime.probes.count { it.first == service && it.second == url })
+        assertFalse(repo.health.value.byGroup.getValue(fixed).single().healthy)
+        assertTrue(repo.health.value.byGroup.getValue(routing.defaultTag).single().healthy)
+        val groups = RuntimeObservability.groups.value.associateBy { it.tag }
+        assertEquals(56, groups.getValue(routing.defaultTag).items.first().urlTestDelay)
+        assertEquals(0, groups.getValue(fixed).items.first().urlTestDelay)
+        assertTrue(repo.health.value.warnings.any { it.contains("Fixed") })
+        runtime.probes.clear()
+        assertEquals(1, repo.testGroup(service).tested)
+        assertTrue(runtime.probes.all { it.second == url })
+        assertTrue(repo.health.value.byGroup.getValue(routing.defaultTag).single().healthy)
+        assertEquals(policy.groups, repository().routing.value.policy!!.groups)
+    }
+
+    @Test fun transientFailureIsRetriedAndFailedVerificationRestoresThePreviousCandidate() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "Local", first + "\n" + second.replace("#Stable", "#Other"), false, 0, false)
+        val initial = repo.routing.value
+        val nodes = initial.availableNodes.filter { it.type !in setOf("direct", "automatic") }.map { it.tag }
+        repo.updateLocalRouting(initial.policy!!.copy(groups = emptyList(), defaultOutbound = LocalRouting.AUTOMATIC,
+            defaultAutomaticCandidates = nodes))
+        val group = repo.routing.value.defaultTag
+        var firstTry = true
+        val runtime = HealthRuntime().apply {
+            probe = { tag, _ -> if (firstTry && tag == nodes.first()) { firstTry = false; null } else 91 }
+        }
+        RuntimeBridge.control = runtime
+        VpnRuntimeState.connected(repo.activeConfig())
+        assertTrue(repo.runHealthCycle())
+        assertEquals(listOf(group to nodes.first()), runtime.selections)
+        assertEquals(2, runtime.probes.count { it.first == nodes.first() })
+        runtime.selections.clear()
+        runtime.probe = { tag, _ -> if (tag == nodes.last()) 55 else null }
+        assertTrue(repo.runHealthCycle(force = true))
+        assertEquals(listOf(group to nodes.last(), group to nodes.first()), runtime.selections)
+        assertTrue(repo.health.value.warnings.any { it.contains("已恢复原出口") })
+        assertEquals(nodes.first(), repo.health.value.selected[group])
     }
 
     @Test fun healthCycleUsesConfiguredDeadlineAndDiscardsOldRuntimeResults() = runBlocking {
@@ -309,6 +378,7 @@ class StandaloneRepositoryTest {
 
     private class HealthRuntime : RuntimeControl {
         var results = emptyMap<String, Int?>()
+        var probe: ((String, String) -> Int?)? = null
         var incrementGeneration = false
         var generation = 0L
         var failNextApply = false
@@ -319,7 +389,9 @@ class StandaloneRepositoryTest {
         override suspend fun probeOutbound(tag: String, url: String, timeoutMillis: Int): NodeHealthResult {
             probes += Triple(tag, url, timeoutMillis)
             if (incrementGeneration) generation++
-            return NodeHealthResult(tag, results[tag], if (results[tag] == null) "failed" else null)
+            val selected = selections.lastOrNull { it.first == tag }?.second ?: tag
+            val delay = if (probe != null) probe!!.invoke(tag, url) else results[selected]
+            return NodeHealthResult(tag, delay, if (delay == null) "failed" else null)
         }
         override suspend fun applyConfiguration(config: ManagedConfig) {
             applyCount++

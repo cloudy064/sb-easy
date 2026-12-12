@@ -41,7 +41,7 @@ internal fun HealthPolicyEditor(initial: HealthPolicy, busy: Boolean, saveError:
     AlertDialog(onDismissRequest = onDismiss, title = { Text("健康探测与自动切换") }, text = {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { Row(verticalAlignment = Alignment.CenterVertically) { Text("后台定期探测", modifier = Modifier.weight(1f)); Switch(enabled, { enabled = it }, enabled = !busy) } }
-            item { OutlinedTextField(url, { url = it }, label = { Text("HTTPS 探测网址") }, modifier = Modifier.fillMaxWidth(), enabled = !busy) }
+            item { OutlinedTextField(url, { url = it }, label = { Text("默认 HTTPS 探测网址") }, modifier = Modifier.fillMaxWidth(), enabled = !busy) }
             item { OutlinedTextField(interval, { interval = it }, label = { Text("间隔（秒，30–86400）") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy) }
             item { OutlinedTextField(timeout, { timeout = it }, label = { Text("超时（毫秒，500–30000）") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy) }
             item { OutlinedTextField(tolerance, { tolerance = it }, label = { Text("择优容差（毫秒，0–10000）") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy) }
@@ -53,7 +53,7 @@ internal fun HealthPolicyEditor(initial: HealthPolicy, busy: Boolean, saveError:
                     }
                 }
             }
-            item { Text("自动切换只使用各组明确选择的候选池，不会回退直连。固定节点只检测并提示故障，始终保持出口。自动组需要启用后台探测；系统省电可能延迟探测。", style = MaterialTheme.typography.bodySmall) }
+            item { Text("可在各组的“编辑规则”中设置探测网址。当前节点失败后会重试，切换后再次验证。只使用候选池，不回退直连。固定节点只检测并提示故障，始终保持出口。自动组需要启用后台探测；系统省电可能延迟探测。", style = MaterialTheme.typography.bodySmall) }
             (error ?: saveError)?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
         }
     }, confirmButton = { TextButton(onClick = {

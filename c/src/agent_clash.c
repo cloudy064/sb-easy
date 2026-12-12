@@ -16,7 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <curl/curl.h>
 #include "sb/clash_client.h"
+#include "sb/http_client.h"
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -1047,33 +1049,26 @@ static sbj *route_result(const url_target *target, const sbj *connection, sb_err
     return result;
 }
 
-sbj *sb_agent_clash_test_route(sb_agent_clash *clash, const char *url, sb_err *err) {
-    url_target destination;
-    if (parse_url(url, &destination, err) != 0) return NULL;
+static sbj *observe_route(sb_agent_clash *clash, const url_target *destination, const local_proxy *proxy,
+                          sb_err *err) {
     sbj *result = NULL;
-    sbj *config = NULL;
-    local_proxy proxy = {0};
     owned_target owned = {0};
     sb_clash_client *client = NULL;
     char *request = NULL;
     int descriptor = -1;
-
-    config = read_config(clash->config_path, err);
-    if (!config) goto out;
-    if (read_local_proxy(config, &proxy, err) != 0) goto out;
     if (read_target(clash->config_path, true, &owned, err) < 0) goto out;
     sb_clash_client_options options = {.timeout_ms = 2000,
                                        .maximum_body_bytes = 8u * 1024u * 1024u};
     client = sb_clash_client_new(&options, err);
     if (!client) goto out;
-    descriptor = connect_local_proxy(&proxy, err);
+    descriptor = connect_local_proxy(proxy, err);
     if (descriptor < 0) goto out;
     uint16_t port = 0;
     if (source_port(descriptor, &port, err) != 0) goto out;
     {
-        char *authority = strchr(destination.host, ':')
-                              ? sb_asprintf("[%s]:%u", destination.host, (unsigned)destination.port)
-                              : sb_asprintf("%s:%u", destination.host, (unsigned)destination.port);
+        char *authority = strchr(destination->host, ':')
+                              ? sb_asprintf("[%s]:%u", destination->host, (unsigned)destination->port)
+                              : sb_asprintf("%s:%u", destination->host, (unsigned)destination->port);
         request = sb_asprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n"
                               "User-Agent: sb-easy-route-test/1.0\r\n"
                               "Proxy-Connection: keep-alive\r\n\r\n",
@@ -1093,7 +1088,7 @@ sbj *sb_agent_clash_test_route(sb_agent_clash *clash, const char *url, sb_err *e
         }
         const sbj *connection = find_connection(response.body, port);
         if (connection) {
-            result = route_result(&destination, connection, err);
+            result = route_result(destination, connection, err);
             sb_clash_response_free(&response);
             goto out;
         }
@@ -1106,8 +1101,76 @@ out:
     free(request);
     sb_clash_client_free(client);
     owned_target_free(&owned);
-    free(proxy.host);
-    sbj_free(config);
-    url_target_free(&destination);
     return result;
+}
+
+static const char *probe_failure(int code) {
+    switch (code) {
+    case CURLE_OPERATION_TIMEDOUT: return "timeout";
+    case CURLE_PEER_FAILED_VERIFICATION: return "certificate";
+    case CURLE_SSL_CONNECT_ERROR: return "tls";
+    case CURLE_COULDNT_CONNECT:
+    case CURLE_COULDNT_RESOLVE_PROXY: return "proxy";
+    case CURLE_COULDNT_RESOLVE_HOST: return "dns";
+    case CURLE_GOT_NOTHING: return "empty";
+    default: return "transport";
+    }
+}
+
+static sbj *probe_response(const local_proxy *proxy, const url_target *target) {
+    sb_err local_error = {0};
+    char *address = sb_asprintf(strchr(proxy->host, ':') ? "http://[%s]:%u" : "http://%s:%u",
+                               proxy->host, (unsigned)proxy->port);
+    sb_http_request req = {.method = "HEAD", .url = target->url, .proxy = address,
+                           .timeout_ms = 6000, .user_agent = "sb-easy-site-check/1.0"};
+    sb_http_response response;
+    int64_t start = sb_monotonic_ms();
+    int rc = sb_http_perform(&req, &response, &local_error);
+    sbj *site = sbj_object();
+    sbj_set_int(site, "elapsed_ms", sb_monotonic_ms() - start);
+    if (!rc && response.status > 0) sbj_set_int(site, "status", response.status);
+    else sbj_set_str(site, "error", probe_failure(response.transport_code));
+    sb_http_response_free(&response);
+    free(address);
+    return site;
+}
+
+static sbj *test_destination(sb_agent_clash *clash, const char *url, bool probe_site, sb_err *err) {
+    url_target target;
+    if (parse_url(url, &target, err)) return NULL;
+    sbj *config = read_config(clash->config_path, err);
+    local_proxy proxy = {0};
+    sbj *out = NULL;
+    if (!config || read_local_proxy(config, &proxy, err)) goto done;
+    /* Do not send query tokens or return paths. Keep the route-only API unchanged. */
+    if (probe_site) target.url[strcspn(target.url, "?#")] = '\0';
+    sb_err observation_error = {0};
+    out = observe_route(clash, &target, &proxy, probe_site ? &observation_error : err);
+    if (probe_site) {
+        /* A missing control socket or a short connection need not mean that
+         * the actual website is unavailable. Report the two checks independently. */
+        if (out) {
+            sbj_free(sbj_take(out, "url"));
+        } else {
+            out = sbj_object();
+            sbj_set_str(out, "host", target.host);
+            sbj_set_int(out, "port", target.port);
+            sbj_set_str(out, "kind", "unknown");
+            sbj_set_bool(out, "success", false);
+        }
+        sbj_set(out, "site", probe_response(&proxy, &target));
+    }
+done:
+    sbj_free(config);
+    free(proxy.host);
+    url_target_free(&target);
+    return out;
+}
+
+sbj *sb_agent_clash_test_route(sb_agent_clash *clash, const char *url, sb_err *err) {
+    return test_destination(clash, url, false, err);
+}
+
+sbj *sb_agent_clash_diagnose(sb_agent_clash *clash, const char *url, sb_err *err) {
+    return test_destination(clash, url, true, err);
 }

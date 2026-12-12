@@ -66,11 +66,13 @@ object RuntimeObservability {
         mutableGroups.value = value
     }
 
-    fun recordHealthResults(results: List<NodeHealthResult>) {
-        val byTag = results.associateBy { it.tag }
-        mutableGroups.value = mutableGroups.value.map { group -> group.copy(items = group.items.map { item ->
-            byTag[item.tag]?.let { result -> item.copy(urlTestTime = result.checkedAtMillis / 1000, urlTestDelay = result.latencyMillis ?: 0) } ?: item
-        }) }
+    fun recordHealthResults(results: Map<String, List<NodeHealthResult>>) {
+        mutableGroups.value = mutableGroups.value.map { group ->
+            val byTag = results[group.tag]?.associateBy { it.tag } ?: return@map group
+            group.copy(items = group.items.map { item ->
+                byTag[item.tag]?.let { result -> item.copy(urlTestTime = result.checkedAtMillis / 1000, urlTestDelay = result.latencyMillis ?: 0) } ?: item
+            })
+        }
     }
 
     fun markSelection(groupTag: String, outboundTag: String) {

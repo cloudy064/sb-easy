@@ -1610,9 +1610,10 @@ static sbj *ui_select_proxy(const char *group, size_t group_len, const char *pro
     return result;
 }
 
-static sbj *ui_test_route(const char *url, void *user, sb_err *err) {
+static sbj *ui_test_route(const char *url, bool probe_site, void *user, sb_err *err) {
     agent_runtime *rt = user;
-    return sb_agent_clash_test_route(rt->clash, url, err);
+    return probe_site ? sb_agent_clash_diagnose(rt->clash, url, err)
+                      : sb_agent_clash_test_route(rt->clash, url, err);
 }
 
 static int ui_request_action(const char *action, void *user, sb_err *err) {

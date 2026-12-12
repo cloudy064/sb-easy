@@ -88,6 +88,8 @@ int sb_http_perform(const sb_http_request *req, sb_http_response *resp, sb_err *
     }
     if (req->proxy) {
         curl_easy_setopt(curl, CURLOPT_PROXY, req->proxy);
+        /* An explicitly selected outbound must not be bypassed by NO_PROXY. */
+        curl_easy_setopt(curl, CURLOPT_NOPROXY, "");
         curl_easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L);
     } else {
         /* Never inherit http_proxy from the environment: sb-easy talks to
@@ -96,7 +98,8 @@ int sb_http_perform(const sb_http_request *req, sb_http_response *resp, sb_err *
     }
     if (req->user_agent) curl_easy_setopt(curl, CURLOPT_USERAGENT, req->user_agent);
     if (list) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, list);
-    if (strcmp(method, "GET") != 0) curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
+    if (!strcmp(method, "HEAD")) curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    else if (strcmp(method, "GET") != 0) curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
     if (req->body) {
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req->body);
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req->body_len);
@@ -108,6 +111,7 @@ int sb_http_perform(const sb_http_request *req, sb_http_response *resp, sb_err *
     CURLcode rc = curl_easy_perform(curl);
     int result = 0;
     if (rc != CURLE_OK) {
+        resp->transport_code = (int)rc;
         if (ctx.overflow)
             result = sb_fail(err, SB_ERR_UPSTREAM, "response body exceeds %zu bytes", ctx.limit);
         else

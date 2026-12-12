@@ -4,6 +4,25 @@ import { BridgeError, findLocalTransport, NativeBridge, type HostMessage, type R
 import { validParams, validResult } from '../src/lib/protocol.js'
 import { configStage } from '../src/lib/config.js'
 import { connectionActions, runtimeDetail } from '../src/lib/connection.js'
+import { probeAdvice, subscriptionNotices } from '../src/lib/health.js'
+
+test('diagnostics distinguish a network failure from an HTTP refusal', () => {
+  assert.match(probeAdvice('PROBE_DNS_FAILED'), /域名解析/)
+  assert.match(probeAdvice('PROBE_TLS_FAILED'), /证书/)
+  assert.match(probeAdvice('PROBE_HTTP_STATUS', 403), /收到网站响应/)
+  assert.match(probeAdvice('PROBE_HTTP_STATUS', 429), /频率/)
+  assert.equal(probeAdvice('unknown'), '')
+})
+
+test('subscription warnings respect unknown quotas, unlimited plans and expiry seconds', () => {
+  const source = { id: 'a', name: '测试订阅', tags: [] }
+  const metadata = { available: true, header_present: true }
+  const now = 1800000000
+  assert.deepEqual(subscriptionNotices([source, { ...source, metadata: { ...metadata, expires_at: 0, total_bytes: 0, remaining_bytes: 0 } }], now), [])
+  assert.deepEqual(subscriptionNotices([{ ...source, metadata: { ...metadata, expires_at: now + 259201, total_bytes: 100 } }], now), [])
+  assert.deepEqual(subscriptionNotices([{ ...source, metadata: { ...metadata, expires_at: now + 259200, total_bytes: 100, remaining_bytes: 10 } }], now), ['测试订阅 · 将在 3 天内到期，流量仅剩 10% 或更少'])
+  assert.deepEqual(subscriptionNotices([{ ...source, metadata: { ...metadata, expires_at: now, total_bytes: 100, remaining_bytes: 0 } }], now), ['测试订阅 · 已到期，流量已用完'])
+})
 
 test('update actions require a direct HTTPS manifest and the previously verified release identity', () => {
   assert.equal(validParams('updates.check', { manifest_url: 'https://downloads.test/windows/release.json' }), true)
@@ -43,6 +62,12 @@ test('encrypted preference operations require bounded archives, passwords and wi
 test('health policy bounds and explicit candidate lists are validated before native dispatch', () => {
   const policy = { enabled: true, probe_url: 'https://www.gstatic.com/generate_204', interval_seconds: 180, timeout_millis: 5000, tolerance_millis: 100, selection: 'failover' }
   assert.equal(validParams('routing.health.set', policy), true)
+  assert.equal(validParams('routing.health.set', { ...policy, group_probe_urls: { gpt: 'https://example.test/gpt', 'custom-work': 'https://work.test/' } }), true)
+  for (const urls of [null, [], { gpt: 'http://example.test' }, { gpt: 'https://user@example.test' },
+    { gpt: 'https://example.test/#fragment' }, { 'gpt\0': 'https://example.test' }, { gpt: 'https://example.test/' + '中'.repeat(700) },
+    Object.fromEntries(Array.from({length: 65}, (_, i) => [String(i), 'https://example.test']))]) {
+    assert.equal(validParams('routing.health.set', { ...policy, group_probe_urls: urls }), false)
+  }
   for (const url of ['http://example.test', 'https://user@example.test', 'https://@example.test', 'https://example.test/#fragment']) assert.equal(validParams('routing.health.set', { ...policy, probe_url: url }), false)
   assert.equal(validParams('routing.health.set', { ...policy, timeout_millis: 30001 }), false)
   assert.equal(validParams('routing.health.set', { ...policy, interval_seconds: 29 }), false)

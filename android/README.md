@@ -4,7 +4,7 @@
 
 总览页显示 VPN 开关、默认代理、实时流量与配置同步状态。点默认代理可以搜索和选择节点，节点名称旁会显示本地订阅来源。代理页可逐个调整服务分组。订阅、诊断和设置有独立入口。窄屏使用底部导航，宽度达到 720 dp 时改用侧栏。
 
-当前应用版本从统一的 [`client-releases.json`](../config/client-releases.json) 读取，为 `1.4.1` / `30`；内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。1.4.0 已随 [1.1.0 开发预览](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.1) 提供五种测试签名 APK、对应源码和校验值；未经真机/模拟器验收。公开发布的 1.3.4 与本次签名相同，但实际系统覆盖安装仍待验证。
+当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[第二次预览发布](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.2) 提供 1.4.2 的五种测试签名 APK、对应源码和校验值。下列分组探测和通知增强在此预览之后加入。
 
 新版原生验证覆盖本地健康 API 的鉴权/TLS/截止时间，以及 Claude/GPT/自定义/默认分流和 DNS 出口、FakeIP/IPv6、HTTPS/SVCB 地址提示、核心重启映射和直连切换。IPv4-only TUN 通过显式 A 查询与 AAAA 空答案保留原行为，不再使用 `strategy` DNS 规则字段；1.14 已按服务器隔离 DNS 缓存，因此移除旧 `independent_cache`。
 
@@ -16,6 +16,8 @@
 
 每组及默认代理可以选择固定节点，或在用户确认的候选池内启用自动模式（1–32 个节点，不含直连）。健康设置包括 HTTPS 探测 URL、间隔 30–86400 秒、超时 500–30000 ms、择优容差 0–10000 ms；默认“仅故障切换”，也可选择“改善超过容差才择优切换”。固定节点故障只提示，不更换出口；全部候选失败时保持当前出口，不回退直连。固定节点被中心移除、或自动池的节点全部被移除时，生成显式数据拒绝和 DNS REFUSED 规则，保留中心/私网的既有例外。独立订阅更新仍优先保留上次可用节点，要求用户先调整已移除的固定出口。
 
+“代理 → 编辑规则”可为每个分组指定单独的 HTTPS 探测网址，留空沿用默认设置。请使用无需登录的公开地址，避免填入账号和密钥。点击“本组测速”即可测试该组的节点。自动探测只复用同一节点与同一网址的结果。当前节点失败后等待 400 毫秒重试一次。发生切换后，通过本组出口重新探测，失败则尝试恢复候选池内的原节点并提示。探测结果代表代理连接耗时，不保证业务账号可用。VPN 通知的“切换节点”会直接打开代理页。
+
 探测运行在 VPN 服务中，UI 退出后继续；切网后重新检测，核心/配置变化期间的旧结果会丢弃。运行时注入仅监听 `127.0.0.1` 的随机端口和随机 token，使用核心的逐节点测速 API；此 token 不进入已保存/展示配置。客户端总截止时间会取消挂起请求。关闭健康设置只影响后台探测，仍可手动测速；启用自动组需开启后台探测。
 
 实现依据：[官方 URLTest](https://sing-box.sagernet.org/configuration/outbound/urltest/)、[路由规则](https://sing-box.sagernet.org/configuration/route/rule/)、[DNS 规则](https://sing-box.sagernet.org/configuration/dns/rule/) 与 sing-box 1.13.12/1.14.3 Clash API 源码。两版 URLTest JSON 都没有探测 timeout 字段，因此本机通过原生逐节点 API 执行完整健康策略。可设置 `SB_EASY_SINGBOX=/path/to/sing-box` 运行 `:core:testDebugUnitTest --tests '*NativeHealthApiTest' --rerun-tasks`，验证本机隔离核心的鉴权、TLS 探测、超时及选择组边界；未配置路径时该用例明确跳过。尚需真机验证应用归属、VPN 退出后任务及实际 DNS/IPv6 路径。
@@ -26,6 +28,7 @@
 
 - 独立配置由本机生成双栈 TUN、DNS 和服务分组。默认直连私网、代理公网，无首次启动必须下载的 Geo 规则；可继续编辑默认/Claude/GPT/自定义域名分组。受管模式保留原有 Geo 分流行为。
 - 订阅支持添加、编辑、删除、手动更新和 15 分钟至 7 天自动更新间隔；0 表示关闭自动更新。Android JobScheduler 在 UI/VPN 退出后继续安排刷新，重启后保留任务，休眠及省电策略可能推迟执行。提供方返回 `Subscription-Userinfo` 时显示余量与到期时间。
+- 允许通知后，后台刷新任务会检查最近成功更新的本机订阅，提示已经到期、即将在 3 天内到期或剩余流量不超过 10% 的套餐。缺少有效用量、总量或截止时间时，跳过对应检查。相同提醒去重，所有订阅合并为一条通知，每 24 小时最多一条。点击进入订阅页，Android 8 及以上可在通知设置中单独关闭“订阅到期和流量”。
 - 下载限制 1 MB，每个订阅最多 512 节点，最多 16 个订阅。HTTPS 默认开启；HTTP 须在该订阅显式允许，HTTPS 重定向禁止降级。下载客户端不持有中心 token，禁止 URL 用户名/密码，不调用第三方订阅转换服务。
 - 更新先解析、校验和应用，再提交缓存。下载/校验/应用/磁盘失败保留旧节点和配置；已选固定出口从更新内容消失时拒绝替换，须先改选出口。订阅更新保留本机分组与选择。已缓存配置优先启动，刷新在 VPN 建立后进行。
 - 订阅原文、URL 和节点集合使用 Android Keystore AES-GCM 加密，运行配置保存在禁止备份的应用私有目录。独立/受管模式拥有独立缓存和路由偏好，须断开 VPN 才可切换；切换清除会话日志和连接统计，避免独立流量元数据进入中心。独立模式不发送心跳、遥测、测速或诊断，既有受管注册凭据保留在 Keystore 中以供切回。

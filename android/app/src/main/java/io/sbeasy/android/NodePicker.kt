@@ -51,7 +51,6 @@ internal fun NodePicker(
     selectedTag: String?,
     label: NodeLabels,
     measurements: List<NodeHealthResult>,
-    tests: List<ProxyItemSnapshot>,
     enabled: Boolean,
     error: String?,
     onDismiss: () -> Unit,
@@ -67,7 +66,6 @@ internal fun NodePicker(
         }
     }
     val health = remember(measurements) { measurements.associateBy { it.tag } }
-    val delays = remember(tests) { tests.associateBy { it.tag } }
     val scroll = rememberLazyListState()
     LaunchedEffect(query) { scroll.scrollToItem(0) }
     ModalBottomSheet(
@@ -111,7 +109,7 @@ internal fun NodePicker(
                         }
                         if (!direct && !automatic) {
                             val result = health[node.tag]
-                            val delay = result?.latencyMillis ?: delays[node.tag]?.urlTestDelay ?: node.urlTestDelay
+                            val delay = result?.latencyMillis ?: 0
                             if (result != null && !result.healthy) Text("不可用", color = Danger, fontSize = 12.sp)
                             else DelayBadge(delay)
                         }

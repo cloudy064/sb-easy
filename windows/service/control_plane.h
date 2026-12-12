@@ -33,6 +33,9 @@ typedef struct sbw_control_plane {
     /* NULL update reads the server-owned config; 404 returns a NULL state for legacy centers. */
     int (*config_state)(void *context, const sbj *identity, const sbj *update,
                         HANDLE cancel, sbj **state, sbw_error *error);
+    /* Only a verified, caller-owned receipt ID crosses the transport boundary. */
+    int (*upload_diagnostics)(void *context, const sbj *identity, const sbj *report,
+                              HANDLE cancel, sbj **report_id, sbw_error *error);
 } sbw_control_plane;
 
 /* Output JSON is owned by the caller. The cancellation event is borrowed only

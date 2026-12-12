@@ -215,6 +215,12 @@ int main(void) {
     const char tailscale[] = "{\"version\":1,\"id\":\"test\",\"method\":\"tailscale.status\",\"params\":{}}";
     request = sbw_tray_request(tailscale, sizeof tailscale - 1, &error);
     CHECK(request && sbj_string_is(sbj_get(request, "method"), "tailscale.status")); sbj_free(request);
+    const char *diagnostics[] = {"diagnostics.preview", "diagnostics.upload"};
+    for (size_t i = 0; i < sizeof diagnostics / sizeof diagnostics[0]; ++i) {
+        char *json = sb_asprintf("{\"version\":1,\"id\":\"test\",\"method\":\"%s\",\"params\":{}}", diagnostics[i]);
+        request = sbw_tray_request(json, strlen(json), &error); free(json);
+        CHECK(request && sbj_string_is(sbj_get(request, "method"), diagnostics[i])); sbj_free(request);
+    }
     const char unknown[] = "{\"version\":1,\"id\":\"test\",\"method\":\"shell.execute\",\"params\":{}}";
     CHECK(!sbw_tray_request(unknown, sizeof unknown - 1, &error));
     CHECK(!strcmp(error.code, "NOT_IMPLEMENTED"));

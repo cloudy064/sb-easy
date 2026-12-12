@@ -736,7 +736,7 @@ static int enroll(void *context, const sbw_enrollment_target *target, HANDLE can
     sbj_set_bool(device, "interactive_client", true);
     sbj_set_bool(device, "supports_proxy_selection", false);
     sbj_set_bool(device, "supports_local_route_stats", false);
-    sbj_set_bool(device, "supports_diagnostic_upload", false);
+    sbj_set_bool(device, "supports_diagnostic_upload", true);
     request = sbj_object(); sbj_set_str(request, "code", code); sbj_set(request, "device", device);
     payload = sbj_dump(request, -1);
     if (send_request(&server, L"POST", L"/api/devices/enroll", payload, strlen(payload), false, "", "", MAX_ENROLLMENT_BODY,
@@ -905,6 +905,29 @@ static int report_telemetry(void *context, const sbj *identity, const sbj *telem
     return management_request(context, identity, L"POST", L"/api/agent/telemetry", telemetry, false, cancel, NULL, error);
 }
 
+/* The center issues canonical UUIDv4 receipts. Never echo arbitrary server
+ * strings or additional fields to the local browser. */
+static bool valid_report_id(const sbj *value) {
+    if (!sbw_json_string(value, 36, false) || value->v.str.len != 36) return false;
+    const char *id = value->v.str.ptr;
+    for (size_t i = 0; i < 36; ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (id[i] != '-') return false;
+        } else if (!strchr("0123456789abcdef", id[i])) return false;
+    }
+    return id[14] == '4' && strchr("89ab", id[19]) != NULL;
+}
+static int upload_diagnostics(void *context, const sbj *identity, const sbj *report,
+                              HANDLE cancel, sbj **report_id, sbw_error *error) {
+    *report_id = NULL;
+    sbj *receipt = NULL;
+    if (management_request(context, identity, L"POST", L"/api/agent/diagnostics", report, false,
+                           cancel, &receipt, error) != 0) return -1;
+    if (valid_report_id(sbj_get(receipt, "report_id"))) *report_id = sbj_take(receipt, "report_id");
+    sbj_free(receipt);
+    return *report_id ? 0 : failure(error, "invalid_response");
+}
+
 sbw_control_plane *sbw_winhttp_new(DWORD timeout, sbw_error *error) {
     if (!timeout || timeout > 60000) { failure(error, "invalid_server"); return NULL; }
     sbw_control_plane *api = sb_xcalloc(1, sizeof(*api));
@@ -914,6 +937,7 @@ sbw_control_plane *sbw_winhttp_new(DWORD timeout, sbw_error *error) {
     api->config_state = config_state;
     api->report_status = report_status; api->pending_commands = pending_commands;
     api->acknowledge_command = acknowledge_command; api->report_telemetry = report_telemetry;
+    api->upload_diagnostics = upload_diagnostics;
     return api;
 }
 void sbw_control_plane_free(sbw_control_plane *client) {

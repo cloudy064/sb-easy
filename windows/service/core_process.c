@@ -659,7 +659,9 @@ void sbw_core_event(sbw_core *core, const char *event, const char *result) {
 }
 
 sbj *sbw_core_logs(sbw_core *core) { return sbw_diagnostics_snapshot(core ? core->logs : NULL); }
+sbj *sbw_core_diagnostic_events(sbw_core *core) { return sbw_diagnostics_events(core ? core->logs : NULL); }
 /* The work directory's existing DPAPI store is separate from enrollment state. */
+void sbw_core_diagnostic_clear(sbw_core *core) { if (core) sbw_diagnostics_clear_events(core->logs); }
 int sbw_core_traffic_load(sbw_core *core, sbj **out, sbw_error *error) {
     *out = NULL;
     return core ? core->directory_guard->load(core->directory_guard->context, out, error) : -1;

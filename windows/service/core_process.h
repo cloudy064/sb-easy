@@ -56,6 +56,9 @@ const wchar_t *sbw_core_work_directory(sbw_core *core);
 /* Borrowed immutable path, already pinned against replacement/reparse points. */
 const wchar_t *sbw_core_executable(sbw_core *core);
 sbj *sbw_core_logs(sbw_core *core);
+/* Fixed-vocabulary timeline for explicit user-initiated diagnostics only. */
+sbj *sbw_core_diagnostic_events(sbw_core *core);
+void sbw_core_diagnostic_clear(sbw_core *core);
 int sbw_core_traffic_load(sbw_core *core, sbj **out, sbw_error *error);
 int sbw_core_traffic_save(sbw_core *core, const sbj *data, sbw_error *error);
 

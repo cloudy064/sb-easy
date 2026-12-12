@@ -62,6 +62,7 @@ struct sbw_controller {
     bool management_running;
     HANDLE interface_notification;
     volatile LONG network_generation;
+    volatile LONG diagnostic_upload;
     LONG network_observed, health_generation;
     uint64_t network_due_ms;
     uint64_t extensions_checked_ms;
@@ -357,6 +358,7 @@ void sbw_controller_set_updater(sbw_controller *controller, sbw_updater *updater
     sbw_updater_free(controller->updater); controller->updater = updater;
 }
 bool sbw_is_mutating_method(const char *method) {
+    if (sb_streq(method, "diagnostics.upload")) return true;
     if (!strncmp(method, "updates.", 8) && strcmp(method, "updates.status")) return true;
     if (!strncmp(method, "preferences.", 12)) return true;
     if (sb_streq(method, "routing.health.set") || sb_streq(method, "routing.automatic.set") || sb_streq(method, "routing.health.check")) return true;
@@ -1003,6 +1005,7 @@ static int switch_mode(sbw_controller *controller, bool independent, sbw_error *
     result = controller->store->save(controller->store->context, saved, error); sbj_free(saved);
     if (!result) {
         AcquireSRWLockExclusive(&controller->state_lock);
+        sbw_core_diagnostic_clear(controller->core);
         sbj_free(controller->identity); controller->identity = identity; identity = NULL;
         sbj_free(controller->candidate); controller->candidate = candidate; candidate = NULL;
         sbj_free(controller->last_good); controller->last_good = last_good; last_good = NULL;
@@ -1690,6 +1693,91 @@ static sbj *httpdebug_dispatch(sbw_controller *c,const char *method,const sbj *p
     }
     sbj_del(r,"password");sbj_del(r,"username");sbj_set_bool(r,"attached",c->httpdebug_base!=NULL);return r;
 }
+static bool diagnostic_consent(const sbj *params) {
+    const sbj *reason = sbj_get(params, "reason");
+    return sbj_obj_len(params) == 5 && sbj_get_bool(params, "confirm", false) &&
+        sbj_is_bool(sbj_get(params, "allow_http")) &&
+        sbw_json_string(sbj_get(params, "server_origin"), 4096, false) &&
+        sbw_json_string(sbj_get(params, "host_id"), 4096, false) &&
+        (sbj_string_is(reason, "manual") || sbj_string_is(reason, "session") || sbj_string_is(reason, "incident"));
+}
+
+/* Snapshot under the same lock as enrollment changes, never across WinHTTP.
+ * The browser supplies consent, not a destination, credentials or log text.
+ * Uploads do not cancel a sync or hold the core monitor's mutation lock. */
+static sbj *diagnostics_request(sbw_controller *c, bool upload, const sbj *params, bool authorized, sbw_error *error) {
+    if (!authorized) {
+        sbw_fail(error, "FORBIDDEN", "Diagnostics require the active console session or an administrator.");
+        return NULL;
+    }
+    if (!sbj_is_object(params) || (upload ? !diagnostic_consent(params) : sbj_obj_len(params) != 0)) {
+        sbw_fail(error, "INVALID_REQUEST", "Invalid diagnostic request."); return NULL;
+    }
+    if (cancelled(c, error) || !ready(c, error)) return NULL;
+    sbj *report = NULL, *credentials = NULL;
+    AcquireSRWLockShared(&c->state_lock);
+    const char *server = sbj_get_str(c->identity, "server", "");
+    if (!c->identity || sbw_identity_is_independent(c->identity)) {
+        sbw_fail(error, "NOT_ENROLLED", "Diagnostics require a managed device."); goto unlock;
+    }
+    if (upload) {
+        if (!sbj_string_is(sbj_get(params, "server_origin"), server) ||
+            !sbj_string_is(sbj_get(params, "host_id"), sbj_get_str(c->identity, "host_id", ""))) {
+            sbw_fail(error, "DIAGNOSTICS_TARGET_CHANGED", "The enrolled device changed. Review the destination again.");
+            goto unlock;
+        }
+        if (strncmp(server, "https://", 8) && !sbj_get_bool(params, "allow_http", false)) {
+            sbw_fail(error, "DIAGNOSTICS_HTTP_CONFIRMATION", "Confirm plaintext HTTP before sending diagnostics.");
+            goto unlock;
+        }
+        if (!c->remote->upload_diagnostics) {
+            sbw_fail(error, "NOT_IMPLEMENTED", "Diagnostic upload is unavailable."); goto unlock;
+        }
+        /* A failure can prevent immediate delivery. Retain the local marker
+         * for the next report even if another upload is still in flight. */
+        if (sbj_string_is(sbj_get(params, "reason"), "incident"))
+            sbw_core_event(c->core, "diagnostics.incident", "marked");
+        if (InterlockedCompareExchange(&c->diagnostic_upload, 1, 0)) {
+            sbw_fail(error, "BUSY", "A diagnostic upload is in progress."); goto unlock;
+        }
+        credentials = sbj_object();
+        sbj_set_str(credentials, "server", server);
+        sbj_set(credentials, "agent_token", sbj_clone(sbj_get(c->identity, "agent_token")));
+    }
+    report = sbj_object();
+    sbj_set(report, "logs", sbw_core_diagnostic_events(c->core));
+    if (upload) {
+        sbj *device = sbj_object(), *vpn = sbj_object(), *network = sbj_object();
+        sbj_set_str(device, "platform", "windows");
+        sbj_set_str(vpn, "phase", sb_windows_phase_name(c->runtime.phase));
+        sbj_set_bool(network, "core_running", c->runtime.core_running);
+        sbj_set_bool(network, "tun_active", c->runtime.core_running && c->active_config.has_tun && c->active_config.auto_route);
+        sbj_set_int(network, "retry_attempt", c->recovery.attempts);
+        sbj_set_int(network, "missed_probes", c->runtime.missed_probes);
+        sbj_set(report, "device", device); sbj_set(report, "vpn", vpn); sbj_set(report, "network", network);
+        sbj_set_str(report, "app_version", SB_EASY_VERSION);
+        sbj_set_str(report, "core_version", SB_EASY_CORE_VERSION);
+        sbj_set_str(report, "reason", sbj_get_str(params, "reason", ""));
+        sbj_set_int(report, "runtime_log_count", (int64_t)sbj_arr_len(sbj_get(report, "logs")));
+    }
+unlock:
+    ReleaseSRWLockShared(&c->state_lock);
+    if (!credentials) return report;
+    sbj *report_id = NULL, *result = NULL;
+    int sent = c->remote->upload_diagnostics(c->remote->context, credentials, report, c->cancel, &report_id, error);
+    sbj *token = sbj_get(credentials, "agent_token");
+    SecureZeroMemory(token->v.str.ptr, token->v.str.len);
+    sbj_free(credentials);
+    InterlockedExchange(&c->diagnostic_upload, 0);
+    if (!sent) {
+        result = sbj_object();
+        sbj_set(result, "report_id", report_id);
+        sbj_set_int(result, "event_count", sbj_get_int(report, "runtime_log_count", 0));
+    }
+    sbj_free(report);
+    return result;
+}
+
 sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, const sbj *params, bool authorized, sbw_error *error) {
     if (!controller || !method) { sbw_fail(error, "INVALID_REQUEST", "Invalid service operation."); return NULL; }
     if (sbw_updater_installing(controller->updater) && strncmp(method, "updates.", 8) &&
@@ -1697,6 +1785,8 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
         strcmp(method, "management.settings.get") && strcmp(method, "logs.snapshot")) {
         sbw_fail(error, "UPDATE_BUSY", "An installer transaction is in progress. Device changes resume after it finishes or recovery succeeds."); return NULL;
     }
+    if (sb_streq(method, "diagnostics.preview") || sb_streq(method, "diagnostics.upload"))
+        return diagnostics_request(controller, sb_streq(method, "diagnostics.upload"), params, authorized, error);
     if(!strncmp(method,"httpdebug.",10)) {
         if(!authorized){sbw_fail(error,"FORBIDDEN","HTTP debugging requires the active console session.");return NULL;}
         if(!sbj_is_object(params)||(!sb_streq(method,"httpdebug.attach")&&sbj_obj_len(params))||
@@ -2143,6 +2233,7 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
         /* A redeemed single-use identity must be saved even during shutdown. */
         if (save_state(controller, new_identity, NULL, NULL, error) != 0) goto done;
         AcquireSRWLockExclusive(&controller->state_lock);
+        sbw_core_diagnostic_clear(controller->core);
         controller->identity = new_identity; new_identity = NULL;
         sbj_free(controller->candidate); controller->candidate = NULL;
         sbj_free(controller->last_good); controller->last_good = NULL;
@@ -2167,6 +2258,7 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
         } else if (controller->store->clear(controller->store->context, error) != 0) goto done;
         capture_upload_join(controller); sbw_capture_free(controller->capture); controller->capture = NULL;
         AcquireSRWLockExclusive(&controller->state_lock);
+        sbw_core_diagnostic_clear(controller->core);
         sbj_free(controller->managed_archive); controller->managed_archive = NULL;
         sbj_free(controller->identity); controller->identity = NULL;
         sbj_free(controller->candidate); controller->candidate = NULL;

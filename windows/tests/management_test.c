@@ -3,9 +3,9 @@
 
 typedef struct management_fixture {
     test_data storage; /* test_support callbacks expect this as the first member. */
-    sbj *commands, *last_status, *last_ack, *last_telemetry;
-    unsigned reports, polls, acknowledgements, telemetry;
-    bool fail_ack;
+    sbj *commands, *last_status, *last_ack, *last_telemetry, *diagnostic;
+    unsigned reports, polls, acknowledgements, telemetry, uploads;
+    bool fail_ack, offline;
     HANDLE reported;
 } management_fixture;
 static int report_status(void *context, const sbj *identity, const sbj *status, HANDLE cancel, sbw_error *error) {
@@ -30,11 +30,33 @@ static int telemetry(void *context, const sbj *identity, const sbj *snapshot, HA
     management_fixture *data = context;
     ++data->telemetry; sbj_free(data->last_telemetry); data->last_telemetry = sbj_clone(snapshot); return 0;
 }
+static const char diagnostic_id[] = "01234567-89ab-4def-8abc-0123456789ab";
+static int upload_diagnostics(void *context, const sbj *identity, const sbj *report,
+                              HANDLE cancel, sbj **report_id, sbw_error *error) {
+    (void)cancel;
+    management_fixture *data = context;
+    CHECK(sbj_obj_len(identity) == 2 && sbj_string_is(sbj_get(identity, "agent_token"), "private-agent-token-never-returned"));
+    CHECK(sbj_equal(sbj_get(identity, "server"), sbj_get(sbj_get(data->storage.saved, "identity"), "server")));
+    test_redacted(report);
+    char *json = sbj_dump(report, -1);
+    CHECK(!strstr(json, "example.test") && !strstr(json, "192.0.2.") && !strstr(json, "device-1"));
+    CHECK(!strstr(json, "Managed profile") && !strstr(json, "profile-1") && !strstr(json, "server_origin"));
+    free(json);
+    CHECK(sbj_obj_len(report) == 8 && sbj_string_is(sbj_get(sbj_get(report, "device"), "platform"), "windows"));
+    CHECK(sbj_string_is(sbj_get(report, "app_version"), SB_EASY_VERSION));
+    CHECK(sbj_string_is(sbj_get(report, "core_version"), SB_EASY_CORE_VERSION));
+    CHECK(sbj_get_int(report, "runtime_log_count", -1) == (int64_t)sbj_arr_len(sbj_get(report, "logs")));
+    ++data->uploads; sbj_free(data->diagnostic); data->diagnostic = sbj_clone(report);
+    if (data->offline) return sbw_fail(error, "timeout", "Device is offline.");
+    *report_id = sbj_str(diagnostic_id);
+    return 0;
+}
 static sbw_controller *controller_new(management_fixture *data) {
     sbw_control_plane *remote = sb_xcalloc(1, sizeof *remote); sbw_store *store = sb_xcalloc(1, sizeof *store);
     remote->context = data; remote->enroll = test_enroll; remote->fetch_config = test_fetch;
     remote->report_status = report_status; remote->pending_commands = commands;
     remote->acknowledge_command = acknowledge; remote->report_telemetry = telemetry;
+    remote->upload_diagnostics = upload_diagnostics;
     store->context = data; store->load = test_load; store->save = test_save; store->clear = test_clear;
     sbw_controller *controller = sbw_controller_new(remote, store, NULL, NULL); CHECK(controller); return controller;
 }
@@ -44,7 +66,7 @@ static void fixture_init(management_fixture *data) {
 }
 static void fixture_free(management_fixture *data) {
     test_data_free(&data->storage); sbj_free(data->commands); sbj_free(data->last_status);
-    sbj_free(data->last_ack); sbj_free(data->last_telemetry);
+    sbj_free(data->last_ack); sbj_free(data->last_telemetry); sbj_free(data->diagnostic);
     if (data->reported) CloseHandle(data->reported);
 }
 static sbj *call(sbw_controller *controller, const char *method, const char *json) {
@@ -57,6 +79,49 @@ static void enroll(sbw_controller *controller) {
     sbj *params = test_enrollment(); sbw_error error = {0};
     sbj *result = sbw_controller_dispatch(controller, "enrollment.apply", params, true, &error);
     CHECK(result); sbj_free(result); sbj_free(params);
+}
+static void reject_diagnostic(sbw_controller *controller, const char *method, sbj *params, bool authorized, const char *code) {
+    sbw_error error = {0};
+    CHECK(!sbw_controller_dispatch(controller, method, params, authorized, &error));
+    CHECK(sb_streq(error.code, code));
+}
+static void diagnostic_consent(void) {
+    management_fixture data; fixture_init(&data); sbw_controller *controller = controller_new(&data);
+    sbj *empty = sbj_object(), *params = sbj_parse_cstr("{\"confirm\":true,\"allow_http\":false,"
+        "\"server_origin\":\"http://192.0.2.1:51821/panel\",\"host_id\":\"device-1\",\"reason\":\"manual\"}");
+    CHECK(sbw_is_mutating_method("diagnostics.upload"));
+    reject_diagnostic(controller, "diagnostics.preview", empty, true, "NOT_ENROLLED");
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "NOT_ENROLLED");
+    sbj *result = call(controller, "enrollment.apply", "{\"uri\":\"sbeasy://enroll?server=http%3A%2F%2F192.0.2.1%3A51821%2Fpanel"
+        "&code=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}");
+    sbj_free(result);
+    reject_diagnostic(controller, "diagnostics.preview", empty, false, "FORBIDDEN");
+    reject_diagnostic(controller, "diagnostics.preview", params, true, "INVALID_REQUEST");
+    reject_diagnostic(controller, "diagnostics.upload", params, false, "FORBIDDEN");
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "DIAGNOSTICS_HTTP_CONFIRMATION");
+    sbj_set_bool(params, "allow_http", true); sbj_set_bool(params, "confirm", false);
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "INVALID_REQUEST");
+    sbj_set_bool(params, "confirm", true); sbj_set_str(params, "reason", "other");
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "INVALID_REQUEST");
+    sbj_set_str(params, "reason", "manual"); sbj_set(params, "logs", sbj_array());
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "INVALID_REQUEST");
+    sbj_del(params, "logs"); sbj_set_str(params, "host_id", "device-2");
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "DIAGNOSTICS_TARGET_CHANGED");
+    sbj_set_str(params, "host_id", "device-1"); sbj_set_str(params, "server_origin", "http://192.0.2.1:51821");
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "DIAGNOSTICS_TARGET_CHANGED");
+    result = call(controller, "diagnostics.preview", NULL);
+    CHECK(sbj_obj_len(result) == 1 && sbj_is_array(sbj_get(result, "logs")) && !data.uploads); sbj_free(result);
+    sbj_set_str(params, "server_origin", "http://192.0.2.1:51821/panel");
+    sbw_error error = {0};
+    result = sbw_controller_dispatch(controller, "diagnostics.upload", params, true, &error);
+    CHECK(data.uploads == 1 && sbj_obj_len(result) == 2 && sbj_string_is(sbj_get(result, "report_id"), diagnostic_id));
+    CHECK(sbj_get_int(result, "event_count", -1) == 0 && sbj_string_is(sbj_get(data.diagnostic, "reason"), "manual"));
+    sbj_free(result);
+    result = call(controller, "mode.set", "{\"mode\":\"independent\"}"); sbj_free(result);
+    reject_diagnostic(controller, "diagnostics.preview", empty, true, "NOT_ENROLLED");
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "NOT_ENROLLED");
+    CHECK(data.uploads == 1);
+    sbj_free(empty); sbj_free(params); sbw_controller_free(controller); fixture_free(&data);
 }
 static void add_command(management_fixture *data, const char *id, const char *name) {
     sbj_free(data->commands); data->commands = sbj_array(); sbj *command = sbj_object();
@@ -237,6 +302,25 @@ static void connection_management(const wchar_t *fixture) {
     sbw_controller_free(controller); controller = controller_new(&data); core = attach_core(controller, fixture, directory);
     sbw_controller_background_tick(controller, now += 15000);
     CHECK(process_status(core).process_running);
+    /* A user marking a drop while offline can share it on the next upload. */
+    sbj *params = sbj_parse_cstr("{\"confirm\":true,\"allow_http\":false,\"server_origin\":\"https://example.test/panel\","
+                                 "\"host_id\":\"device-1\",\"reason\":\"incident\"}");
+    data.offline = true;
+    reject_diagnostic(controller, "diagnostics.upload", params, true, "timeout");
+    CHECK(sbj_string_is(sbj_get(data.diagnostic, "reason"), "incident"));
+    result = call(controller, "diagnostics.preview", NULL);
+    char *preview = sbj_dump(result, -1); CHECK(strstr(preview, "diagnostics.incident marked")); free(preview); sbj_free(result);
+    data.offline = false; sbj_set_str(params, "reason", "session");
+    sbw_error error = {0};
+    result = sbw_controller_dispatch(controller, "diagnostics.upload", params, true, &error); sbj_free(params);
+    CHECK(data.uploads == 2 && sbj_string_is(sbj_get(result, "report_id"), diagnostic_id));
+    CHECK(sbj_get_int(result, "event_count", -1) > 0 && sbj_string_is(sbj_get(data.diagnostic, "reason"), "session"));
+    CHECK(sbj_get_bool(sbj_get(data.diagnostic, "network"), "core_running", false)); sbj_free(result);
+    result = call(controller, "connection.stop", NULL); sbj_free(result);
+    result = call(controller, "enrollment.forget", NULL); sbj_free(result);
+    enroll(controller);
+    result = call(controller, "diagnostics.preview", NULL);
+    preview = sbj_dump(result, -1); CHECK(!strstr(preview, "diagnostics.incident")); free(preview); sbj_free(result);
     sbw_controller_free(controller); fixture_free(&data);
     test_remove_diagnostics(directory);
     wchar_t *lock = sbw_path_join(directory, L"state.lock"); CHECK(DeleteFileW(lock)); free(lock);
@@ -246,7 +330,7 @@ static void connection_management(const wchar_t *fixture) {
 int wmain(int argc, wchar_t **argv) {
     int helper = sbw_core_signal_helper(argc, argv); if (helper >= 0) return helper;
     CHECK(argc == 2);
-    settings_and_commands(); connection_management(argv[1]);
+    diagnostic_consent(); settings_and_commands(); connection_management(argv[1]);
     puts("Background settings, sync, status, telemetry privacy, durable ACKs, auto-connect, network changes, recovery and manual-disconnect tests passed.");
     return 0;
 }

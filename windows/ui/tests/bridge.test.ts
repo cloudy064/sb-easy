@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BridgeError, findLocalTransport, NativeBridge, type HostMessage, type RpcTransport } from '../src/lib/bridge.js'
 import { validParams, validResult } from '../src/lib/protocol.js'
+import { diagnosticWindow } from '../src/lib/diagnosticWindow.js'
 import { configStage } from '../src/lib/config.js'
 import { connectionActions, runtimeDetail } from '../src/lib/connection.js'
 import { probeAdvice, subscriptionNotices } from '../src/lib/health.js'
@@ -736,4 +737,61 @@ test('independent imports constrain sources and retain subscription evidence wit
   assert.equal(validResult('subscriptions.refresh', { ...summary, subscriptions: { ...summary.subscriptions, local: [{ ...sub, metadata: { ...sub.metadata, remaining_bytes: -1 } }] } }), false)
   assert.equal(validResult('subscriptions.import', { ...summary, subscriptions: { ...summary.subscriptions, local: [{ ...sub, report: { ...sub.report, skipped: 'one' } }] } }), false)
   assert.equal(connectionActions({ ...status, enrolled: false, mode: 'independent', phase: 'STOPPED', connection_available: true }, candidate).canStart, true)
+})
+
+test('diagnostic upload is bound to the device, origin and explicit consent, without a raw log parameter', () => {
+  const request = { confirm: true, reason: 'manual', server_origin: 'https://example.test', host_id: 'device', allow_http: false }
+  const http = { ...request, server_origin: 'http://192.0.2.1:51821', allow_http: true }
+  assert.equal(validResult('status.get', { ...status, host_id: request.host_id }), true)
+  assert.equal(validResult('status.get', { ...status, host_id: 123 }), false)
+  for (const reason of ['manual', 'session', 'incident']) {
+    assert.equal(validParams('diagnostics.upload', { ...request, reason }), true)
+    assert.equal(validParams('diagnostics.upload', { ...http, reason }), true)
+  }
+  for (const extra of [{ confirm: false }, { allow_http: false }, { confirm: 1 }, { host_id: '' }, { host_id: 'a\nb' },
+    { reason: 'rpc' }, { logs: ['raw'] }, { server_origin: 'http://name:pw@example.test' }, { server_origin: 'file:///tmp' }]) {
+    assert.equal(validParams('diagnostics.upload', { ...http, ...extra }), false)
+  }
+  assert.equal(validParams('diagnostics.preview', {}), true)
+  assert.equal(validParams('diagnostics.preview', { file: 'arbitrary' }), false)
+})
+
+test('diagnostic preview and receipts only expose bounded event data', () => {
+  assert.equal(validResult('diagnostics.preview', { logs: [] }), true)
+  assert.equal(validResult('diagnostics.preview', { logs: ['12:00 core.active'] }), true)
+  for (const logs of [[1], ['a\nb'], ['界'.repeat(342)], Array(181).fill('entry')]) {
+    assert.equal(validResult('diagnostics.preview', { logs }), false)
+  }
+  assert.equal(validResult('diagnostics.preview', { logs: [], token: 'secret' }), false)
+  const receipt = { report_id: '00000000-0000-4000-a000-000000000001', event_count: 180 }
+  assert.equal(validResult('diagnostics.upload', receipt), true)
+  for (const extra of [{ event_count: -1 }, { event_count: 181 }, { report_id: 'invalid id' }, { logs: [] }]) {
+    assert.equal(validResult('diagnostics.upload', { ...receipt, ...extra }), false)
+  }
+})
+
+test('diagnostic writes never retry on their own when the service is busy', async () => {
+  const transport = new TestTransport()
+  const bridge = new NativeBridge(transport)
+  const pending = bridge.request('diagnostics.upload', {
+    confirm: true, reason: 'incident', host_id: 'device', allow_http: false, server_origin: 'https://example.test',
+  })
+  transport.respond({ id: transport.messages[0].id, ok: false, error: { code: 'BUSY', message: 'busy' } })
+  await assert.rejects(pending, { code: 'BUSY' })
+  assert.equal(transport.messages.length, 1)
+  bridge.dispose()
+})
+
+test('diagnostics run immediately and once per minute for 15 minutes without sending missed ticks', () => {
+  const schedule = diagnosticWindow(0)
+  let polls = 0
+  for (let sec = 0; sec < 900; sec++) if (schedule(sec * 1000)?.due) polls++
+  assert.equal(polls, 15)
+  assert.equal(schedule(900_000), null)
+  const wake = diagnosticWindow(0)
+  assert.deepEqual(wake(0), { due: true, seconds: 900 })
+  assert.deepEqual(wake(609_000), { due: true, seconds: 291 })
+  assert.equal(wake(610_000)?.due, false)
+  assert.equal(wake(609_000), null)
+  assert.equal(diagnosticWindow(0)(1_000_000), null)
 })

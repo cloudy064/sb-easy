@@ -12,6 +12,8 @@ import UpdatesPanel from './components/UpdatesPanel.vue'
 import HealthSettingsPanel from './components/HealthSettings.vue'
 import { subscriptionNotices } from './lib/health'
 import RoutingDiagnostics from './components/RoutingDiagnostics.vue'
+import DiagnosticUploadPanel from './components/DiagnosticUploadPanel.vue'
+import { panelProtocol } from './lib/protocol'
 import ExtensionView from './components/ExtensionView.vue'
 import ExtensionsPanel from './components/ExtensionsPanel.vue'
 import NetworkToolsView from './components/NetworkToolsView.vue'
@@ -258,6 +260,13 @@ const stage = computed(() => configStage(configMetadata.value, status.value))
 const controls = computed(() => connectionActions(status.value, configMetadata.value))
 const profileName = computed(() => config.value?.profile?.name ?? deviceMetadata.value?.profile?.name ?? '尚未分配')
 const supports = (method: Method) => hello.value?.supported_methods.includes(method) === true
+const diagnosticTarget = computed(() => {
+  const current = status.value
+  if (!current?.enrolled || current.mode !== 'managed' || deviceStateError.value ||
+      !supports('diagnostics.preview') || !supports('diagnostics.upload') ||
+      !current.host_id || !current.server_origin || !panelProtocol(current.server_origin)) return null
+  return { host_id: current.host_id, server_origin: current.server_origin }
+})
 const canAct = (method: Method) => connection.value === 'online' && !locked.value && !deviceStateError.value && supports(method)
 
 watch(actionNotice, value => { if (value) record(actionFailed.value ? '操作需要检查' : '操作完成', value, actionFailed.value) })
@@ -830,6 +839,8 @@ onBeforeUnmount(() => {
         <section class="panel settings-panel"><div class="section-heading"><h2>关于 sb-easy</h2><span class="preview-badge">Windows 开发预览</span></div><div class="environment-row"><span>本机服务</span><code>{{ hello?.service_version ?? '尚未读取' }}</code></div><div class="environment-row"><span>sing-box</span><code>{{ config?.validation?.core_version ?? '尚未读取' }}</code></div><div class="environment-row"><span>设备名称</span><strong>{{ deviceMetadata?.host_name ?? '尚未注册' }}</strong></div><div class="environment-row"><span>管理服务</span><code>{{ deviceMetadata?.server_origin ?? '尚未注册' }}</code></div><button class="text-button" @click="selectPage('diagnostics')">查看连接诊断 →</button><button class="text-button manage-device" @click="selectPage('profiles')">管理设备授权 →</button></section>
       </template>
       <template v-else>
+        <DiagnosticUploadPanel v-if="page === 'diagnostics' && diagnosticTarget"
+          :key="JSON.stringify(diagnosticTarget)" :target="diagnosticTarget" :bridge="bridge" />
         <RoutingDiagnostics :groups="routingGroups" :compare="hello?.features?.candidate_probe === true && config?.routing_live === true" :can-fix="canAct('routing.set')" @fix="(id, tag) => setServiceRouting(id, 'node', tag)" :bridge="bridge" :connected="status?.core_running === true" :disabled="locked" :can-probe="supports('routing.probe')" :can-delay="supports('routing.delay')" :nodes="routingNodes" @busy="probeBusy" />
         <section class="diagnostics-card" aria-labelledby="diagnostics-title">
           <div class="section-heading"><h2 id="diagnostics-title">连接状态</h2><span>最近检查 {{ checkedTime }}</span></div>

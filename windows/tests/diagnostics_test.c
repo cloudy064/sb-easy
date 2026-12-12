@@ -1,6 +1,46 @@
 #include "test_support.h"
 #include "../service/diagnostics.h"
+#include "../service/diagnostic_events.h"
+
+static void test_events(void) {
+    sbw_events *e = sbw_events_new();
+    const char *utc = "2026-01-02T03:04:05.006Z";
+    sbw_events_record(e, utc, 100, true, "core.launch run pid=1234");
+    sbw_events_record(e, utc, 101, true, "core.activate manual-connect");
+    sbw_events_record(e, utc, 102, true, "core.activate forged-credential");
+    sbw_events_record(e, utc, 103, false, " INFO [45621 0ms] router: found process path: C:\\private\\ChatGPT.exe");
+    sbw_events_record(e, utc, 104, false, " DEBUG [45621 1ms] router: sniffed protocol: tls, domain: ws.chatgpt.com");
+    sbw_events_record(e, utc, 105, false, " INFO [45621 2ms] outbound/shadowsocks[private]: outbound connection to 192.0.2.1:443");
+    sbw_events_record(e, utc, 106, false, " INFO [842 0ms] router: found process path: C:\\private\\ssh.exe");
+    sbw_events_record(e, utc, 107, false, " INFO [842 1ms] router: pre-match: forward tcp connection via outbound/wireguard[private]");
+    sbw_events_record(e, utc, 110, false, " DEBUG [45621 7ms] connection: connection upload finished");
+    sbw_events_record(e, utc, 111, false, " ERROR [831 8ms] connection: outbound/direct[private]: 192.0.2.4 i/o timeout");
+    sbw_events_record(e, utc, 60851, false, " DEBUG [842 1m0s] router: flow closed: connection reset, upload 123 kB");
+    sbw_events_record(e, utc, 60852, true, "diagnostics.incident marked");
+    sbj *rows = sbw_events_snapshot(e, 60853);
+    char *text = sbj_dump(rows, -1);
+    CHECK(strstr(text, "recent starts=2 timeouts=1 resets=1 launches=1"));
+    CHECK(strstr(text, "core.activate manual-connect") && strstr(text, "diagnostics.incident marked"));
+    CHECK(strstr(text, "flow=1 app=ChatGPT kind=ws route=proxy event=upload-end age_ms=7"));
+    CHECK(strstr(text, "flow=2 app=SSH kind=other route=tunnel event=reset age_ms=60745"));
+    CHECK(strstr(text, "app=other kind=other route=direct event=timeout"));
+    CHECK(!strstr(text, "private") && !strstr(text, "45621") && !strstr(text, "credential"));
+    CHECK(!strstr(text, "192.0.") && !strstr(text, ".exe") && !strstr(text, "pid") && !strstr(text, ".com"));
+    sbj_free(rows); free(text);
+    for (unsigned i = 0; i < 300; ++i)
+        sbw_events_record(e, utc, 61000 + i, false, " ERROR [87 0ms] connection: private");
+    rows = sbw_events_snapshot(e, 62000); text = sbj_dump(rows, -1);
+    CHECK(sbj_arr_len(rows) == 144 && strstr(text, "core.launch run") && strstr(text, "diagnostics.incident marked"));
+    sbj_free(rows); free(text);
+    rows = sbw_events_snapshot(e, 1000000); CHECK(sbj_arr_len(rows) == 1); sbj_free(rows);
+    sbw_events_clear(e);
+    sbw_events_record(e, utc, 1001010, false, " DEBUG [842 12s] connection: connection download finished");
+    rows = sbw_events_snapshot(e, 1001010); CHECK(sbj_arr_len(rows) == 1); sbj_free(rows);
+    free(e);
+}
+
 int main(void) {
+    test_events();
     const char json[] = "{\"outbounds\":[{\"password\":\"fixture-private-value\",\"username\":\"alice-sensitive\",\"tls\":{\"private_key\":\"hidden-key-value\"}}],\"experimental\":{\"clash_api\":{\"secret\":\"fixture-api-value\"}}}";
     sbj *config = sbj_parse_cstr(json);
     char *safe = sbw_diagnostics_redact("dial alice-sensitive fixture-private-value fixture-api-value hidden-key-value: i/o timeout", config);

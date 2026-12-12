@@ -236,7 +236,7 @@ static void enrollment_tests(void) {
     sbj *payload = sbj_parse_cstr(strstr(request, "\r\n\r\n") + 4), *device = sbj_get(payload, "device");
     REQUIRE(field_is(payload, "code", test_code) && field_is(device, "platform", "windows") && field_is(device, "architecture", "x86_64"), "Enrollment contract mismatch");
     REQUIRE(sbj_get_bool(device, "interactive_client", false) && !sbj_get_bool(device, "supports_proxy_selection", true) &&
-        !sbj_get_bool(device, "supports_local_route_stats", true) && !sbj_get_bool(device, "supports_diagnostic_upload", true), "Unsupported capability advertised");
+        !sbj_get_bool(device, "supports_local_route_stats", true) && sbj_get_bool(device, "supports_diagnostic_upload", false), "Device capabilities mismatch");
     REQUIRE(server.requests == 1, "Enrollment retried");
     server_free(&server); free(server_url); free(body); free(request); sbj_free(payload); sbj_free(output);
 
@@ -421,7 +421,43 @@ static void capture_upload_tests(void) {
     }
 }
 
+static void diagnostic_transport_tests(void) {
+    const char *responses[] = {
+        "{\"ok\":true,\"report_id\":\"01234567-89ab-4def-8abc-0123456789ab\",\"ignored\":\"extra\"}",
+        "{\"ok\":true}",
+        "{\"ok\":true,\"report_id\":\"01234567-89ab-4def-8abc-0123456789ab\\u0000\"}",
+        "{\"ok\":true,\"report_id\":\"01234567-89ab-3def-8abc-0123456789ab\"}",
+        "{\"ok\":true,\"report_id\":\"01234567-89ab-4def-1abc-0123456789ab\"}",
+        "{\"ok\":true,\"report_id\":\"01234567-89ab-4def-8abc-0123456789a/\"}",
+        "{\"ok\":false,\"report_id\":\"01234567-89ab-4def-8abc-0123456789ab\"}",
+    };
+    sbw_error error = {0}; sbw_control_plane *client = sbw_winhttp_new(25000, &error);
+    sbj *report = sbj_parse_cstr("{\"reason\":\"manual\",\"logs\":[]}");
+    for (size_t i = 0; i < sizeof responses / sizeof responses[0]; ++i) {
+        loopback_server server; server_init(&server);
+        server_start(&server, (http_reply){"200 OK", "Content-Type: application/json\r\n", responses[i], 0, 0, false});
+        char *prefix = sb_asprintf("%s/panel", server.origin);
+        sbj *device = identity(prefix), *receipt = NULL; free(prefix);
+        int result = client->upload_diagnostics(client->context, device, report, NULL, &receipt, &error);
+        if (i == 0) {
+            REQUIRE(!result && sbj_string_is(receipt, "01234567-89ab-4def-8abc-0123456789ab"), "Diagnostic receipt mismatch");
+            char *request = server_request(&server);
+            REQUIRE(strstr(request, "POST /panel/api/agent/diagnostics HTTP/1.") == request &&
+                    strstr(request, "Authorization: Bearer test-device-token-never-in-errors"), "Diagnostic destination mismatch");
+            const char *payload = strstr(request, "\r\n\r\n");
+            sbj *sent = payload ? sbj_parse_cstr(payload + 4) : NULL;
+            REQUIRE(sbj_equal(sent, report), "Diagnostic report body changed");
+            sbj_free(sent); free(request);
+        } else {
+            expect_error(result, &error, "invalid_response");
+            REQUIRE(!receipt, "Unverified diagnostic receipt returned");
+        }
+        sbj_free(receipt); sbj_free(device); server_free(&server);
+    }
+    sbj_free(report); sbw_control_plane_free(client);
+}
 static void management_transport_tests(void) {
+    diagnostic_transport_tests();
     loopback_server server; server_init(&server);
     server_start(&server, (http_reply){"200 OK", "Content-Type: application/json\r\n", "{\"ok\":true}", 0, 0, false});
     sbw_error error = {0}; sbw_control_plane *client = sbw_winhttp_new(25000, &error);

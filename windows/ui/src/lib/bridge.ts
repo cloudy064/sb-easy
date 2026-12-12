@@ -35,7 +35,7 @@ const retryableReads = new Set<Method>([
   'tailscale.status',
   'httpdebug.snapshot', 'runtime.snapshot', 'runtime.summary', 'traffic.snapshot', 'capture.snapshot', 'capture.read',
   'extensions.list', 'extensions.catalog', 'extensions.progress',
-  'management.settings.get', 'status.get', 'config.summary', 'config.inspect', 'logs.snapshot',
+  'management.settings.get', 'status.get', 'config.summary', 'config.inspect', 'logs.snapshot', 'diagnostics.preview',
 ])
 
 const sessionKey = 'sb-easy-local-session'

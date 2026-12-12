@@ -1,5 +1,43 @@
 # sb-easy Windows service and local web management
 
+## 0.11.3 managed connection diagnostics
+
+Open **连接诊断 → 断线联调** to preview the local timeline. Send one
+summary or keep the page open for a 15-minute session. The page sends
+immediately and then at most once per minute, plus explicit incident
+reports. Use **刚刚断线** when you notice a failure. If delivery fails, the
+marker stays in the local timeline for a later snapshot. Stopping, leaving
+the page, reloading or changing devices stops future scheduled requests.
+A request already submitted to the service can still finish.
+
+The service keeps a separate in-memory timeline for up to 15 minutes with
+a 180-line limit. It keeps the latest 39 lifecycle events and 140 flow
+events, plus a summary of those retained lines. Times use UTC. Flow numbers
+are local counters. The application classes are ChatGPT, Codex, SSH,
+RustDesk and other. The ws label is a TLS destination match, without
+inspection of the application session. An upload-end or download-end
+event records the end of one direction. It does not establish a failure.
+The timeline is best effort and depends on the pinned core's debug output.
+Changing enrollment or mode clears this history.
+
+Only explicit requests from the active console send the timeline, build
+versions, connection state and retry counts to the enrolled center.
+The report excludes raw logs, addresses, hostnames, process paths,
+node names and traffic contents. HTTP sends the device credential and
+report in plaintext and requires separate confirmation. The offline
+ZIP has more detail and remains local. QuickJS profile rules cannot
+request uploads or execute commands on the device.
+
+View the reports under the device's **诊断** tab at the center. The
+center retains the latest 20 reports per device. An operator with a
+current authorized session in the SB_EASY_ADMIN_TOKEN environment
+variable can follow one device for up to 15 minutes from the repository
+root. For plaintext HTTP, the operator must explicitly pass --allow-http.
+
+```sh
+python3 scripts/watch-windows-diagnostics.py --center "$CENTER" --host-id "$HOST_ID" --follow
+```
+
 ## 0.11.2 connection stability
 
 Physical adapter notifications and resume now refresh node checks after a
@@ -95,10 +133,10 @@ The destination keeps its existing settings. See the
 
 The application version comes from `development.windows.version` in
 [`config/client-releases.json`](../config/client-releases.json). The source builds
-**0.11.2** with sing-box **1.14.3**. Unsigned development binaries report
-`0.11.2-dev`. The local page uses the version reported by its service.
+**0.11.3** with sing-box **1.14.3**. Unsigned development binaries report
+`0.11.3-dev`. The local page uses the version reported by its service.
 
-The [Windows 0.11.2 preview](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.11.2-preview.1)
+The [Windows 0.11.3 preview](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.11.3-preview.1)
 provides unsigned MSI and portable ZIP packages. Exit the tray before upgrading
 an existing MSI installation. The upgrade restarts the service and can briefly
 interrupt active connections.
@@ -181,7 +219,7 @@ From PowerShell with Visual Studio C tools, Python 3.10+, OpenSSL and Node.js:
 ```
 
 WiX 5.0.2 and its `WixToolset.UI.wixext/5.0.2` extension are required to package
-the service installer. The result is `build/sb-easy-0.11.2-windows-x64.msi`, plus
+the service installer. The result is `build/sb-easy-0.11.3-windows-x64.msi`, plus
 a portable ZIP. `windows/ui` is now browser UI source, also shared by optional
 plugin bundles; it is not a WebView2 desktop client. The native HTTP tests cover
 authorization, foreign-origin rejection, file boundaries and RPC transport.

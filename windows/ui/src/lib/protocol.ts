@@ -23,6 +23,7 @@ export interface DeviceMetadata {
   mode?: UsageMode
   managed_available?: boolean
   independent_available?: boolean
+  host_id?: string | null
   host_name?: string | null
   server_origin?: string | null
   profile?: ProfileSummary | null
@@ -242,6 +243,8 @@ export interface ResultMap {
   'traffic.snapshot': TrafficSnapshot
   'traffic.clear': TrafficSnapshot
   'logs.snapshot': { lines: string[] }
+  'diagnostics.preview': { logs: string[] }
+  'diagnostics.upload': { report_id: string; event_count: number }
 
   'protocol.hello': HelloResult
   'enrollment.status': EnrollmentResult
@@ -291,7 +294,15 @@ export interface ResultMap {
 
 export type Method = keyof ResultMap
 export type EmptyParams = Record<string, never>
-export type ParamsMap = { [M in Method]: M extends 'config.resolve' ? { keep_local: boolean } : M extends 'updates.check' ? { manifest_url: string } : M extends 'updates.download' | 'updates.install' ? { release_id: string } : M extends 'preferences.sync' ? PreferencesSyncParams : M extends 'preferences.export' ? { password: string; transfer?: 'subscriptions' | 'groups' } : M extends 'preferences.preview' ? { password: string; envelope: PreferencesEnvelope } : M extends 'preferences.apply' ? { preview_id: string } : M extends 'preferences.cloud.login' ? { server: string; username: string; password: string; allow_http?: true } : M extends 'preferences.cloud.mfa' ? { session_id: string; code: string } : M extends 'preferences.cloud.logout' | 'preferences.cloud.get' ? { session_id: string } : M extends 'preferences.cloud.put' ? { session_id: string; password: string; revision: number } : M extends 'preferences.cloud.delete' ? { session_id: string; revision: number } : M extends 'routing.health.set' ? HealthPolicy : M extends 'routing.automatic.set' ? { group: string; candidates: string[] } : M extends 'mode.set' ? { mode: 'managed' | 'independent' } : M extends 'subscriptions.import' ? { name: string; body?: string; url?: string; id?: string; refresh_interval_minutes?: number } : M extends 'subscriptions.refresh' ? { id: string } : M extends 'management.settings.set' ? Partial<ManagementSettings> : M extends 'routing.group_save' ? LocalRoutingGroup : M extends 'routing.group_remove' ? { id: string } : M extends 'routing.probe' ? { url: string; timeout_ms?: number; group?: string; target?: string } : M extends 'routing.delay' ? { target: string; url?: string; timeout_ms?: number } : M extends 'httpdebug.attach' ? { domains: string[] } : M extends 'extensions.catalog_update' ? { envelope: string } : M extends 'extensions.install' | 'extensions.rollback' ? { id: ExtensionId } : M extends 'extensions.change' ? { id: ExtensionId; action: 'enable' | 'disable' | 'remove' } : M extends 'subscriptions.fetch' ? ({ url: string } | { id: string }) : M extends 'subscriptions.save' ? { id?: string; name: string; url?: string; nodes: Record<string, unknown>[] } : M extends 'subscriptions.remove' ? { id: string } : M extends 'routing.set' ? ({ group: string; mode: 'server' | 'default' } | { group: string; mode: 'node'; node: string }) : M extends 'routing.gpt_node' ? { outbound: string } : M extends 'enrollment.apply' ? { uri: string } : M extends 'capture.configure' | 'capture.validate' ? { config: CaptureConfig } : M extends 'capture.upload' | 'capture.delete' ? { digest: string } : M extends 'capture.read' ? { digest: string; offset: number } : EmptyParams }
+export interface DiagnosticUpload {
+  confirm: true
+  allow_http: boolean
+  server_origin: string
+  host_id: string
+  reason: 'manual' | 'session' | 'incident'
+}
+export type ParamsMap = { [M in Method]: M extends 'diagnostics.upload' ? DiagnosticUpload :
+  M extends 'config.resolve' ? { keep_local: boolean } : M extends 'updates.check' ? { manifest_url: string } : M extends 'updates.download' | 'updates.install' ? { release_id: string } : M extends 'preferences.sync' ? PreferencesSyncParams : M extends 'preferences.export' ? { password: string; transfer?: 'subscriptions' | 'groups' } : M extends 'preferences.preview' ? { password: string; envelope: PreferencesEnvelope } : M extends 'preferences.apply' ? { preview_id: string } : M extends 'preferences.cloud.login' ? { server: string; username: string; password: string; allow_http?: true } : M extends 'preferences.cloud.mfa' ? { session_id: string; code: string } : M extends 'preferences.cloud.logout' | 'preferences.cloud.get' ? { session_id: string } : M extends 'preferences.cloud.put' ? { session_id: string; password: string; revision: number } : M extends 'preferences.cloud.delete' ? { session_id: string; revision: number } : M extends 'routing.health.set' ? HealthPolicy : M extends 'routing.automatic.set' ? { group: string; candidates: string[] } : M extends 'mode.set' ? { mode: 'managed' | 'independent' } : M extends 'subscriptions.import' ? { name: string; body?: string; url?: string; id?: string; refresh_interval_minutes?: number } : M extends 'subscriptions.refresh' ? { id: string } : M extends 'management.settings.set' ? Partial<ManagementSettings> : M extends 'routing.group_save' ? LocalRoutingGroup : M extends 'routing.group_remove' ? { id: string } : M extends 'routing.probe' ? { url: string; timeout_ms?: number; group?: string; target?: string } : M extends 'routing.delay' ? { target: string; url?: string; timeout_ms?: number } : M extends 'httpdebug.attach' ? { domains: string[] } : M extends 'extensions.catalog_update' ? { envelope: string } : M extends 'extensions.install' | 'extensions.rollback' ? { id: ExtensionId } : M extends 'extensions.change' ? { id: ExtensionId; action: 'enable' | 'disable' | 'remove' } : M extends 'subscriptions.fetch' ? ({ url: string } | { id: string }) : M extends 'subscriptions.save' ? { id?: string; name: string; url?: string; nodes: Record<string, unknown>[] } : M extends 'subscriptions.remove' ? { id: string } : M extends 'routing.set' ? ({ group: string; mode: 'server' | 'default' } | { group: string; mode: 'node'; node: string }) : M extends 'routing.gpt_node' ? { outbound: string } : M extends 'enrollment.apply' ? { uri: string } : M extends 'capture.configure' | 'capture.validate' ? { config: CaptureConfig } : M extends 'capture.upload' | 'capture.delete' ? { digest: string } : M extends 'capture.read' ? { digest: string; offset: number } : EmptyParams }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -326,6 +337,7 @@ function validValidation(value: unknown): boolean {
 function validDeviceMetadata(value: Record<string, unknown>): boolean {
   return (value.mode === undefined || ['unconfigured', 'managed', 'independent'].includes(value.mode as string)) &&
     (value.managed_available === undefined || typeof value.managed_available === 'boolean') && (value.independent_available === undefined || typeof value.independent_available === 'boolean') &&
+    (value.host_id === undefined || nullableString(value.host_id, 4096)) &&
     (value.host_name === undefined || nullableString(value.host_name, 512)) &&
     (value.server_origin === undefined || nullableString(value.server_origin, 4096)) &&
     (value.profile === undefined || validProfile(value.profile)) &&
@@ -433,6 +445,13 @@ function validSubscriptionSource(value: unknown): boolean {
 
 export function validParams<M extends Method>(method: M, value: unknown): value is ParamsMap[M] {
   if (!isRecord(value)) return false
+  if (method === 'diagnostics.upload') {
+    const protocol = panelProtocol(value.server_origin)
+    return Object.keys(value).length === 5 && value.confirm === true && !!protocol &&
+      value.allow_http === (protocol === 'http') && boundedString(value.host_id, 4096) &&
+      !/[\u0000-\u0020\u007f]/.test(value.host_id) &&
+      (value.reason === 'manual' || value.reason === 'session' || value.reason === 'incident')
+  }
   if (method === 'updates.check') {
     if (Object.keys(value).length !== 1 || !boundedString(value.manifest_url, 4096) || !value.manifest_url.startsWith('https://') || /[?#\\\s]/.test(value.manifest_url) || value.manifest_url.slice(8).split('/')[0]?.includes('@')) return false
     try { const url = new URL(value.manifest_url); return !!url.hostname && url.pathname !== '/' && !value.manifest_url.split('/').some(part => part === '.' || part === '..') } catch { return false }
@@ -499,7 +518,7 @@ export function validParams<M extends Method>(method: M, value: unknown): value 
   if (method === 'capture.upload' || method === 'capture.delete' || method === 'capture.read') return typeof value.digest === 'string' && /^[a-f0-9]{64}$/.test(value.digest) && (method === 'capture.read' ? Object.keys(value).length === 2 && safeCount(value.offset) && value.offset <= 786432 : Object.keys(value).length === 1)
   if (method === 'routing.gpt_node') return Object.keys(value).length === 1 && boundedString(value.outbound, 512) && !/[\u0000-\u001f\u007f]/.test(value.outbound) && new TextEncoder().encode(value.outbound).length <= 512
   if (method === 'enrollment.apply') return Object.keys(value).length === 1 && boundedString(value.uri, 16_384)
-  if (!['tailscale.status', 'routing.health.check', 'management.settings.get', 'extensions.catalog', 'extensions.progress', 'extensions.list', 'service.start', 'protocol.hello', 'enrollment.status', 'enrollment.forget', 'status.get', 'config.summary', 'config.refresh', 'config.validate', 'routing.gpt_default', 'routing.gpt_server', 'connection.start', 'connection.stop', 'config.inspect', 'runtime.snapshot', 'runtime.summary', 'traffic.snapshot', 'traffic.clear', 'logs.snapshot', 'capture.snapshot', 'capture.rotate'].includes(method)) return false
+  if (!['tailscale.status', 'routing.health.check', 'management.settings.get', 'extensions.catalog', 'extensions.progress', 'extensions.list', 'service.start', 'protocol.hello', 'enrollment.status', 'enrollment.forget', 'status.get', 'config.summary', 'config.refresh', 'config.validate', 'routing.gpt_default', 'routing.gpt_server', 'connection.start', 'connection.stop', 'config.inspect', 'runtime.snapshot', 'runtime.summary', 'traffic.snapshot', 'traffic.clear', 'logs.snapshot', 'diagnostics.preview', 'capture.snapshot', 'capture.rotate'].includes(method)) return false
   return Object.keys(value).length === 0
 }
 
@@ -564,6 +583,12 @@ export function validResult<M extends Method>(method: M, value: unknown): value 
         typeof value.error === 'string' && value.error.length <= 256 && typeof value.upload_status === 'string' && value.upload_status.length <= 256 &&
         Array.isArray(value.apps) && value.apps.length <= 512 && value.apps.every(item => typeof item === 'string' && item.length <= 96) &&
         Array.isArray(value.files) && value.files.length <= 1000 && value.files.every(file => isRecord(file) && typeof file.digest === 'string' && /^[a-f0-9]{64}$/.test(file.digest) && safeCount(file.size) && safeCount(file.created_at) && typeof file.uploaded === 'boolean')
+    case 'diagnostics.preview':
+      return Object.keys(value).length === 1 && boundedStrings(value.logs, 180, 1024)
+    case 'diagnostics.upload':
+      return Object.keys(value).length === 2 && typeof value.report_id === 'string' &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.report_id) &&
+        safeCount(value.event_count) && value.event_count <= 180
     case 'logs.snapshot':
       return Array.isArray(value.lines) && value.lines.length <= 200 && value.lines.every(line => typeof line === 'string' && line.length <= 1024)
     case 'traffic.snapshot':

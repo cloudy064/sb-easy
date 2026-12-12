@@ -12,4 +12,6 @@ sbw_log_stream *sbw_diagnostics_capture(sbw_diagnostics *log, HANDLE reader, con
 void sbw_diagnostics_finish(sbw_log_stream *stream);
 char *sbw_diagnostics_redact(const char *line, const sbj *config);
 sbj *sbw_diagnostics_snapshot(sbw_diagnostics *log);
+sbj *sbw_diagnostics_events(sbw_diagnostics *log);
+void sbw_diagnostics_clear_events(sbw_diagnostics *log);
 #endif

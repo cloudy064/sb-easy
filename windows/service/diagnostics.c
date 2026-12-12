@@ -1,11 +1,20 @@
 #include "diagnostics.h"
+#include "diagnostic_events.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
 #define LOG_LIMIT (4U * 1024U * 1024U)
 #define LINE_LIMIT 16384
-struct sbw_diagnostics { SRWLOCK lock; wchar_t *paths[4]; HANDLE file; DWORD size; char *recent[200]; size_t next, count; };
+struct sbw_diagnostics {
+    SRWLOCK lock;
+    wchar_t *paths[4];
+    HANDLE file;
+    DWORD size;
+    char *recent[200];
+    size_t next, count;
+    sbw_events *events;
+};
 struct sbw_log_stream { sbw_diagnostics *log; HANDLE reader, thread, stop; sbj *config; };
 
 static bool private_key(const char *key) {
@@ -71,6 +80,7 @@ static void write_line(sbw_diagnostics *log, const char *kind, const char *line)
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
         GetCurrentProcessId(), kind, line);
     AcquireSRWLockExclusive(&log->lock);
+    sbw_events_record(log->events, buffer.p, GetTickCount64(), sb_streq(kind, "service"), line);
     free(log->recent[log->next]);
     log->recent[log->next] = sb_strdup(buffer.len <= 1024 ? buffer.p : "[long log line: see exported diagnostics]");
     log->next = (log->next + 1) % 200;
@@ -89,6 +99,7 @@ static void write_line(sbw_diagnostics *log, const char *kind, const char *line)
 }
 sbw_diagnostics *sbw_diagnostics_new(const wchar_t *directory) {
     sbw_diagnostics *log = sb_xcalloc(1, sizeof *log); InitializeSRWLock(&log->lock);
+    log->events = sbw_events_new();
     for (int i = 0; i < 4; ++i) {
         wchar_t name[40]; swprintf_s(name, 40, L"diagnostic-%d.log", i); log->paths[i] = sbw_path_join(directory, name);
     }
@@ -100,7 +111,8 @@ void sbw_diagnostics_free(sbw_diagnostics *log) {
     if (!log) return;
     if (log->file != INVALID_HANDLE_VALUE) CloseHandle(log->file);
     for (int i = 0; i < 4; ++i) free(log->paths[i]);
-    for (size_t i = 0; i < 200; ++i) free(log->recent[i]); free(log);
+    for (size_t i = 0; i < 200; ++i) free(log->recent[i]);
+    free(log->events); free(log);
 }
 void sbw_diagnostics_event(sbw_diagnostics *log, const char *event, const char *result) {
     sb_buf message = {0}; sb_buf_printf(&message, "%s %s", event, result ? result : "");
@@ -155,4 +167,19 @@ sbj *sbw_diagnostics_snapshot(sbw_diagnostics *log) {
         ReleaseSRWLockShared(&log->lock);
     }
     sbj_set(result, "lines", lines); return result;
+}
+
+sbj *sbw_diagnostics_events(sbw_diagnostics *log) {
+    if (!log) return sbj_array();
+    AcquireSRWLockShared(&log->lock);
+    sbj *events = sbw_events_snapshot(log->events, GetTickCount64());
+    ReleaseSRWLockShared(&log->lock);
+    return events;
+}
+
+void sbw_diagnostics_clear_events(sbw_diagnostics *log) {
+    if (!log) return;
+    AcquireSRWLockExclusive(&log->lock);
+    sbw_events_clear(log->events);
+    ReleaseSRWLockExclusive(&log->lock);
 }

@@ -33,6 +33,8 @@ char *sbw_handle_request(const char *raw, size_t length, sbw_controller *control
         for (size_t i = 0; i < (controller ? sizeof(names) / sizeof(names[0]) : 3U); ++i) sbj_arr_push(methods, sbj_str(names[i]));
         if (controller) {
             sbj_arr_push(methods, sbj_str("tailscale.status"));
+            sbj_arr_push(methods, sbj_str("diagnostics.preview"));
+            sbj_arr_push(methods, sbj_str("diagnostics.upload"));
             const char *updates[] = {"updates.status", "updates.check", "updates.download", "updates.install", "updates.cancel", "updates.recover"};
             for (size_t i = 0; i < sizeof(updates) / sizeof(updates[0]); ++i) sbj_arr_push(methods, sbj_str(updates[i]));
         }

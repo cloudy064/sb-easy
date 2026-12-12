@@ -103,7 +103,7 @@ async function run(params: PreferencesSyncParams) {
 <template>
   <section class="portable-sync" aria-label="跨端自动同步">
     <h3>与 Android 自动同步 <span>{{ active ? (direction === 'send' ? '发送中' : '接收中') : '已关闭' }}</span></h3>
-    <p class="input-hint">两端登录同一 HTTPS 面板账号，选择相反方向并输入相同的跨端存档密码。只在设置页可见时每约 30 秒检查一次。切换页面、隐藏窗口或退出会停止并清除本次密码。</p>
+    <p class="input-hint">两端登录同一面板账号，选择相反方向并输入相同的跨端存档密码。只在设置页可见时每约 30 秒检查一次。切换页面、隐藏窗口或退出会停止并清除本次密码。</p>
     <template v-if="!active">
       <fieldset :disabled="disabled || busy">
         <legend>这台电脑的角色</legend>

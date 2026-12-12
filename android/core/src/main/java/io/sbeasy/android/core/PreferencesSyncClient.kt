@@ -4,7 +4,6 @@ import java.util.concurrent.TimeUnit
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,10 +13,8 @@ import org.json.JSONObject
 data class RemotePreferences(val revision: Long, val updatedAt: Long = 0, val envelope: String? = null, val deleted: Boolean = false)
 
 /** Separate account login, with ephemeral flow cookies/session; never uses an agent token. */
-class PreferencesSyncClient(server: String, transport: OkHttpClient? = null) {
-    private val base = requireNotNull(server.trim().toHttpUrlOrNull()) { "请输入有效的 HTTPS 中心地址" }.also {
-        require(it.isHttps && it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null) { "中心漫游要求 HTTPS，且地址不能含账户信息、查询或片段" }
-    }
+class PreferencesSyncClient(server: String, transport: OkHttpClient? = null, allowInsecureHttp: Boolean = false) {
+    private val base = ManagedTransportPolicy.normalizeServer(server, allowInsecureHttp)
     private val jar = object : CookieJar {
         var cookies: List<Cookie> = emptyList()
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -103,8 +100,7 @@ class PreferencesSyncClient(server: String, transport: OkHttpClient? = null) {
 
     private fun request(method: String, path: String, content: String? = null, revision: Long? = null,
                         authenticated: Boolean = true, allowMissing: Boolean = false): Pair<Int, JSONObject> {
-        val url = base.newBuilder().encodedPath(base.encodedPath.trimEnd('/') + "/" + path).build()
-        val builder = Request.Builder().url(url).header("Accept", "application/json").header("User-Agent", "sb-easy-android/preferences")
+        val builder = Request.Builder().url("$base/$path").header("Accept", "application/json").header("User-Agent", "sb-easy-android/preferences")
         if (authenticated) builder.header("Authorization", "Bearer ${requireNotNull(token) { "请先登录中心账户" }}")
         if (revision != null) builder.header("If-Match", "\"$revision\"")
         val requestBody = content?.toRequestBody("application/json; charset=utf-8".toMediaType())

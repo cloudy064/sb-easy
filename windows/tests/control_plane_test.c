@@ -453,9 +453,50 @@ static void management_transport_tests(void) {
     sbj_free(commands); sbj_free(device); sbw_control_plane_free(client); server_free(&server);
 }
 
+static void panel_transport_tests(void) {
+    const char *flow = "sb_auth_flow=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const char *body = "{\"mfa_required\":true,\"challenge\":\"demo\"}";
+    sbw_error error = {0};
+    DWORD status = 0;
+    sbj *response = NULL, *credentials = sbj_object();
+    sbj_set_str(credentials, "username", "demo");
+    sbj_set_str(credentials, "password", "local-test");
+    char *cookie = NULL;
+    loopback_server server;
+    server_init(&server);
+    char *headers = sb_asprintf("Content-Type: application/json\r\nSet-Cookie: %s; HttpOnly; SameSite=Strict\r\n", flow);
+    server_start(&server, (http_reply){"200 OK", headers, body, 0, 0, false});
+    char *url = sb_asprintf("%s/panel/", server.origin);
+    expect_error(sbw_panel_request(NULL, url, false, "POST", "/api/auth/login", NULL, NULL, NULL,
+        credentials, NULL, &status, &response, &cookie, &error), &error, "PREFERENCES_HTTP_CONFIRMATION");
+    REQUIRE(!server.requests && !response && !cookie, "Unconfirmed panel login reached transport");
+    REQUIRE(!sbw_panel_request(NULL, url, true, "POST", "/api/auth/login", NULL, NULL, NULL,
+        credentials, NULL, &status, &response, &cookie, &error), "HTTP panel login failed");
+    REQUIRE(status == 200 && sbj_get_bool(response, "mfa_required", false) && cookie && !strcmp(cookie, flow), "Missing challenge binding");
+    char *request = server_request(&server);
+    REQUIRE(strstr(request, "POST /panel/api/auth/login HTTP/1.") && !strstr(request, "allow_http"), "Incorrect login request");
+    free(request); sbj_free(response); free(cookie); free(url); server_free(&server); free(headers);
+
+    server_init(&server);
+    headers = sb_asprintf("Content-Type: application/json\r\nSet-Cookie: %s; HttpOnly; sEcUrE; SameSite=Strict\r\n", flow);
+    server_start(&server, (http_reply){"200 OK", headers, body, 0, 0, false});
+    expect_error(sbw_panel_request(NULL, server.origin, true, "POST", "/api/auth/login", NULL, NULL, NULL,
+        credentials, NULL, &status, &response, &cookie, &error), &error, "PREFERENCES_HTTPS_REQUIRED");
+    REQUIRE(!cookie && !response, "Secure MFA cookie returned to HTTP caller");
+    server_free(&server); free(headers);
+
+    server_init(&server);
+    server_start(&server, (http_reply){"307 Temporary Redirect", "Location: /other\r\n", "", 0, 0, false});
+    expect_error(sbw_panel_request(NULL, server.origin, true, "POST", "/api/auth/login", NULL, NULL, NULL,
+        credentials, NULL, &status, &response, &cookie, &error), &error, "redirect_rejected");
+    REQUIRE(server.requests == 1, "Panel login followed a redirect");
+    server_free(&server); sbj_free(credentials);
+}
+
 int main(int argc, char **argv) {
     WSADATA winsock;
     REQUIRE(WSAStartup(MAKEWORD(2, 2), &winsock) == 0, "WSAStartup failed");
+    puts("Panel account transport tests"); panel_transport_tests();
     if (argc == 2 && !strcmp(argv[1], "--management-only")) {
         management_transport_tests(); WSACleanup(); puts("Management status, telemetry, command transport and ACK tests passed."); return 0;
     }

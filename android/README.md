@@ -4,7 +4,7 @@
 
 总览页显示 VPN 开关、默认代理、实时流量与配置同步状态。点默认代理可以搜索和选择节点，节点名称旁会显示本地订阅来源。代理页可逐个调整服务分组。订阅、诊断和设置有独立入口。窄屏使用底部导航，宽度达到 720 dp 时改用侧栏。
 
-当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.7.0 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.4.0-preview.1) 提供五种测试签名 APK、对应源码和校验值。此版沿用 1.6.0 的测试证书，新增与 Windows 的前台自动同步。
+当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.7.1 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.4.0-preview.2) 提供五种测试签名 APK、对应源码和校验值。此版沿用 1.7.0 的测试证书，新增个人同步的 HTTP 登录确认。
 
 与 Windows 互传订阅和固定域名组时，可以选择「跨端加密导出」，也可以在独立模式中使用[前台自动同步](#跨端自动同步)。Android 接收前请先断开 VPN，再解密、预览并确认新增。[查看传输步骤和限制](../docs/preferences-format.md#transfer-between-windows-and-android)。
 
@@ -65,13 +65,17 @@ JVM 测试覆盖会话授权、回程鉴权、路由优先级与退出配置；�
 
 内容只包含本机订阅来源/缓存节点及独立、受管模式的一般域名/出口/健康偏好。手动粘贴来源重新生成为已接受节点的 JSON，丢弃原文中未采用的 WireGuard、路由或脚本内容。中心 Agent token、内网身份密钥、设备绑定、应用包名/应用专属规则、采集授权与 CA 没有对应的可导出字段。纯应用组不导出；混合组只导出域名部分。导入保留目标设备应用规则；节点/分组/应用出口冲突会拒绝导入，必须先调整本机设置。两种模式与中心注册保持不变。解密后先验证内容与核心配置并显示替换预览，VPN 运行时拒绝导入；预览后本机变更会要求重新预览，磁盘失败回滚原订阅/策略/配置。
 
-中心漫游使用单独的 HTTPS 账户登录与 MFA 动态码或恢复码。登录流程使用绑定 cookie，设备令牌不会参与登录。会话只留在此页面的内存中，退出账户会请求撤销会话。Android 手动备份默认使用私有槽位 `android-personal`，先读取版本，再上传或删除。写入和删除都使用 `If-Match` 检查版本。其他设备已修改时，中心返回 409，拒绝覆盖。删除后仍会保留递增的版本号。
+只有 IP 地址时，可填写完整中心地址，例如 `http://192.0.2.1:51821`，将示例 IP 和端口换成自己的。勾选明文风险提示后即可登录。每次登录、修改地址后都要重新确认。受管注册的授权与个人同步分开。
+
+HTTP 会明文传输账号密码、验证码和会话凭据。建议通过可信内网访问，用权限尽可能小的独立账号。同步档案始终在本机加密，请使用与账号密码不同的同步口令。第三方订阅链接仍需 HTTPS。
+
+中心漫游支持账户登录与 MFA 动态码或恢复码。登录流程使用绑定 cookie，设备令牌不会参与登录。会话只留在此页面的内存中，退出账户会请求撤销会话。Android 手动备份默认使用私有槽位 `android-personal`，先读取版本，再上传或删除。写入和删除都使用 `If-Match` 检查版本。其他设备已修改时，中心返回 409，拒绝覆盖。删除后仍会保留递增的版本号。
 
 ### 跨端自动同步
 
-Android 1.7.0（34）和 Windows 可通过同一中心账户交换加密的跨端偏好。自动同步默认关闭，固定使用独立槽位 `portable-personal-v1`。两端都用 `portable` v1 内容格式和上面的加密方式。同步口令只在本次会话的内存中使用。请另行妥善保管，中心不能找回口令。
+Android 1.7.1（35）和 Windows 0.11.1 可通过同一中心账户交换加密的跨端偏好。自动同步默认关闭，固定使用独立槽位 `portable-personal-v1`。两端都用 `portable` v1 内容格式和上面的加密方式。同步口令只在本次会话的内存中使用。请另行妥善保管，中心不能找回口令。
 
-1. 两端切到独立模式。Android 进入“设置 → 加密偏好备份与中心漫游”，单独登录 HTTPS 中心账户。接收前先断开 VPN。
+1. 两端切到独立模式。Android 进入“设置 → 加密偏好备份与中心漫游”，单独登录中心账户。接收前先断开 VPN。
 2. 一端选“发送”，另一端选“接收”。两端填写同一同步口令，分别确认开启。自动同步口令限 12–1024 个 UTF-8 字节，不能包含空字符（NUL）。Android 手动备份的口令仍允许 12–4096 个 UTF-8 字节。可以互换方向，先停止当前同步再重新选择。
 3. 保持偏好页在前台。开启后立即检查一次，之后约每 30 秒检查一次。点击“停止并清除同步口令”、退回设置或切到后台都会结束本次同步。已提交的修改不会撤销。
 
@@ -81,7 +85,7 @@ Android 1.7.0（34）和 Windows 可通过同一中心账户交换加密的跨�
 
 普通读取遇到断网会稍后再试。登录过期、口令错误、中心版本冲突或写入结果不确定时会停止，需重新登录或核对后再开启。Android 手动备份仍使用单独的恢复口令输入框，跨端文件手动导入仍按一次性新增检查重复项。[跨端文件及字段限制](../docs/preferences-format.md#transfer-between-windows-and-android)也适用于自动同步。
 
-JVM 测试使用共享的 [Unicode 加密向量](../testdata/preferences-v1.json)和[跨端样本](../testdata/preferences-portable-v1.json)，以及本机模拟 HTTPS 中心。测试覆盖 MFA 和会话、严格版本检查、删除后恢复、口令错误、断网、跳过相同内容、增量新增、规则确认、冲突停止和磁盘回滚。尚未在真机上验证系统文件选择器、界面切换、真实中心登录和两端联动。
+JVM 测试使用共享的 [Unicode 加密向量](../testdata/preferences-v1.json)和[跨端样本](../testdata/preferences-portable-v1.json)，以及本机模拟的 HTTP 和 HTTPS 中心。测试覆盖 MFA 和会话、严格版本检查、删除后恢复、口令错误、断网、跳过相同内容、增量新增、规则确认、冲突停止和磁盘回滚。尚未在真机上验证系统文件选择器、界面切换、真实中心登录和两端联动。
 
 ## 开发预览：插件签名目录、更新与恢复
 
@@ -481,9 +485,8 @@ users do not need to download native libraries for unrelated architectures.
 5. Use the four tabs for connection status, proxies, route/config/log tools, and
    device settings.
 
-Historical test deployments used plain HTTP. Current enrollment requires HTTPS
-unless the user explicitly allows a literal private or loopback IP for local
-testing. There is no option to disable TLS certificate verification.
+Enrollment and personal sync each require separate confirmation for a plain
+HTTP center. HTTPS connections always verify the server certificate.
 
 ## Verification
 

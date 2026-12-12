@@ -103,18 +103,40 @@ class PreferencesTest {
         assertTrue(runCatching { PreferencesPayload.decode(file.toString()) }.isFailure)
     }
 
+    @Test fun httpLoginRequiresItsOwnConsentAndRejectsAmbiguousServers() {
+        for (url in listOf("http://203.0.113.1:51821", "http://[2001:db8::1]:51821", "http://panel.test/service/")) {
+            assertThrows(url, IllegalArgumentException::class.java) { PreferencesSyncClient(url) }
+            PreferencesSyncClient(url, allowInsecureHttp = true).close()
+            assertThrows(url, IllegalArgumentException::class.java) { PreferencesSyncClient(url) }
+        }
+        for (url in listOf("ftp://panel.test", "http://user:pass@panel.test", "http://a@b@panel.test", "http:user@panel.test",
+            "http:///user@panel.test", "http://panel.test?key=private", "http://panel.test#fragment")) {
+            assertThrows(url, IllegalArgumentException::class.java) { PreferencesSyncClient(url, allowInsecureHttp = true) }
+        }
+    }
+
+    @Test fun confirmedHttpLoginBindsMfaCookieAndSyncUsesCompareAndSwap() {
+        val server = MockWebServer().apply { start() }
+        val base = server.url("/").newBuilder().host("127.0.0.1").build().toString()
+        verifySync(server, PreferencesSyncClient(base, allowInsecureHttp = true), secure = false)
+    }
+
     @Test fun httpsLoginBindsMfaCookieAndSyncUsesCompareAndSwapIncludingTombstones() {
         val certificate = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
         val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
         val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
         val server = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start() }
         val transport = OkHttpClient.Builder().sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager).build()
-        val client = PreferencesSyncClient(server.url("/").toString(), transport)
+        verifySync(server, PreferencesSyncClient(server.url("/").toString(), transport), secure = true)
+    }
+
+    private fun verifySync(server: MockWebServer, client: PreferencesSyncClient, secure: Boolean) {
         val envelope = vector().getJSONObject("envelope")
         fun response(revision: Int, deleted: Boolean = false) = JSONObject().put("revision", revision).put("updated_at", 1234)
             .put("envelope", if (deleted) JSONObject.NULL else envelope).put("deleted", deleted).toString()
         try {
-            server.enqueue(MockResponse().setBody("{\"mfa_required\":true,\"challenge\":\"one-use\"}").addHeader("Set-Cookie", "sb_auth_flow=bound; Path=/api/auth/; Secure; HttpOnly"))
+            val cookie = "sb_auth_flow=bound; Path=/api/auth/; HttpOnly; SameSite=Lax; Max-Age=300" + if (secure) "; Secure" else ""
+            server.enqueue(MockResponse().setBody("{\"mfa_required\":true,\"challenge\":\"one-use\"}").addHeader("Set-Cookie", cookie))
             assertTrue(client.login("person", "account-password"))
             val login = server.takeRequest(); assertEquals("/api/auth/login", login.path); assertNull(login.getHeader("Authorization"))
             server.enqueue(MockResponse().setBody("{\"token\":\"account-session\"}"))
@@ -133,7 +155,17 @@ class PreferencesTest {
             server.enqueue(MockResponse().setBody("{\"ok\":true}")); client.logout()
             assertEquals("/api/auth/logout", server.takeRequest().path); assertFalse(client.authenticated)
             assertTrue(runCatching { client.get("android-personal") }.isFailure)
-            assertTrue(runCatching { PreferencesSyncClient("http://example.test") }.isFailure)
+            MockWebServer().use { other ->
+                other.enqueue(MockResponse().setBody("""{"token":"wrong-server"}"""))
+                val redirect = other.url("/copied")
+                server.enqueue(MockResponse().setResponseCode(307).addHeader("Location", redirect))
+                assertThrows(IllegalStateException::class.java) { client.login("person", "account-password") }
+                server.enqueue(MockResponse().setBody("""{"token":"account-session"}"""))
+                assertFalse(client.login("person", "account-password"))
+                server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", redirect))
+                assertThrows(IllegalStateException::class.java) { client.get("android-personal") }
+                assertEquals(0, other.requestCount)
+            }
         } finally { client.close(); server.shutdown() }
     }
 }

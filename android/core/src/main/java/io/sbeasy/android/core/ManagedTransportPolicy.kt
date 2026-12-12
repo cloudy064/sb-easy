@@ -7,14 +7,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
-/** HTTP authorization is explicit and bound to this enrollment. */
+/** Each enrollment or account login authorizes HTTP independently. */
 object ManagedTransportPolicy {
     fun normalizeServer(raw: String, allowInsecureLocalHttp: Boolean = false): String {
         val value = raw.trim().trimEnd('/')
         require(value.length in 1..4096 && value.none { it.isWhitespace() || it.code < 32 } && '\\' !in value) { "服务器地址格式无效" }
         val uri = runCatching { URI(value) }.getOrNull()
+        require(uri != null && !uri.rawAuthority.isNullOrEmpty()) { "请填写完整的 HTTPS 或 HTTP 中心地址" }
         val url = value.toHttpUrlOrNull()
-        require(uri != null && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null && url != null) { "服务器地址不能包含账户、查询参数或片段" }
+        require('@' !in uri.rawAuthority && uri.rawQuery == null && uri.rawFragment == null && url != null) { "服务器地址不能包含账户、查询参数或片段" }
         require(url.isHttps || (allowInsecureLocalHttp && url.scheme == "http")) {
             "此中心使用明文 HTTP，请先确认允许连接"
         }

@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import PortableSync from './PortableSync.vue'
 import { BridgeError, type NativeBridge } from '../lib/bridge'
-import { validPreferencesEnvelope, type PreferencesCloud, type PreferencesEnvelope, type PreferencesPreview } from '../lib/protocol'
+import { panelProtocol, validPreferencesEnvelope, type PreferencesCloud, type PreferencesEnvelope, type PreferencesPreview } from '../lib/protocol'
 const props = defineProps<{ bridge: NativeBridge; syncEnabled: boolean; disabled: boolean; configured: boolean; running: boolean }>()
 const emit = defineEmits<{ busy: [value: boolean]; applied: [] }>()
 const password = ref(''), accountPassword = ref(''), code = ref(''), server = ref(''), username = ref('')
 const syncing = ref(false), busy = ref(false), notice = ref(''), failed = ref(false)
 const envelope = ref<PreferencesEnvelope>(), exported = ref(''), preview = ref<PreferencesPreview>(), cloud = ref<PreferencesCloud>()
 const confirmDelete = ref(false), fileName = ref(''), includeRoutes = ref(true)
+const protocol = computed(() => panelProtocol(server.value.trim()))
+const allowHttp = ref(false)
+watch(server, () => { allowHttp.value = false }, { flush: 'sync' })
 let alive = true
 async function action(task: () => Promise<void>) {
   if (busy.value || props.disabled) return
@@ -21,6 +24,9 @@ async function action(task: () => Promise<void>) {
         PORTABLE_CONFLICT: '订阅或域名组与本机冲突，原设置已保留。域名组冲突可改选仅迁移订阅。',
         PORTABLE_MODE: '请先切换到独立模式，再导入跨端文件。',
         PORTABLE_SOURCE: '跨端导出需要本机 HTTPS 订阅或离线订阅。',
+        PREFERENCES_HTTP_CONFIRMATION: '使用 HTTP 登录前，请确认明文传输风险。',
+        PREFERENCES_HTTPS_REQUIRED: '面板要求通过 HTTPS 完成登录验证，请检查面板地址。',
+        invalid_server: '面板地址无效，请检查协议、主机名和端口。',
         ARCHIVE_PLATFORM: '请在源设备选择跨端加密导出。',
       }
       notice.value = transferErrors[error.code] || notice.value
@@ -73,7 +79,16 @@ async function applyArchive() {
   if (applied) emit('applied')
 }
 async function login() {
-  await action(async () => { cloud.value = await props.bridge.request('preferences.cloud.login', { server: server.value.trim(), username: username.value, password: accountPassword.value }, { timeoutMs: 45000 }); notice.value = cloud.value.mfa_required ? '请输入验证器动态码或恢复码。' : '已登录面板账号。请读取远端状态后再上传。' })
+  if (!protocol.value || (protocol.value === 'http' && !allowHttp.value)) return
+  await action(async () => {
+    const http = protocol.value === 'http' && allowHttp.value
+    allowHttp.value = false
+    cloud.value = await props.bridge.request('preferences.cloud.login', {
+      server: server.value.trim(), username: username.value, password: accountPassword.value,
+      ...(http && { allow_http: true as const }),
+    }, { timeoutMs: 45000 })
+    notice.value = cloud.value.mfa_required ? '请输入验证器动态码或恢复码。' : '已登录面板账号。请读取远端状态后再上传。'
+  })
 }
 async function mfa() {
   if (!cloud.value?.session_id) return
@@ -139,13 +154,32 @@ onBeforeUnmount(() => { alive = false; password.value = ''; accountPassword.valu
       </div>
     </div>
     <div class="preferences-cloud">
-      <h3>同步到自己的面板账号</h3><p class="input-hint">使用 HTTPS 面板地址及账号登录；设备注册码不能用于个人同步。账号会话不写入磁盘；重新打开窗口后需登录，Windows 存档每次上传或解密都需重新输入存档密码。</p>
-      <form v-if="!cloud?.connected && !cloud?.mfa_required" class="preferences-login" @submit.prevent="login"><label class="preferences-field">HTTPS 面板地址<input v-model="server" type="url" required placeholder="https://panel.example.com" :disabled="disabled" autocomplete="url" /></label><label class="preferences-field">面板用户名<input v-model="username" required maxlength="256" :disabled="disabled" autocomplete="username" /></label><label class="preferences-field">面板账号密码<input v-model="accountPassword" type="password" required maxlength="4096" :disabled="disabled" autocomplete="current-password" /></label><button class="secondary-button" :disabled="disabled" data-testid="preferences-login">登录面板账号</button></form>
-      <form v-else-if="cloud.mfa_required" class="preferences-login" @submit.prevent="mfa"><label class="preferences-field">动态码或恢复码<input v-model="code" required maxlength="128" :disabled="disabled" autocomplete="one-time-code" /></label><button class="secondary-button" :disabled="disabled">完成登录验证</button></form>
+      <h3>同步到自己的面板账号</h3>
+      <p class="input-hint">请用面板账号登录，优先选择 HTTPS。设备注册码不能用于个人同步。账号会话只保留在内存中，重新打开窗口后需登录。</p>
+      <form v-if="!cloud?.connected && !cloud?.mfa_required" class="preferences-login" @submit.prevent="login">
+        <label class="preferences-field">面板地址
+          <input v-model="server" type="url" required placeholder="https://panel.example.com" :disabled="disabled" autocomplete="url" />
+        </label>
+        <p class="input-hint">也可填写 IP 地址，例如 http://192.0.2.1:51821</p>
+        <p v-if="server.trim() && !protocol" class="diagnostic-error">请输入 HTTP 或 HTTPS 地址，不能包含账号、查询参数或片段。</p>
+        <label class="preferences-field">面板用户名<input v-model="username" required maxlength="256" :disabled="disabled" autocomplete="username" /></label>
+        <label class="preferences-field">面板账号密码<input v-model="accountPassword" type="password" required maxlength="4096" :disabled="disabled" autocomplete="current-password" /></label>
+        <div v-if="protocol === 'http'" class="preferences-http">
+          <p class="diagnostic-error" role="alert">HTTP 会明文传输面板账号、密码、验证码和会话凭据，途中可能被读取或篡改。偏好存档仍会单独加密，请使用不同的存档密码。</p>
+          <label><input v-model="allowHttp" type="checkbox" required :disabled="disabled" data-testid="preferences-allow-http" />我了解风险，允许本次会话使用 HTTP</label>
+        </div>
+        <button class="secondary-button" :disabled="disabled || !protocol || (protocol === 'http' && !allowHttp)" data-testid="preferences-login">登录面板账号</button>
+      </form>
+      <p v-if="cloud?.server.startsWith('http://')" role="status" class="diagnostic-error">当前会话通过 HTTP 明文连接到 {{ cloud.server }}。</p>
+      <form v-if="cloud?.mfa_required" class="preferences-login" @submit.prevent="mfa">
+        <label class="preferences-field">动态码或恢复码<input v-model="code" required maxlength="128" :disabled="disabled" autocomplete="one-time-code" /></label>
+        <button class="secondary-button" :disabled="disabled">完成登录验证</button>
+      </form>
       <template v-else-if="cloud?.connected"><p class="preferences-account">{{ cloud.username }} · {{ cloud.server }}</p>
         <PortableSync v-if="syncEnabled" :bridge="bridge" :session="cloud.session_id" :disabled="disabled" :configured="configured" :running="running"
           @busy="emit('busy', $event)" @applied="emit('applied')" @active="syncing = $event" @expired="expired" />
         <h3>Windows 专用存档 · 手动管理</h3>
+        <p class="input-hint">每次上传或解密 Windows 存档都需重新输入存档密码。</p>
         <div class="preferences-actions"><button class="secondary-button" :disabled="disabled" @click="getRemote" data-testid="preferences-cloud-get">读取远端状态</button><button class="secondary-button" :disabled="disabled || !configured || !cloud.revision_known || !password" @click="upload" data-testid="preferences-cloud-put">加密上传本机偏好</button><button class="secondary-button" :disabled="disabled || !cloud.envelope || !password" @click="previewArchive(true)">预览远端存档</button><button class="text-button" :disabled="disabled" @click="logout">退出账号</button></div><p class="input-hint">{{ cloud.revision_known ? `已读取版本 ${cloud.revision}${cloud.updated_at ? ' · ' + new Date(cloud.updated_at * 1000).toLocaleString('zh-CN') : ''}` : '需读取远端状态；冲突时不会覆盖其他设备的修改。' }}</p><button v-if="cloud.envelope && cloud.revision_known && !confirmDelete" class="text-button" :disabled="disabled" @click="confirmDelete = true">删除远端存档</button><div v-if="confirmDelete" class="preferences-actions"><span>确认删除远端加密存档？本机偏好保留。</span><button class="danger-button" :disabled="disabled" @click="removeRemote">确认删除</button><button class="text-button" :disabled="disabled" @click="confirmDelete = false">取消</button></div></template>
     </div>
     <p v-if="notice" :class="failed ? 'diagnostic-error' : 'input-hint'" :role="failed ? 'alert' : 'status'">{{ notice }}</p>
@@ -153,5 +187,8 @@ onBeforeUnmount(() => { alive = false; password.value = ''; accountPassword.valu
 </template>
 
 <style scoped>
+.preferences-http { display: grid; gap: 8px; margin-bottom: 16px; font-size: 13px; }
+.preferences-http label { display: flex; gap: 8px; align-items: center; }
+.preferences-cloud .diagnostic-error { overflow-wrap: anywhere; }
 .preferences-panel { margin-top:24px; padding:24px; }.preferences-field { display:grid; gap:7px; font-size:12px; color:var(--secondary); margin:14px 0; }.preferences-field input,.preferences-export textarea { width:100%; min-width:0; box-sizing:border-box; border:1px solid var(--border); background:var(--paper); color:var(--ink); padding:10px; border-radius:8px; }.preferences-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:14px; }.preferences-file { position:relative; display:inline-flex; cursor:pointer; }.preferences-file input { position:absolute; opacity:0; inset:0; width:100%; cursor:pointer; }.preferences-file.disabled { opacity:.5; cursor:default; }.preferences-cloud { border-top:1px solid var(--border); margin-top:22px; padding-top:20px; }.preferences-cloud h3,.preferences-preview h3 { margin:0; font-size:14px; }.preferences-login { max-width:620px; }.preferences-preview { margin-top:20px; padding:18px; border:1px solid var(--accent); background:var(--accent-bg); border-radius:10px; font-size:13px; }.preferences-account { overflow-wrap:anywhere; font-size:13px; }.preferences-export { margin-top:18px; font-size:12px; }.preferences-export textarea { font-family:monospace; resize:vertical; }
 </style>

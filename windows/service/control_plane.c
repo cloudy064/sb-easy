@@ -634,7 +634,33 @@ done:
     free(content_length); free(encoding); request_free(&request); return result;
 }
 
-int sbw_panel_request(void *context, const char *address, const char *method, const char *path,
+static int parse_panel_address(const char *address, bool allow_http, server_address *server, sbw_error *error) {
+    if (parse_server(address, server, error)) return -1;
+    if (server->secure && !allow_http) return 0;
+    if (!server->secure && allow_http) return 0;
+    server_free(server);
+    return sbw_fail(error, "PREFERENCES_HTTP_CONFIRMATION", "Confirm HTTP for this panel login only, or use HTTPS.");
+}
+
+char *sbw_panel_address(const char *address, bool allow_http, sbw_error *error) {
+    server_address server;
+    if (parse_panel_address(address, allow_http, &server, error)) return NULL;
+    char *normalized = server.normalized;
+    server.normalized = NULL;
+    server_free(&server);
+    return normalized;
+}
+
+static bool cookie_requires_https(const char *cookie) {
+    for (const char *attr = strchr(cookie, ';'); attr; attr = strchr(attr, ';')) {
+        ++attr;
+        attr += strspn(attr, " \t");
+        if (!_strnicmp(attr, "Secure", 6) && (!attr[6] || strchr("=; \t", attr[6]))) return true;
+    }
+    return false;
+}
+
+int sbw_panel_request(void *context, const char *address, bool allow_http, const char *method, const char *path,
     const char *token, const char *cookie, const char *if_match, const sbj *body, HANDLE cancel,
     DWORD *status, sbj **output, char **flow_cookie, sbw_error *error) {
     (void)context; *status = 0; *output = NULL; *flow_cookie = NULL;
@@ -653,8 +679,7 @@ int sbw_panel_request(void *context, const char *address, const char *method, co
     }
     server_address server = {0}; http_response response = {0}; int result = -1;
     char *payload = NULL; wchar_t *wide_method = NULL, *endpoint = NULL;
-    if (parse_server(address, &server, error)) goto done;
-    if (!server.secure) { sbw_fail(error, "PREFERENCES_HTTPS_REQUIRED", "Preference synchronization requires an HTTPS panel address with a trusted certificate."); goto done; }
+    if (parse_panel_address(address, allow_http, &server, error)) goto done;
     payload = body ? sbj_dump(body, -1) : NULL;
     if (payload && strlen(payload) > 1024U * 1024U) { failure(error, "response_too_large"); goto done; }
     wide_method = sbw_wide(method, error); endpoint = sbw_wide(path, error);
@@ -664,6 +689,11 @@ int sbw_panel_request(void *context, const char *address, const char *method, co
     *output = sbw_json_parse(response.body.p ? response.body.p : "", response.body.len, 32, NULL);
     if (!sbj_is_object(*output)) { sbj_free(*output); *output = NULL; failure(error, "invalid_response"); goto done; }
     if (response.cookie && *response.cookie) {
+        if (!server.secure && cookie_requires_https(response.cookie)) {
+            sbj_free(*output); *output = NULL;
+            sbw_fail(error, "PREFERENCES_HTTPS_REQUIRED", "The panel requires HTTPS for this login session.");
+            goto done;
+        }
         size_t pair_size = strcspn(response.cookie, ";");
         if (pair_size == 77 && !strncmp(response.cookie, "sb_auth_flow=", 13) && strspn(response.cookie + 13, "0123456789abcdef") == 64)
             *flow_cookie = sb_strndup(response.cookie, pair_size);

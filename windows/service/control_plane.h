@@ -40,10 +40,12 @@ typedef struct sbw_control_plane {
 sbw_control_plane *sbw_winhttp_new(DWORD timeout_ms, sbw_error *error);
 void sbw_control_plane_free(sbw_control_plane *client);
 
-/* Separate interactive panel-account transport. HTTPS is mandatory, redirects
- * and ambient credentials/cookies remain disabled. Only fixed auth/preferences
- * endpoints are allowed; callers own outputs and keep session tokens private. */
-int sbw_panel_request(void *context, const char *server, const char *method, const char *path,
+/* Validate and normalize the address before replacing an existing session.
+ * HTTP consent is only valid for this login. The caller owns the result. */
+char *sbw_panel_address(const char *address, bool allow_http, sbw_error *error);
+/* Only fixed auth/preferences endpoints. Redirects and ambient credentials
+ * remain disabled. Callers own outputs and keep session tokens private. */
+int sbw_panel_request(void *context, const char *server, bool allow_http, const char *method, const char *path,
     const char *token, const char *cookie, const char *if_match, const sbj *body, HANDLE cancel,
     DWORD *status, sbj **response, char **flow_cookie, sbw_error *error);
 

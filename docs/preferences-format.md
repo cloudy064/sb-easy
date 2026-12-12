@@ -93,7 +93,7 @@ are public and only for tests.
 ## Foreground automatic transfer
 
 Windows 0.11.0 and Android 1.7.0 add an opt-in workflow for independent devices.
-Sign in to the same HTTPS panel account on both devices. Pick **发送** on the source
+Sign in to the same panel account on both devices. Pick **发送** on the source
 and **接收** on the other device. Use the same separate archive passphrase. Keep
 both preference pages open in the foreground for periodic checks, about every
 30 seconds. Android must disconnect its VPN before importing. Stop the session
@@ -142,9 +142,17 @@ use `web-personal`, `android-personal`, `windows-personal`, `portable-personal-v
 Password login is `POST /api/auth/login`. If it returns `mfa_required` and a
 `challenge`, retain the HttpOnly `sb_auth_flow` cookie and submit the challenge and
 an authenticator/recovery code to `POST /api/auth/login/mfa`. The returned panel
-session is distinct from managed enrollment tokens. Remote native sync requires
-HTTPS with normal certificate verification. Logout revokes that session on the
-server. Passphrases are never persisted for automatic synchronization.
+session is distinct from managed enrollment tokens. Logout revokes that session
+on the server. Passphrases are never persisted for automatic synchronization.
+
+Windows 0.11.1 and Android 1.7.1 also accept an explicit HTTP center address
+such as `http://192.0.2.1:51821`. Confirm the warning separately for each
+login and after editing the address. Clients reject redirects. HTTPS always
+verifies the certificate. HTTP exposes the password, second factor and
+session token to anyone who can read the connection. Use a trusted private
+network and a separate, low-privilege account. Always use a different
+passphrase for the encrypted archive. This option changes the connection to
+the center only. Portable archives still accept only offline or HTTPS sources.
 
 ## Windows full payload and import behavior
 

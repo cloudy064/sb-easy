@@ -9,7 +9,7 @@
 在仓库根目录执行以下命令。省略 `--write` 可先检查再写入。
 
 ```sh
-python3 scripts/client-release.py sync-preview v1.4.0-preview.1 android windows --write
+python3 scripts/client-release.py sync-preview v1.4.0-preview.2 android windows --write
 python3 scripts/client-release.py sync-preview v1.1.0-preview.2 linux --write
 python3 scripts/client-release.py check
 python3 scripts/client-release.py verify-published

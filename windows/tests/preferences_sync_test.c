@@ -12,12 +12,12 @@ typedef struct fixture {
     bool expired, offline, race, require_review;
 } fixture;
 
-static int panel(void *context, const char *server, const char *method, const char *path, const char *token,
+static int panel(void *context, const char *server, bool allow_http, const char *method, const char *path, const char *token,
     const char *cookie, const char *match, const sbj *body, HANDLE cancel, DWORD *status, sbj **response,
     char **flow_cookie, sbw_error *error) {
     (void)cancel; (void)cookie; (void)flow_cookie;
     fixture *f = context;
-    CHECK(!strcmp(server, "https://panel.test"));
+    CHECK(!allow_http && !strcmp(server, "https://panel.test"));
     if (f->offline) return sbw_fail(error, "NETWORK_ERROR", "Offline");
     *status = 200;
     *response = sbj_object();

@@ -12,6 +12,7 @@ typedef struct archive_slot {
 struct sbw_preferences_cloud {
     sbw_panel_send send; void *context;
     char *server, *token, *cookie, *challenge, *username;
+    bool allow_http;
     char binding[65];
     uint64_t challenge_expires;
     archive_slot windows, portable;
@@ -20,6 +21,7 @@ static void clear(sbw_preferences_cloud *cloud) {
     sbw_secret_free(cloud->token); sbw_secret_free(cloud->cookie); sbw_secret_free(cloud->challenge);
     free(cloud->server); free(cloud->username); cloud->server = cloud->username = NULL;
     cloud->token = cloud->cookie = cloud->challenge = NULL; cloud->challenge_expires = 0;
+    cloud->allow_http = false;
     cloud->windows = cloud->portable = (archive_slot){0};
     SecureZeroMemory(cloud->binding, sizeof cloud->binding);
 }
@@ -75,18 +77,21 @@ static sbj *cloud_call(sbw_preferences_cloud *cloud, bool portable, const char *
     if (!login && (!sbw_json_string(sbj_get(params, "session_id"), 64, false) ||
         !*cloud->binding || strcmp(sbj_get_str(params, "session_id", ""), cloud->binding))) goto auth_required;
     if (login) {
-        if (sbj_obj_len(params) != 3 || !sbw_json_string(sbj_get(params, "server"), 8192, false) ||
-            strncmp(sbj_get_str(params, "server", ""), "https://", 8) || !sbw_json_string(sbj_get(params, "username"), 256, false) ||
+        bool allow_http = sbj_get_bool(params, "allow_http", false);
+        if (sbj_obj_len(params) != (allow_http ? 4U : 3U) || !sbw_json_string(sbj_get(params, "server"), 8192, false) ||
+            !sbw_json_string(sbj_get(params, "username"), 256, false) ||
             !sbw_json_string(sbj_get(params, "password"), 4096, false)) goto invalid;
+        char *server = sbw_panel_address(sbj_get_str(params, "server", ""), allow_http, error);
+        if (!server) goto done;
         if (cloud->token) {
             /* A new window cannot inherit an account session from a previous
              * console user. Best-effort revoke before replacing its capability. */
             DWORD ignored_status = 0; sbj *ignored_response = NULL; char *ignored_cookie = NULL; sbw_error ignored = {0};
-            cloud->send(cloud->context, cloud->server, "POST", "/api/auth/logout", cloud->token, NULL, NULL,
+            cloud->send(cloud->context, cloud->server, cloud->allow_http, "POST", "/api/auth/logout", cloud->token, NULL, NULL,
                 NULL, cancel, &ignored_status, &ignored_response, &ignored_cookie, &ignored);
             sbj_free(ignored_response); sbw_secret_free(ignored_cookie);
         }
-        clear(cloud); cloud->server = sb_strdup(sbj_get_str(params, "server", ""));
+        clear(cloud); cloud->server = server; cloud->allow_http = allow_http;
         cloud->username = sb_strdup(sbj_get_str(params, "username", ""));
         unsigned char random[32];
         if (BCryptGenRandom(NULL, random, sizeof random, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) { clear(cloud); goto invalid; }
@@ -118,7 +123,7 @@ static sbj *cloud_call(sbw_preferences_cloud *cloud, bool portable, const char *
             }
         }
     }
-    if (cloud->send(cloud->context, cloud->server, method, path, cloud->token, mfa ? cloud->cookie : NULL,
+    if (cloud->send(cloud->context, cloud->server, cloud->allow_http, method, path, cloud->token, mfa ? cloud->cookie : NULL,
         *conditional ? conditional : NULL, body, cancel, &status, &response, &cookie, error)) {
         if (logout) clear(cloud);
         goto done;

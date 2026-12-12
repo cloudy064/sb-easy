@@ -74,6 +74,28 @@ test('update actions require a direct HTTPS manifest and the previously verified
   assert.equal(validParams('updates.recover', { force: true }), false)
 })
 
+test('panel login requires explicit HTTP consent for that session only', () => {
+  const credentials = { username: 'alice', password: 'account-password' }
+  const http = { server: 'http://192.0.2.1:51821/panel', ...credentials }
+  const https = { server: 'https://panel.test', ...credentials }
+  assert.equal(validParams('preferences.cloud.login', https), true)
+  assert.equal(validParams('preferences.cloud.login', { ...https, allow_http: true }), false)
+  assert.equal(validParams('preferences.cloud.login', http), false)
+  for (const allow_http of [false, 1, 'true', null]) {
+    assert.equal(validParams('preferences.cloud.login', { ...http, allow_http }), false)
+  }
+  for (const server of [http.server, 'http://[2001:db8::1]:51821', 'HTTP://my-panel.test:80/']) {
+    assert.equal(validParams('preferences.cloud.login', { ...http, server, allow_http: true }), true)
+  }
+  for (const server of ['http://user@panel.test', 'http://@panel.test', 'http://host?', 'http://host/#private',
+    'http:///host', 'http://host\\path', 'http://bad host', 'ftp://host', 'http://host:70000']) {
+    assert.equal(validParams('preferences.cloud.login', { ...http, server, allow_http: true }), false)
+  }
+  const session_id = 'a'.repeat(64)
+  assert.equal(validParams('preferences.cloud.mfa', { session_id, code: '123456', allow_http: true }), false)
+  assert.equal(validParams('preferences.cloud.get', { session_id, server: http.server }), false)
+})
+
 test('encrypted preference operations require bounded archives, passwords and window capabilities', () => {
   const envelope = { format: 'sb-easy.preferences', version: 1, kdf: 'pbkdf2-sha256', iterations: 600000, salt: 'AAECAwQFBgcICQoLDA0ODw==', nonce: 'EBESExQVFhcYGRob', ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAA=' }
   const session = 'a'.repeat(64)
@@ -93,8 +115,6 @@ test('encrypted preference operations require bounded archives, passwords and wi
   assert.equal(validParams('preferences.preview', { password: 'long-archive-password', envelope: { ...envelope, nonce: 'EBESExQVFhcYGRob=' } }), false)
   assert.equal(validParams('preferences.apply', { preview_id: session }), true)
   assert.equal(validParams('preferences.apply', { preview_id: session, overwrite: true }), false)
-  assert.equal(validParams('preferences.cloud.login', { server: 'http://panel.test', username: 'alice', password: 'account-password' }), false)
-  assert.equal(validParams('preferences.cloud.login', { server: 'https://panel.test', username: 'alice', password: 'account-password' }), true)
   assert.equal(validParams('preferences.cloud.get', { session_id: session }), true)
   assert.equal(validParams('preferences.cloud.get', {}), false)
   assert.equal(validParams('preferences.cloud.put', { session_id: session, revision: 2, password: 'long-archive-password' }), true)

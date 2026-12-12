@@ -3,11 +3,11 @@
   "repository": "https://github.com/cloudy064/sb-easy",
   "development": {
     "android": {
-      "version": "1.7.0",
-      "version_code": 34
+      "version": "1.7.1",
+      "version_code": 35
     },
     "windows": {
-      "version": "0.11.0"
+      "version": "0.11.1"
     },
     "linux": {
       "version": "0.1.1"

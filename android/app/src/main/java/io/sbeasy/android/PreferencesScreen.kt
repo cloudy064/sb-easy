@@ -5,12 +5,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -32,6 +34,8 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
     var includeRoutes by remember { mutableStateOf(true) }
     var preview by remember { mutableStateOf<PreferencesPreview?>(null) }
     var server by remember { mutableStateOf(repo.state.value.enrollment?.server.orEmpty()) }
+    val usesHttp = remember(server) { ManagedTransportPolicy.canAllowLocalHttp(server) }
+    var approvedHttpServer by remember { mutableStateOf<String?>(null) }
     var username by remember { mutableStateOf("") }
     var accountPassword by remember { mutableStateOf("") }
     var mfa by remember { mutableStateOf("") }
@@ -127,14 +131,32 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
         }
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("中心账户漫游", style = MaterialTheme.typography.titleMedium)
-            Text("请单独登录 HTTPS 中心账户。会话只保留到离开本页，跨端同步默认关闭。", style = MaterialTheme.typography.bodySmall)
+            Text("请单独登录中心账户。会话只保留到离开本页，跨端同步默认关闭。", style = MaterialTheme.typography.bodySmall)
+            if (usesHttp) {
+                Text("HTTP 明文传输登录密码、验证码和会话凭据，可能被他人读取或篡改。偏好存档仍在本机加密，请使用与登录密码不同的口令。",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
             if (!loggedIn) {
                 if (!needsMfa) {
-                    OutlinedTextField(server, { server = it }, enabled = !busy, label = { Text("HTTPS 中心地址") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(server, { server = it; approvedHttpServer = null }, enabled = !busy, singleLine = true,
+                        label = { Text("中心地址（推荐 HTTPS）") }, placeholder = { Text("http://192.0.2.1:51821") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+                    if (usesHttp) {
+                        val approved = approvedHttpServer == server
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                            value = approved, enabled = !busy, role = Role.Checkbox,
+                            onValueChange = { approvedHttpServer = if (it) server else null }
+                        ), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(checked = approved, enabled = !busy, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("我了解风险，允许本次通过 HTTP 登录并同步")
+                        }
+                    }
                     OutlinedTextField(username, { username = it }, enabled = !busy, label = { Text("中心账户") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(accountPassword, { accountPassword = it }, enabled = !busy, label = { Text("中心登录密码") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    Button(enabled = !busy, onClick = { perform {
-                        val next = PreferencesSyncClient(server); session = next; remote = null
+                    Button(enabled = !busy && (!usesHttp || approvedHttpServer == server), onClick = { perform {
+                        val next = PreferencesSyncClient(server, allowInsecureHttp = approvedHttpServer == server)
+                        approvedHttpServer = null; session = next; remote = null
                         if (slot == PortableSyncSession.SLOT) slot = "android-personal"
                         val secret = accountPassword; accountPassword = ""
                         needsMfa = withContext(Dispatchers.IO) { next.login(username, secret) }

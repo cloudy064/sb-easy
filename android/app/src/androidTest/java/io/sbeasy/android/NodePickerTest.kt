@@ -21,7 +21,7 @@ class NodePickerTest {
         var chosen: String? = null
         compose.setContent {
             ClientTheme {
-                NodePicker("默认代理", nodes, nodes.first().tag, labels, emptyList(), emptyList(),
+                NodePicker("默认代理", nodes, nodes.first().tag, labels, measurements = emptyList(),
                     enabled = true, error = null, onDismiss = {}, onChoose = { chosen = it })
             }
         }

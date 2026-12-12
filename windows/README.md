@@ -1,6 +1,6 @@
 # sb-easy Windows service and local web management
 
-## 0.10.0 development version
+## 0.10.0 preview
 
 With the service connected, save an automatic group and its allowed nodes in
 the health settings. In the routing diagnostics page, enter a public HTTPS URL
@@ -27,6 +27,25 @@ once per 24 hours when local subscription metadata indicates expiry within
 three days, expiration or at most 10% remaining traffic. Only the reminder
 timestamp is saved per Windows user. Clicking the notification opens the
 local control page.
+
+To transfer subscriptions and fixed domain groups to or from Android, choose
+**与 Android 互传** in encrypted preferences. Review the additions before import.
+The destination keeps its existing settings. See the
+[transfer steps and limits](../docs/preferences-format.md#transfer-between-windows-and-android).
+
+### Development identity and published preview
+
+The application version comes from `development.windows.version` in
+[`config/client-releases.json`](../config/client-releases.json). The source builds
+**0.10.0** with sing-box **1.14.3**. Unsigned development binaries report
+`0.10.0-dev`. The local page uses the version reported by its service.
+
+The [Windows 0.10.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.3.0-preview.1)
+provides unsigned MSI and portable ZIP packages. Exit the tray before upgrading
+an existing MSI installation. The upgrade restarts the service and can briefly
+interrupt active connections.
+The signed updater and signed extension catalog require 0.7.0 or later.
+Install the first trusted updater-capable build manually when it becomes available.
 
 ## 0.9.0 preview
 
@@ -114,20 +133,7 @@ it refuses to touch an existing installation or device data.
 ## Historical 0.7.0 desktop preview notes
 
 The following records the previously published WebView2 preview. Its desktop
-window, WebView2 setup and screenshot smoke instructions do not apply to 0.8.0.
-
-### Development identity and published preview
-
-The application version comes from `development.windows.version` in
-[`config/client-releases.json`](../config/client-releases.json). The source builds
-**0.10.0** with sing-box **1.14.3**. Unsigned development binaries report
-`0.10.0-dev`. The local page uses the version reported by its service.
-
-The [Windows 0.9.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.2.0-preview.1)
-provides unsigned ZIP and MSI packages with the tray controls and per-group
-health checks. Both packages include the tray activation fix from 0.8.2.
-The signed updater and signed extension catalog require 0.7.0 or later.
-Install the first trusted updater-capable build manually when it becomes available.
+window, WebView2 setup and screenshot smoke instructions apply only to that historical version.
 
 ### HTTP(S) debugging extension
 
@@ -902,7 +908,7 @@ administrator recovery removes the rules.
 ### Encrypted preferences and personal synchronization
 
 Settings can export an encrypted JSON file, read a selected file, preview its
-contents, and apply that reviewed preview. Imports replace local subscriptions,
+contents, and apply that reviewed preview. Windows-only imports replace local subscriptions,
 general group selections and health policy. Device registration, custom domain
 and process groups, automatic connection, kill-switch policy, capture/MITM state
 and certificates remain on the destination. The service checks the resulting

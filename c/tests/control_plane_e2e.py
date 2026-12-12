@@ -286,15 +286,64 @@ def run(args, root):
         assert reports[0]["reason"] == "r" * 78 + "\0"
         assert reports[0]["app_version"] == "app\0tail" and reports[0]["core_version"] == "core\0tail"
         assert reports[0]["logs"] == ["short\0tail", "l" * 3998 + "\0"]
-        command = api("/api/hosts/" + host["id"] + "/commands", {"command": "reload"})
-        status, _, _ = request("/api/agent/commands/" + command["id"] + "/ack",
-                              {"status": "done\0suffix", "result": "result\0tail"},
-                              headers=agent_headers, authenticated=False)
-        assert status == 200
-        commands = api("/api/hosts/" + host["id"] + "/commands")
-        saved = next(entry for entry in commands if entry["id"] == command["id"])
-        assert saved["status"] == "failed" and saved["result"] == "result\0tail"
-        print("PASS: diagnostic metadata/logs and command results preserve NUL bytes and UTF-8 limits")
+        queue = "/api/hosts/" + host["id"] + "/commands"
+
+        def poll():
+            status, headers, commands = request("/api/agent/commands", headers=agent_headers, authenticated=False)
+            assert status == 200 and ("cache-control", "no-store") in [(k.lower(), v) for k, v in headers.items()]
+            return commands
+
+        def ack(command, state, result):
+            return request("/api/agent/commands/" + command["id"] + "/ack", {"status": state, "result": result},
+                           headers=agent_headers, authenticated=False)[0]
+
+        command = api(queue, {"command": "reload"})
+        assert request(queue, {"command": "reload"})[0] == 409
+        assert request("/api/agent/commands", method="HEAD", headers=agent_headers, authenticated=False)[0] == 200
+        assert ack(command, "done", "premature") == 200
+        assert api(queue)[0]["status"] == "pending"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claimed = sum(pool.map(lambda _: poll(), range(2)), [])
+            assert [item["id"] for item in claimed] == [command["id"]]
+            assert poll() == []
+            assert request(queue + "/" + command["id"] + "/cancel", {})[0] == 409
+            assert ack(command, "done\0suffix", "invalid status") == 400
+            assert api(queue)[0]["status"] == "dispatched"
+            assert ack(command, "failed", "result\0tail") == 200
+            assert ack(command, "done", "ignored") == 200
+            saved = api(queue)[0]
+            assert saved["status"] == "failed" and saved["result"] == "result\0tail"
+            retry = queue + "/" + command["id"] + "/retry"
+            assert sorted(pool.map(lambda _: request(retry, {})[0], range(2))) == [200, 409]
+        child, original = api(queue)[:2]
+        assert original["id"] == child["retry_of"] == command["id"]
+        assert original["retry_id"] == child["id"] != original["id"]
+        assert child["status"] == "pending" and child["command"] == original["command"]
+        api(queue + "/" + child["id"] + "/cancel", {})
+        assert poll() == [] and ack(child, "done", "ignored") == 200
+        assert api(queue)[0]["status"] == "cancelled" and api(queue)[0]["cancelled_at"]
+        assert request(retry, {})[0] == 409
+        assert request(queue + "/" + child["id"] + "/retry", {})[0] == 409
+
+        def overdue(command):
+            with sqlite3.connect(root / "panel.db") as db:
+                db.execute("UPDATE host_commands SET deadline_at=datetime('now','-1 second') WHERE id=?",
+                           (command["id"],))
+
+        offline = api(queue, {"command": "restart"})
+        overdue(offline)
+        assert poll() == []
+        assert request(queue + "/" + offline["id"] + "/cancel", {})[0] == 409
+        assert ack(offline, "done", "ignored") == 200
+        assert api(queue)[0]["status"] == "expired"
+        late = api(queue, {"command": "restart"})
+        assert poll()[0]["id"] == late["id"]
+        overdue(late)
+        assert api(queue)[0]["status"] == "unconfirmed"
+        assert poll() == [] and request(queue + "/" + late["id"] + "/retry", {})[0] == 409
+        assert ack(late, "done", "late success") == 200
+        assert api(queue)[0]["status"] == "done"
+        print("PASS: command dispatch, expiry, cancellation, retry races and immutable terminal receipts")
         # Seed only this isolated database; WG_ENABLED=false prevents interface changes.
         peer_name = "host: " + host["name"]
         with sqlite3.connect(root / "panel.db") as db:

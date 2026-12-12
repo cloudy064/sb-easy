@@ -20,7 +20,7 @@ sbj *sbw_independent_identity(void) {
     sbj_set(identity, "local_subscriptions", sbj_array());
     return identity;
 }
-static char *content_hash(const char *content) {
+char *sbw_local_content_hash(const char *content) {
     BCRYPT_ALG_HANDLE alg = NULL;
     BCRYPT_HASH_HANDLE hash = NULL;
     BYTE digest[32];
@@ -85,7 +85,7 @@ sbj *sbw_independent_snapshot(const sbj *identity, sbw_error *error) {
      * invalidate a previously checked configuration without leaking them. */
     sbj_set(check, "route", sbj_clone(sbj_get(config, "route")));
     sbj_set(check, "dns", sbj_clone(sbj_get(config, "dns")));
-    char *full = sbj_dump(check, -1), *etag = content_hash(full);
+    char *full = sbj_dump(check, -1), *etag = sbw_local_content_hash(full);
     sbw_secret_free(full);
     sbj_free(check);
     if (!etag) {

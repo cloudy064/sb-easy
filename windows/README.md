@@ -1,5 +1,38 @@
 # sb-easy Windows service and local web management
 
+## 0.11.0 foreground sync
+
+Open **设置 → 加密偏好与个人同步** and sign in to the same HTTPS panel
+account on both devices. Complete MFA if prompted. In **与 Android 自动同步**,
+choose one sender and one receiver. Enter the same private archive password
+on both (12–1024 UTF-8 bytes, no NUL characters), check the confirmation
+box and start. The receiver needs independent
+mode. Switch roles by stopping and starting a new session.
+
+- Sync starts off. While the settings page is visible it checks every 30 seconds.
+  Hiding the tab, leaving settings, signing out or stopping ends the session.
+  The page sends the password to the local service once. It stays in memory.
+  If the page disappears without delivering a stop request, the service clears
+  the secret after 90 seconds without a check or five minutes awaiting review.
+  A request already in progress can finish. No service timer starts a transfer.
+- The panel stores an encrypted portable archive in `portable-personal-v1`.
+  The manual Windows archive in `windows-personal` and encrypted file imports
+  remain separate. HTTPS and offline subscriptions include cached nodes.
+  Senders can include fixed domain groups and an initial default node.
+  Device credentials, process rules and health settings stay local.
+- Sending checks the decrypted archive before replacing it. A different
+  archive or a previously deleted version requires separate confirmation.
+  Further sends compare a SHA-256 digest of the portable plaintext and use
+  the last reviewed revision in `If-Match`. A competing update or deletion,
+  a wrong password, a network error or an expired login stops the session.
+  Check the two devices before restarting.
+- Receiving skips matching records. Review the first additions and every new
+  domain group. The first import into an empty profile may select a default
+  node. You can authorize later subscription-only additions at startup.
+  Applying changes can reconnect the tunnel. Changed records with the same
+  ID or overlapping rules stop the import. Remote removals never delete local
+  records.
+
 ## 0.10.0 preview
 
 With the service connected, save an automatic group and its allowed nodes in
@@ -37,8 +70,8 @@ The destination keeps its existing settings. See the
 
 The application version comes from `development.windows.version` in
 [`config/client-releases.json`](../config/client-releases.json). The source builds
-**0.10.0** with sing-box **1.14.3**. Unsigned development binaries report
-`0.10.0-dev`. The local page uses the version reported by its service.
+**0.11.0** with sing-box **1.14.3**. Unsigned development binaries report
+`0.11.0-dev`. The local page uses the version reported by its service.
 
 The [Windows 0.10.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.3.0-preview.1)
 provides unsigned MSI and portable ZIP packages. Exit the tray before upgrading
@@ -123,7 +156,7 @@ From PowerShell with Visual Studio C tools, Python 3.10+, OpenSSL and Node.js:
 ```
 
 WiX 5.0.2 and its `WixToolset.UI.wixext/5.0.2` extension are required to package
-the service installer. The result is `build/sb-easy-0.10.0-windows-x64.msi`, plus
+the service installer. The result is `build/sb-easy-0.11.0-windows-x64.msi`, plus
 a portable ZIP. `windows/ui` is now browser UI source, also shared by optional
 plugin bundles; it is not a WebView2 desktop client. The native HTTP tests cover
 authorization, foreign-origin rejection, file boundaries and RPC transport.

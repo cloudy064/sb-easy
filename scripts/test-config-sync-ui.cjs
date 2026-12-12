@@ -111,12 +111,44 @@ async function main() {
     await receipts.getByText('Fixture failed').waitFor()
     await agent('status', { singbox_running: true, config_etag: fetched.etag })
     await receipts.getByText('Applied and running').waitFor()
-    await page.getByRole('button', { name: 'Reload', exact: true }).click()
-    await receipts.getByText('Queued', { exact: true }).waitFor()
+    const queue = async () => {
+      await page.getByRole('button', { name: 'Reload', exact: true }).click()
+      await receipts.getByText('Queued', { exact: true }).waitFor()
+    }
+    const operate = async (name, action) => {
+      page.once('dialog', dialog => dialog.accept())
+      const sent = page.waitForResponse(r => r.url().endsWith('/' + action) && r.request().method() === 'POST')
+      await receipts.getByRole('button', { name, exact: true }).click()
+      const response = await sent
+      assert.equal(response.status(), 200)
+      return response.json()
+    }
+    await queue()
+    await operate('Cancel delivery', 'cancel')
+    await receipts.getByText('Cancelled before delivery').waitFor()
+    assert.deepEqual(await agent('commands'), [])
+
+    await queue()
+    const [first] = await agent('commands')
+    assert.equal(first.command, 'reload')
+    assert.deepEqual(await agent('commands'), [])
+    await receipts.getByText('Dispatched, awaiting receipt').waitFor()
+    assert.equal(await receipts.getByText('Cancel delivery').count(), 0)
+    await agent('commands/' + first.id + '/ack', { status: 'failed', result: 'fixture failure' })
+    await receipts.getByText('Device reported failure').waitFor()
+    const again = await operate('Retry manually', 'retry')
+    assert.notEqual(again.id, first.id)
+    const history = await api('/hosts/' + host.id + '/commands')
+    assert.equal(history.find(row => row.id === again.id).retry_of, first.id)
+    assert.equal(history.find(row => row.id === first.id).retry_id, again.id)
     const pending = await agent('commands')
-    assert.equal(pending.length, 1)
-    await agent('commands/' + pending[0].id + '/ack', { status: 'done', result: 'test receipt' })
+    assert.deepEqual(pending.map(row => row.id), [again.id])
+    await agent('commands/' + again.id + '/ack', { status: 'done', result: 'test receipt' })
     await receipts.getByText('Completed', { exact: true }).waitFor()
+    await receipts.getByRole('button', { name: /Recent operations/ }).click()
+    await receipts.getByText('Cancelled before delivery').waitFor()
+    assert.equal(await receipts.getByRole('button', { name: 'Retry manually' }).count(), 0)
+    assert.equal(await receipts.locator('.command').count(), 3)
 
     await draft.fill('{"log":{"level":"error"}}')
     const current = await api(endpoint)
@@ -247,7 +279,7 @@ async function main() {
     await restorePrevious(page.locator('.sync-panel .revisions'))
     assert.deepEqual((await api(otherEndpoint)).patch, restored.patch)
     assert.deepEqual(errors, [])
-    console.log('PASS enrollment, patch conflicts, device receipts, command acknowledgement, encrypted rollout resume, rollback, stale task rejection and history restores')
+    console.log('PASS enrollment, patch conflicts, device receipts, command cancellation, dispatch, retry and acknowledgement, encrypted rollout resume, rollback, stale task rejection and history restores')
   } finally {
     if (browser) await browser.close()
     if (child.exitCode === null) { const exited = once(child, 'exit'); child.kill('SIGTERM'); await exited }

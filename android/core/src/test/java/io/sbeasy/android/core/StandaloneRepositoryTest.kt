@@ -492,6 +492,186 @@ class StandaloneRepositoryTest {
         assertEquals(oldRecords, repo.subscriptions.value); assertEquals(oldPolicy, repo.routing.value.policy)
     }
 
+    @Test fun portableSyncPasswordHasCrossPlatformByteLimitsAndNoNul() {
+        for (value in listOf("a".repeat(12), "a".repeat(1024), "中".repeat(4), "🙂".repeat(256))) {
+            assertTrue(PortableSyncSession.validPassword(value))
+        }
+        val repo = repository()
+        val client = PreferencesSyncClient("https://center.example")
+        for (value in listOf("a".repeat(11), "a".repeat(1025), "中".repeat(3), "🙂".repeat(256) + "a",
+            "abc\u0000defghijkl", "a".repeat(12) + "\uD800")) {
+            assertFalse(PortableSyncSession.validPassword(value))
+            val secret = value.toCharArray()
+            assertThrows(IllegalArgumentException::class.java) {
+                PortableSyncSession(client, repo, PortableSyncSession.Direction.RECEIVE, secret)
+            }
+            assertTrue(secret.all { it == '\u0000' })
+        }
+        client.close()
+        // The platform-only backup retains the wider legacy limit.
+        val legacy = "a".repeat(1025).toCharArray()
+        val encrypted = PreferencesEnvelope.encrypt("{}", legacy)
+        assertEquals("{}", PreferencesEnvelope.decrypt(encrypted, legacy))
+    }
+
+    @Test fun portableSenderSkipsUnchangedPlaintextAndStopsOnCasFailure() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "One", first, false, 0, false)
+        PortableSyncCenter().use { center ->
+            val secret = center.password
+            val session = PortableSyncSession(center.client, repo, PortableSyncSession.Direction.SEND, secret)
+            assertFalse(session.checkNow().needsConfirmation)
+            assertEquals(1, center.revision)
+            assertEquals(repo.exportCrossPlatformPreferences(false), PreferencesEnvelope.decrypt(center.envelope!!, center.password))
+            assertFalse(center.envelope!!.contains("agent-secret"))
+            session.checkNow()
+            assertEquals(1, center.writes)
+            repo.saveSubscription(null, "Two", second, false, 0, false)
+            session.checkNow()
+            assertEquals(2, center.revision)
+            session.close()
+            assertTrue(secret.all { it == '\u0000' })
+            assertTrue(runCatching { session.checkNow() }.isFailure)
+            val restarted = PortableSyncSession(center.client, repo, PortableSyncSession.Direction.SEND, center.password)
+            assertFalse(restarted.checkNow().needsConfirmation)
+            assertEquals(2, center.writes)
+            repo.saveSubscription(null, "Three", first, false, 0, false)
+            center.conflict = true
+            assertTrue(runCatching { restarted.checkNow() }.isFailure)
+            center.conflict = false
+            assertTrue(runCatching { restarted.checkNow() }.isFailure)
+            assertEquals(2, center.revision)
+            assertEquals(3, center.writes)
+        }
+    }
+
+    @Test fun portableSenderRequiresFreshReviewForReplacementAndDeletedVersions() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "Local", first, false, 0, false)
+        PortableSyncCenter().use { center ->
+            center.publishFixture()
+            fun sender() = PortableSyncSession(center.client, repo, PortableSyncSession.Direction.SEND, center.password)
+            val firstSession = sender()
+            assertTrue(firstSession.checkNow().needsConfirmation)
+            center.publish(null)
+            assertTrue(runCatching { firstSession.checkNow(confirm = true) }.isFailure)
+            val secondSession = sender()
+            assertTrue(secondSession.checkNow().needsConfirmation)
+            repo.saveSubscription(null, "New", second, false, 0, false)
+            assertTrue(runCatching { secondSession.checkNow(confirm = true) }.isFailure)
+            assertEquals(0, center.writes)
+            val thirdSession = sender()
+            assertTrue(thirdSession.checkNow().needsConfirmation)
+            thirdSession.checkNow(confirm = true)
+            center.publish(null)
+            assertTrue(runCatching { thirdSession.checkNow() }.isFailure)
+            assertEquals(1, center.writes)
+            assertNull(center.envelope)
+        }
+    }
+
+    @Test fun portableReceiverPreviewsThenOnlyAutoAddsNewSubscriptions() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        PortableSyncCenter().use { center ->
+            val session = PortableSyncSession(center.client, repo, PortableSyncSession.Direction.RECEIVE, center.password, autoAdd = true)
+            assertFalse(session.checkNow().imported)
+            center.publishFixture()
+            assertTrue(session.checkNow().needsConfirmation)
+            assertTrue(repo.subscriptions.value.isEmpty())
+            assertTrue(session.checkNow(confirm = true).imported)
+            val original = repo.subscriptions.value.single()
+            val policy = repo.routing.value.policy!!
+            val custom = policy.copy(defaultOutbound = "direct", presetRevision = 1, groups = policy.groups.map { it.copy(packages = listOf("app.keep")) })
+            repo.updateLocalRouting(custom)
+            center.publish(center.payload)
+            assertFalse(session.checkNow().imported)
+            assertTrue(runCatching { repo.previewPreferences(center.payload.toString()) }.isFailure)
+            val next = center.payload
+            val body = next.getJSONObject("preferences")
+            val rows = body.getJSONArray("local_subscriptions")
+            rows.put(JSONObject(rows.getJSONObject(0).toString()).put("id", "22222222-2222-2222-2222-222222222222")
+                .put("name", "Additional").put("url", "https://sub.test/new"))
+            center.publish(next)
+            assertTrue(session.checkNow().imported)
+            assertFalse(session.checkNow().imported)
+            assertEquals(2, repo.subscriptions.value.size)
+            assertEquals(original, repo.subscriptions.value.first())
+            assertEquals(custom, repo.routing.value.policy)
+            val groups = body.getJSONArray("groups")
+            groups.put(JSONObject(groups.getJSONObject(0).toString()).put("id", "custom-new")
+                .put("label", "Another").put("domains", org.json.JSONArray().put("example.net")))
+            center.publish(next)
+            assertTrue(session.checkNow().needsConfirmation)
+            assertEquals(custom, repo.routing.value.policy)
+            assertTrue(session.checkNow(confirm = true).imported)
+            assertEquals(2, repo.routing.value.policy!!.groups.size)
+            rows.getJSONObject(0).put("name", "Changed")
+            center.publish(next)
+            assertTrue(runCatching { session.checkNow() }.isFailure)
+            assertEquals(original, repo.subscriptions.value.first())
+            assertEquals(enrollment, credentialStore.value)
+            assertEquals(0, center.writes)
+            assertEquals(0, centerCalls)
+        }
+    }
+
+    @Test fun portableReceiverDefaultsToReviewAndRespectsShutdownDuringValidation() = runBlocking {
+        val repo = repository()
+        PortableSyncCenter().use { center ->
+            fun receiver() = PortableSyncSession(center.client, repo, PortableSyncSession.Direction.RECEIVE, center.password)
+            center.publishFixture()
+            assertTrue(runCatching { receiver().checkNow() }.isFailure)
+            repo.switchMode(ClientMode.STANDALONE)
+            val session = receiver()
+            assertTrue(session.checkNow().needsConfirmation)
+            assertTrue(session.checkNow(confirm = true).imported)
+            val next = center.payload
+            val rows = next.getJSONObject("preferences").getJSONArray("local_subscriptions")
+            rows.put(JSONObject(rows.getJSONObject(0).toString()).put("id", "33333333-3333-3333-3333-333333333333")
+                .put("name", "New").put("url", "https://sub.test/another"))
+            center.publish(next)
+            assertTrue(session.checkNow().needsConfirmation)
+            RuntimeBridge.validator = object : ConfigValidator {
+                override fun validate(content: String) { session.close() }
+            }
+            assertTrue(runCatching { session.checkNow(confirm = true) }.isFailure)
+            assertEquals(1, repo.subscriptions.value.size)
+            assertEquals(1, records.value.size)
+            assertEquals(0, center.writes)
+        }
+    }
+
+    @Test fun portableReceiverRejectsStaleReviewsWrongPasswordsAndOtherFormats() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        PortableSyncCenter().use { center ->
+            fun receiver() = PortableSyncSession(center.client, repo, PortableSyncSession.Direction.RECEIVE, center.password)
+            center.publishFixture()
+            val wrong = "wrong-password".toCharArray()
+            val locked = PortableSyncSession(center.client, repo, PortableSyncSession.Direction.RECEIVE, wrong)
+            assertTrue(runCatching { locked.checkNow() }.isFailure)
+            assertTrue(wrong.all { it == '\u0000' })
+            val receiver = receiver()
+            center.offline = true
+            assertTrue(receiver.checkNow().message.contains("再试"))
+            center.offline = false
+            assertTrue(receiver.checkNow().needsConfirmation)
+            center.publish(null)
+            assertTrue(runCatching { receiver.checkNow(confirm = true) }.isFailure)
+            assertTrue(runCatching { receiver().checkNow() }.isFailure)
+            center.publish(JSONObject(repo.exportPreferences()))
+            assertTrue(runCatching { receiver().checkNow() }.isFailure)
+            center.expired = true
+            assertTrue(runCatching { receiver().checkNow() }.isFailure)
+            assertFalse(center.client.authenticated)
+            assertTrue(repo.subscriptions.value.isEmpty())
+            assertEquals(0, center.writes)
+        }
+    }
+
     private class HealthRuntime : RuntimeControl {
         var results = emptyMap<String, Int?>()
         var probe: ((String, String) -> Int?)? = null

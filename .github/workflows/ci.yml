@@ -19,6 +19,7 @@ jobs:
       - run: python scripts/test-runtime-manifest.py
       - run: python scripts/client-release.py check
       - run: python scripts/test-client-release.py
+      - run: python scripts/test-backup.py
 
   http-debug-engine:
     name: Local HTTPS decryption, replay and packaged engine

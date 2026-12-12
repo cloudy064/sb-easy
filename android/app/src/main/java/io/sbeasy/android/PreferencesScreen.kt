@@ -37,6 +37,7 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
     var mfa by remember { mutableStateOf("") }
     var needsMfa by remember { mutableStateOf(false) }
     var session by remember { mutableStateOf<PreferencesSyncClient?>(null) }
+    var syncing by remember { mutableStateOf(false) }
     var loggedIn by remember { mutableStateOf(false) }
     var slot by remember { mutableStateOf("android-personal") }
     var remote by remember { mutableStateOf<RemotePreferences?>(null) }
@@ -102,29 +103,31 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
         TextButton(onClick = onBack, enabled = !busy) { Text("返回设置") }
         Text("加密偏好与中心漫游", style = MaterialTheme.typography.headlineSmall)
         Text("保存订阅、缓存节点及一般域名/出口/健康偏好。设备凭据、应用包规则、内网身份密钥、采集授权和 CA 不会导出。导入前请停止 VPN。")
-        OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("恢复口令（至少 12 个 UTF-8 字节）") },
-            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
-        Text("此口令只用于本机加密，不发送给中心、不保存。忘记口令无法恢复。支持 Android 存档和跨端文件，文件上限 1 MiB。", style = MaterialTheme.typography.bodySmall)
-        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("本地文件", style = MaterialTheme.typography.titleMedium)
-            Button(enabled = !busy && password.isNotEmpty(), onClick = { perform {
-                pendingExport = encrypt(); exportFile.launch("sb-easy-android-preferences.sbp")
-            } }) { Text("导出 Android 加密存档") }
-            Text("跨端文件可在 Windows 或 Android 独立模式中合并。仅迁移本机 HTTPS 与离线订阅、缓存节点。域名组只包含固定使用本机订阅节点的规则。自动组、直连和设备设置不迁移。", style = MaterialTheme.typography.bodySmall)
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Checkbox(checked = includeRoutes, onCheckedChange = { includeRoutes = it }, enabled = !busy)
-                Text("包含固定域名组和首次导入的默认节点")
-            }
-            OutlinedButton(enabled = !busy && password.isNotEmpty(), onClick = { perform {
-                pendingExport = encrypt(crossPlatform = true)
-                exportFile.launch("sb-easy-portable-preferences.json")
-            } }) { Text("跨端加密导出") }
-            OutlinedButton(enabled = !busy, onClick = { encrypted = null; importFile.launch(arrayOf("*/*")) }) { Text("选择加密文件") }
-            OutlinedButton(enabled = !busy && encrypted != null && password.isNotEmpty(), onClick = { perform { prepareImport(requireNotNull(encrypted)) } }) { Text("解密并预览导入") }
-        } }
+        if (!syncing) {
+            OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("恢复口令（至少 12 个 UTF-8 字节）") },
+                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
+            Text("此口令只用于本机加密，不发送给中心、不保存。忘记口令无法恢复。支持 Android 存档和跨端文件，文件上限 1 MiB。", style = MaterialTheme.typography.bodySmall)
+            Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("本地文件", style = MaterialTheme.typography.titleMedium)
+                Button(enabled = !busy && password.isNotEmpty(), onClick = { perform {
+                    pendingExport = encrypt(); exportFile.launch("sb-easy-android-preferences.sbp")
+                } }) { Text("导出 Android 加密存档") }
+                Text("跨端文件可在 Windows 或 Android 独立模式中合并。仅迁移本机 HTTPS 与离线订阅、缓存节点。域名组只包含固定使用本机订阅节点的规则。自动组、直连和设备设置不迁移。", style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(checked = includeRoutes, onCheckedChange = { includeRoutes = it }, enabled = !busy)
+                    Text("包含固定域名组和首次导入的默认节点")
+                }
+                OutlinedButton(enabled = !busy && password.isNotEmpty(), onClick = { perform {
+                    pendingExport = encrypt(crossPlatform = true)
+                    exportFile.launch("sb-easy-portable-preferences.json")
+                } }) { Text("跨端加密导出") }
+                OutlinedButton(enabled = !busy, onClick = { encrypted = null; importFile.launch(arrayOf("*/*")) }) { Text("选择加密文件") }
+                OutlinedButton(enabled = !busy && encrypted != null && password.isNotEmpty(), onClick = { perform { prepareImport(requireNotNull(encrypted)) } }) { Text("解密并预览导入") }
+            } }
+        }
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("中心账户漫游", style = MaterialTheme.typography.titleMedium)
-            Text("单独登录中心账户；会话只保留到离开本页。只有点击同步才传输加密文件，独立模式的设备状态不会随之上传。", style = MaterialTheme.typography.bodySmall)
+            Text("请单独登录 HTTPS 中心账户。会话只保留到离开本页，跨端同步默认关闭。", style = MaterialTheme.typography.bodySmall)
             if (!loggedIn) {
                 if (!needsMfa) {
                     OutlinedTextField(server, { server = it }, enabled = !busy, label = { Text("HTTPS 中心地址") }, modifier = Modifier.fillMaxWidth())
@@ -132,6 +135,7 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
                     OutlinedTextField(accountPassword, { accountPassword = it }, enabled = !busy, label = { Text("中心登录密码") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                     Button(enabled = !busy, onClick = { perform {
                         val next = PreferencesSyncClient(server); session = next; remote = null
+                        if (slot == PortableSyncSession.SLOT) slot = "android-personal"
                         val secret = accountPassword; accountPassword = ""
                         needsMfa = withContext(Dispatchers.IO) { next.login(username, secret) }
                         if (!needsMfa) remote = withContext(Dispatchers.IO) { next.get(slot) }
@@ -147,20 +151,32 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
                     TextButton(enabled = !busy, onClick = { session = null; needsMfa = false; mfa = "" }) { Text("重新登录") }
                 }
             } else {
-                OutlinedTextField(slot, { slot = it; remote = null }, enabled = !busy, label = { Text("私有槽位") }, modifier = Modifier.fillMaxWidth())
-                Text(remote?.let { "云端版本 ${it.revision}" + if (it.envelope == null) " · 无已保存偏好" else " · 有加密偏好" } ?: "请先读取此槽位的版本")
-                OutlinedButton(enabled = !busy, onClick = { perform {
-                    remote = withContext(Dispatchers.IO) { requireNotNull(session).get(slot) }; message = "已读取最新云端版本；本机偏好未改动。"
-                } }) { Text("重新读取云端") }
-                OutlinedButton(enabled = !busy && remote?.envelope != null && password.isNotEmpty(), onClick = { perform { prepareImport(requireNotNull(remote?.envelope)) } }) { Text("解密云端并预览导入") }
-                Button(enabled = !busy && remote != null && password.isNotEmpty(), onClick = { perform {
-                    upload = requireNotNull(remote).revision to encrypt()
-                } }) { Text("加密本机并同步到中心") }
-                TextButton(enabled = !busy && remote?.envelope != null, onClick = { deleteRevision = remote?.revision }) { Text("删除云端偏好") }
-                TextButton(enabled = !busy, onClick = { perform {
-                    try { withContext(Dispatchers.IO) { session?.logout() } }
-                    finally { session = null; loggedIn = false; remote = null; needsMfa = false }
-                } }) { Text("退出漫游账户") }
+                PortableSyncPanel(requireNotNull(session), enabled = !busy, onActiveChange = { active ->
+                    syncing = active
+                    if (active) { password = ""; message = "" }
+                }, onExpired = {
+                    session = null; loggedIn = false; remote = null; needsMfa = false
+                    message = "登录已过期，跨端同步已停止，请重新登录。"
+                })
+                if (!syncing) {
+                    Text("Android 手动备份与恢复", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(slot, { slot = it; remote = null }, enabled = !busy, label = { Text("Android 存档槽位") }, modifier = Modifier.fillMaxWidth())
+                    val validSlot = slot != PortableSyncSession.SLOT
+                    if (!validSlot) Text("该槽位专供上方的跨端同步使用")
+                    Text(remote?.let { "云端版本 ${it.revision}" + if (it.envelope == null) " · 无已保存偏好" else " · 有加密偏好" } ?: "请先读取此槽位的版本")
+                    OutlinedButton(enabled = validSlot && !busy, onClick = { perform {
+                        remote = withContext(Dispatchers.IO) { requireNotNull(session).get(slot) }; message = "已读取最新云端版本；本机偏好未改动。"
+                    } }) { Text("重新读取云端") }
+                    OutlinedButton(enabled = validSlot && !busy && remote?.envelope != null && password.isNotEmpty(), onClick = { perform { prepareImport(requireNotNull(remote?.envelope)) } }) { Text("解密云端并预览导入") }
+                    Button(enabled = validSlot && !busy && remote != null && password.isNotEmpty(), onClick = { perform {
+                        upload = requireNotNull(remote).revision to encrypt()
+                    } }) { Text("加密本机并同步到中心") }
+                    TextButton(enabled = validSlot && !busy && remote?.envelope != null, onClick = { deleteRevision = remote?.revision }) { Text("删除云端偏好") }
+                    TextButton(enabled = !busy, onClick = { perform {
+                        try { withContext(Dispatchers.IO) { session?.logout() } }
+                        finally { session = null; loggedIn = false; remote = null; needsMfa = false }
+                    } }) { Text("退出漫游账户") }
+                }
             }
         } }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())

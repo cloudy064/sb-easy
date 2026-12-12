@@ -143,6 +143,7 @@ typedef struct {
     size_t result_len;
     char *created_at;
     char *acked_at; /* nullable */
+    char *deadline_at, *dispatched_at, *cancelled_at, *retry_of, *retry_id; /* nullable */
 } sb_host_command;
 void sb_host_command_init(sb_host_command *c);
 void sb_host_command_free(sb_host_command *c);
@@ -328,7 +329,12 @@ int sb_store_enqueue_host_command(sb_store *s, const char *host_id, const char *
                                   sb_host_command *out, sb_err *err);
 int sb_store_list_host_commands(sb_store *s, const char *host_id, bool pending_only,
                                 sb_host_command_vec *out, sb_err *err);
-/* 1 acknowledged, 0 no matching command for that host, -1 error. */
+/* 1 claimed, 0 empty, -1 error. The returned snapshot is the original agent payload. */
+int sb_store_claim_host_command(sb_store *s, const char *host_id, sb_host_command *out, sb_err *err);
+int sb_store_cancel_host_command(sb_store *s, const char *host_id, const char *command_id, sb_err *err);
+int sb_store_retry_host_command(sb_store *s, const char *host_id, const char *command_id,
+                                sb_host_command *out, sb_err *err);
+/* 1 acknowledged, 0 no outstanding delivery for that host, -1 error. */
 int sb_store_acknowledge_host_command(sb_store *s, const char *host_id, const char *command_id,
                                       const char *status, const char *result /* nullable */,
                                       sb_err *err);

@@ -1,6 +1,7 @@
 #include "test.h"
 #include "http_test_support.h"
 #include "sb/observability.h"
+#include "../src/alert_delivery.h"
 #include "../src/http_internal.h"
 #include <sqlite3.h>
 
@@ -127,4 +128,93 @@ TEST(background_evaluation_node_failure_staleness_and_restart_persistence) {
     events = sb_observability_alerts(reopened, NULL, false, &err); REQUIRE(events);
     CHECK_EQ_INT(count_kind(events, "node_unreachable"), 1); CHECK_EQ_INT(count_kind(events, "node_probe_stale"), 1);
     sbj_free(events); sb_database_free(reopened); sb_proxy_record_free(&node); sb_host_free(&host); sb_test_server_stop(&t);
+}
+
+static sb_database *delivery_db;
+static int posts;
+static long reply;
+static const char test_secret[] = "test-signature-value";
+static int capture_post(const sb_http_request *req, sb_http_response *resp, sb_err *err) {
+    (void)err;
+    ++posts;
+    CHECK_STR(req->method, "POST");
+    CHECK_EQ_INT(req->max_redirects, 0);
+    CHECK(req->timeout_ms > 0 && req->timeout_ms <= 5000);
+    CHECK(!strstr(req->body, "private-host") && !strstr(req->body, test_secret));
+    unsigned char bytes[32];
+    sb_hmac_sha256(test_secret, strlen(test_secret), req->body, req->body_len, bytes);
+    char *hex = sb_hex_encode(bytes, sizeof bytes);
+    CHECK_CONTAINS(req->headers[1], "X-SB-Easy-Signature: sha256=");
+    CHECK_CONTAINS(req->headers[1], hex);
+    free(hex);
+    sbj *payload = sbj_parse_cstr(req->body);
+    const sbj *events = sbj_get(payload, "events");
+    CHECK_EQ_INT(sbj_arr_len(events), 1);
+    CHECK_STR(sbj_get_str(sbj_arr_at(events, 0), "phase", ""), posts < 3 ? "opened" : "resolved");
+    CHECK_STR(sbj_get_str(sbj_arr_at(events, 0), "kind", ""), "device_offline");
+    sbj_free(payload);
+    /* This would deadlock if the sender held the store lock. A recovery
+     * committed during POST must not be consumed with the preceding batch. */
+    if (posts == 2) CHECK_EQ_INT(sb_database_execute(delivery_db,
+        "UPDATE observability_alerts SET resolved_at=145 WHERE resource_id='private-host'", NULL), 0);
+    resp->status = reply;
+    return 0;
+}
+TEST(webhook_persistent_ordered_delivery_and_redaction) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    sb_observability_stop(t.server->observability);
+    delivery_db = sb_store_database(t.store);
+    posts = 0;
+    sb_alert_sink sink = {"https://notify.example/secret-path", test_secret, capture_post};
+    const char *invalid[] = {"http://notify.example", "https://u:p@notify.example", "https://x/#part", "https://"};
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        sb_alert_sink bad = {invalid[i], test_secret, capture_post};
+        REQUIRE(sb_alert_configure(delivery_db, &bad, NULL) == 0);
+        sbj *status = sb_alert_status(delivery_db, NULL);
+        CHECK(sbj_get_bool(status, "invalid", false));
+        CHECK(!sbj_get_bool(status, "enabled", true));
+        sbj_free(status);
+    }
+    const char *insert = "INSERT INTO observability_alerts(kind,resource_id,opened_at,updated_at) "
+                         "VALUES('device_offline','private-host',100,100)";
+    REQUIRE(sb_database_execute(delivery_db, insert, NULL) == 0);
+    REQUIRE(sb_alert_configure(delivery_db, &sink, NULL) == 0);
+    reply = 302;
+    CHECK_EQ_INT(sb_alert_dispatch(delivery_db, &sink, 110, NULL), 0);
+    CHECK_EQ_INT(posts, 1);
+    sb_database *reopened = sb_database_open(t.env.db_path, NULL); REQUIRE(reopened);
+    CHECK_EQ_INT(sb_alert_configure(reopened, &sink, NULL), 0);
+    CHECK_EQ_INT(sb_alert_dispatch(reopened, &sink, 139, NULL), 0);
+    sb_database_free(reopened);
+    CHECK_EQ_INT(posts, 1);
+    sb_test_response r = {0};
+    sb_test_request_ex(&t, "GET", "/api/observability", NULL, NULL, NULL, &r);
+    CHECK_EQ_INT(r.status, 200);
+    const sbj *delivery = sbj_get(r.json, "delivery");
+    CHECK_EQ_INT(sbj_get_int(delivery, "last_status", 0), 302);
+    CHECK_EQ_INT(sbj_get_int(delivery, "retry_at", 0), 140);
+    char *shown = sbj_dump(delivery, -1);
+    CHECK(!strstr(shown, "notify.example") && !strstr(shown, test_secret) && !strstr(shown, "secret-path"));
+    free(shown);
+    sb_test_response_free(&r);
+    reply = 204;
+    CHECK_EQ_INT(sb_alert_dispatch(delivery_db, &sink, 140, NULL), 0);
+    CHECK_EQ_INT(sb_alert_dispatch(delivery_db, &sink, 170, NULL), 0);
+    CHECK_EQ_INT(sb_alert_dispatch(delivery_db, &sink, 200, NULL), 0);
+    CHECK_EQ_INT(posts, 3);
+    sbj *status = sb_alert_status(delivery_db, NULL);
+    CHECK_EQ_INT(sbj_get_int(status, "last_success", 0), 170);
+    CHECK_EQ_INT(sbj_get_int(status, "pending", -1), 0);
+    CHECK_EQ_INT(sbj_get_int(status, "failures", -1), 0);
+    sbj_free(status);
+    REQUIRE(sb_database_execute(delivery_db, insert, NULL) == 0);
+    status = sb_alert_status(delivery_db, NULL);
+    CHECK_EQ_INT(sbj_get_int(status, "pending", 0), 1);
+    sbj_free(status);
+    sb_alert_sink disabled = {0};
+    REQUIRE(sb_alert_configure(delivery_db, &disabled, NULL) == 0);
+    CHECK_EQ_INT(sb_alert_dispatch(delivery_db, &sink, 220, NULL), 0);
+    CHECK_EQ_INT(posts, 3);
+    sb_test_server_stop(&t);
+    delivery_db = NULL;
 }

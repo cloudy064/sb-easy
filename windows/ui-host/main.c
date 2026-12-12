@@ -114,7 +114,7 @@ static char *request_service(const char *body, size_t length, void *user) {
             sbw_service_start_options options = {app->pipe, binary, NULL, true};
             unavailable = sbw_service_ensure(&options, app->cancel, 12000, NULL, &error); free(binary);
         }
-        DWORD timeout = app->receipt ? 3000 : (sb_streq(method, "connection.start") || sb_streq(method, "updates.install") ? 90000 : 35000);
+        DWORD timeout = app->receipt ? 3000 : (sb_streq(method, "connection.start") || sb_streq(method, "updates.install") || sb_streq(method, "preferences.sync") ? 90000 : 35000);
         char *serialized = sbj_dump(request, -1);
         if (!unavailable && !sbw_pipe_request(app->pipe, serialized, app->cancel, timeout, &response, &error)) {
             sbj *answer = sbw_json_parse(response, strlen(response), 32, &error);
@@ -130,6 +130,8 @@ static char *request_service(const char *body, size_t length, void *user) {
     }
     if (!response) response = response_json(failure(id, *error.code ? error.code : "SERVICE_UNAVAILABLE",
         *error.message ? error.message : "Local service is unavailable."));
+    sbj *password = sbj_get(sbj_get(request, "params"), "password");
+    if (sbj_is_string(password)) SecureZeroMemory(password->v.str.ptr, password->v.str.len);
     sbj_free(request); return response;
 }
 static void open_web(desktop *app) {

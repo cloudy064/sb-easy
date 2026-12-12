@@ -1,4 +1,5 @@
 #include "sb/observability.h"
+#include "alert_delivery.h"
 #include "sqlite_internal.h"
 #include <openssl/crypto.h>
 #include <pthread.h>
@@ -8,6 +9,7 @@
 #define MAX_COUNTER INT64_C(9007199254740991)
 struct sb_observability {
     sb_database *database;
+    sb_alert_sink delivery;
     pthread_mutex_t mutex;
     pthread_cond_t wakeup;
     pthread_t thread;
@@ -366,6 +368,7 @@ static void *monitor_loop(void *arg) {
     while (!monitor->stopping) {
         pthread_mutex_unlock(&monitor->mutex);
         sb_observability_evaluate(monitor->database, sb_unix_now(), NULL);
+        sb_alert_dispatch(monitor->database, &monitor->delivery, sb_unix_now(), NULL);
         pthread_mutex_lock(&monitor->mutex);
         struct timespec wake; clock_gettime(CLOCK_REALTIME, &wake); wake.tv_sec += 30;
         if (!monitor->stopping) pthread_cond_timedwait(&monitor->wakeup, &monitor->mutex, &wake);
@@ -379,6 +382,12 @@ sb_observability *sb_observability_new(sb_database *database) {
 int sb_observability_start(sb_observability *monitor, sb_err *err) {
     pthread_mutex_lock(&monitor->mutex);
     if (monitor->running) { pthread_mutex_unlock(&monitor->mutex); return 0; }
+    monitor->delivery = (sb_alert_sink){getenv("SB_EASY_ALERT_WEBHOOK_URL"),
+        getenv("SB_EASY_ALERT_WEBHOOK_SECRET"), sb_http_perform};
+    if (sb_alert_configure(monitor->database, &monitor->delivery, err) != 0) {
+        pthread_mutex_unlock(&monitor->mutex);
+        return -1;
+    }
     monitor->stopping = false;
     int rc = pthread_create(&monitor->thread, NULL, monitor_loop, monitor);
     monitor->running = rc == 0; pthread_mutex_unlock(&monitor->mutex);

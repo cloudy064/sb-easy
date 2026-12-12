@@ -37,7 +37,7 @@ sbj *sbw_tray_request(const char *body, size_t length, sbw_error *error) {
         "routing.group_remove", "routing.probe", "routing.delay", "routing.health.set", "routing.health.check",
         "routing.automatic.set", "preferences.export", "preferences.preview", "preferences.apply",
         "preferences.cloud.login", "preferences.cloud.mfa", "preferences.cloud.logout", "preferences.cloud.get",
-        "preferences.cloud.put", "preferences.cloud.delete", "mode.set", "management.settings.get", "management.settings.set",
+        "preferences.cloud.put", "preferences.cloud.delete", "preferences.sync", "mode.set", "management.settings.get", "management.settings.set",
         "subscriptions.import", "subscriptions.refresh", "subscriptions.fetch", "subscriptions.save", "subscriptions.remove",
         "connection.start", "connection.stop", "runtime.snapshot", "runtime.summary", "tailscale.status", "traffic.snapshot", "traffic.clear", "logs.snapshot",
         "extensions.list", "extensions.change", "extensions.catalog", "extensions.catalog_update", "extensions.rollback",

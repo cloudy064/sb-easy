@@ -471,7 +471,10 @@ TEST(hosts_contract) {
     r = call_as(&t, "legacy-self-token", "POST", ack_path, "{\"status\":\"done\",\"result\":\"wrong host\"}");
     CHECK_EQ_INT(r.status, 200); /* cross-host acknowledgements do not leak existence */
     sb_test_response_free(&r);
-    CHECK_EQ_INT(pending_commands(&t, host_id), 1); /* ...and do not acknowledge */
+    CHECK_EQ_INT(pending_commands(&t, host_id), 0);
+    r = call(&t, "GET", commands_path, NULL);
+    CHECK_STR(jstr(r.json, "0.status"), "dispatched"); /* wrong host cannot acknowledge */
+    sb_test_response_free(&r);
     r = call_as(&t, original_token, "POST", ack_path, "{\"status\":\"done\",\"result\":\"reloaded\"}");
     CHECK_EQ_INT(r.status, 200); /* the owning agent acknowledges */
     sb_test_response_free(&r);
@@ -1256,10 +1259,16 @@ TEST(agent_reports) {
     sb_test_response_free(&r);
     CHECK_EQ_INT(pending_commands(&t, id), 1);
     r = call_as(&t, token, "POST", ack, "{\"status\":\"nope\"}");
+    CHECK_EQ_INT(r.status, 400); /* an invalid status must not enable retry */
+    sb_test_response_free(&r);
+    r = call_as(&t, token, "GET", "/api/agent/commands", NULL);
+    CHECK_STR(jstr(r.json, "0.id"), command);
+    sb_test_response_free(&r);
+    r = call_as(&t, token, "POST", ack, "{\"status\":\"failed\"}");
     CHECK_STR(r.body, "{\"ok\":true}");
     sb_test_response_free(&r);
     r = call(&t, "GET", path, NULL);
-    CHECK_STR(jstr(r.json, "0.status"), "failed"); /* anything but "done" is a failure */
+    CHECK_STR(jstr(r.json, "0.status"), "failed");
     CHECK(sbj_is_null(jpath(r.json, "0.result")));
     CHECK(jstr(r.json, "0.acked_at") != NULL);
     sb_test_response_free(&r);

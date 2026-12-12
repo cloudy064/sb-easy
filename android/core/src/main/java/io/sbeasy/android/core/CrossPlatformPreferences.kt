@@ -91,6 +91,35 @@ internal object CrossPlatformPreferences {
             null, crossPlatform = true)
     }
 
+    // A later snapshot includes records already received. Compare only wire fields,
+    // retaining local quota, refresh history, app bindings and probe settings.
+    fun additions(incoming: PortablePreferences, local: PortablePreferences): PortablePreferences? {
+        require(incoming.crossPlatform)
+        val subscriptions = incoming.subscriptions.filter { next ->
+            val old = local.subscriptions.find { it.id == next.id } ?: return@filter true
+            require(old.name == next.name && old.remote == next.remote &&
+                (!old.remote || old.source == next.source && old.intervalMinutes == next.intervalMinutes) &&
+                old.nodes.size == next.nodes.size && old.nodes.indices.all {
+                    ConfigMergePatch.equal(JSONObject(old.nodes[it]), JSONObject(next.nodes[it]))
+                }) { "同一订阅在两端的内容不同，请手动核对。未修改本机内容" }
+            false
+        }
+        val routes = requireNotNull(incoming.standaloneRouting)
+        val groups = routes.groups.filter { next ->
+            val matches = local.standaloneRouting?.groups.orEmpty().filter {
+                it.id == next.id || "custom-" + it.id == next.id
+            }
+            if (matches.isEmpty()) return@filter true
+            val old = matches.singleOrNull()
+            require(old != null && old.name == next.name && old.domains == next.domains && old.outbound == next.outbound) {
+                "同一域名组在两端的内容不同，请手动核对。未修改本机内容"
+            }
+            false
+        }
+        if (subscriptions.isEmpty() && groups.isEmpty()) return null
+        return incoming.copy(subscriptions = subscriptions, standaloneRouting = routes.copy(groups = groups))
+    }
+
     fun merge(incoming: PortablePreferences, local: PortablePreferences): PortablePreferences {
         require(incoming.crossPlatform)
         val all = local.subscriptions + incoming.subscriptions

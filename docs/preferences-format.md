@@ -90,12 +90,38 @@ read by Android's `PreferencesTest` and the native Windows
 `windows_preferences_transfer` test. The password, salt and nonce in the vector
 are public and only for tests.
 
+## Foreground automatic transfer
+
+Windows 0.11.0 and Android 1.7.0 add an opt-in workflow for independent devices.
+Sign in to the same HTTPS panel account on both devices. Pick **发送** on the source
+and **接收** on the other device. Use the same separate archive passphrase. Keep
+both preference pages open in the foreground for periodic checks, about every
+30 seconds. Android must disconnect its VPN before importing. Stop the session
+when done. The encrypted snapshot remains available when the source leaves, so
+devices can also take turns. The session passphrase is kept in memory only.
+
+The fixed account slot `portable-personal-v1` carries one complete encrypted
+`portable` snapshot. It is independent of the full platform backups and does
+not use the agent enrollment token. Start with one sender. Replacing an existing
+different snapshot requires review. The sender compares local contents before
+encrypting, so random salts never cause unchanged data to be uploaded repeatedly.
+A concurrent writer, changed revision or deletion interrupts an active sender.
+Refresh and review before restarting.
+
+The receiver previews the first addition and new domain groups. It can optionally
+accept subsequent subscription additions during the authorized session. It skips
+identical records from earlier snapshots. A conflicting record stops the merge.
+Local changes, deletions and managed settings never propagate as automatic
+overwrites on the receiver. Use manual resolution for a changed subscription
+or a removed group. The separate file import still rejects duplicates.
+
 ## HTTP contract
 
 All paths are relative to the panel origin and require a registered Bearer session.
 Any role can manage its own preferences; no account can address another account's
 slot. Slot names contain 1–64 ASCII letters, digits, `_` or `-`. Clients currently
-use `web-personal`, `android-personal` and `windows-personal`.
+use `web-personal`, `android-personal`, `windows-personal`, `portable-personal-v1` and
+`web-rollout-v1`.
 
 - `GET /api/auth/preferences/{slot}` returns `{revision,updated_at,envelope}` and
   `ETag: "<revision>"`; an unused slot returns 404.
@@ -118,7 +144,7 @@ Password login is `POST /api/auth/login`. If it returns `mfa_required` and a
 an authenticator/recovery code to `POST /api/auth/login/mfa`. The returned panel
 session is distinct from managed enrollment tokens. Remote native sync requires
 HTTPS with normal certificate verification. Logout revokes that session on the
-server. Passphrases are not saved for automatic synchronization.
+server. Passphrases are never persisted for automatic synchronization.
 
 ## Windows full payload and import behavior
 

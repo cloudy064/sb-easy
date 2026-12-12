@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
+import PortableSync from './PortableSync.vue'
 import { BridgeError, type NativeBridge } from '../lib/bridge'
 import { validPreferencesEnvelope, type PreferencesCloud, type PreferencesEnvelope, type PreferencesPreview } from '../lib/protocol'
-const props = defineProps<{ bridge: NativeBridge; disabled: boolean; configured: boolean; running: boolean }>()
+const props = defineProps<{ bridge: NativeBridge; syncEnabled: boolean; disabled: boolean; configured: boolean; running: boolean }>()
 const emit = defineEmits<{ busy: [value: boolean]; applied: [] }>()
 const password = ref(''), accountPassword = ref(''), code = ref(''), server = ref(''), username = ref('')
-const busy = ref(false), notice = ref(''), failed = ref(false)
+const syncing = ref(false), busy = ref(false), notice = ref(''), failed = ref(false)
 const envelope = ref<PreferencesEnvelope>(), exported = ref(''), preview = ref<PreferencesPreview>(), cloud = ref<PreferencesCloud>()
 const confirmDelete = ref(false), fileName = ref(''), includeRoutes = ref(true)
 let alive = true
@@ -90,6 +91,11 @@ async function removeRemote() {
   if (!cloud.value?.revision_known) return
   await action(async () => { cloud.value = await props.bridge.request('preferences.cloud.delete', { session_id: cloud.value!.session_id, revision: cloud.value!.revision }, { timeoutMs: 30000 }); confirmDelete.value = false; notice.value = '远端加密存档已删除。' })
 }
+function expired() {
+  cloud.value = undefined
+  failed.value = true
+  notice.value = '面板登录已过期，跨端同步已停止。请重新登录。'
+}
 async function logout() {
   if (!cloud.value?.session_id) return
   const session = cloud.value.session_id
@@ -101,7 +107,7 @@ onBeforeUnmount(() => { alive = false; password.value = ''; accountPassword.valu
 <template>
   <section class="panel preferences-panel" aria-labelledby="preferences-title">
     <div class="section-heading"><h2 id="preferences-title">加密偏好与个人同步</h2></div>
-    <p class="input-hint">同步本机订阅、通用出口选择与健康策略。设备注册、域名和进程自定义分组、自动连接、防泄漏、抓包和证书会留在本机。存档密码仅在本次操作中使用。</p>
+    <p class="input-hint">同步本机订阅、通用出口选择与健康策略。设备注册、域名和进程自定义分组、自动连接、防泄漏、抓包和证书会留在本机。文件和 Windows 存档密码仅在本次操作中使用。</p>
     <label class="preferences-field">存档密码<input v-model="password" type="password" autocomplete="new-password" maxlength="1024" :disabled="disabled" placeholder="至少 12 个 UTF-8 字节，建议使用长密码" data-testid="preferences-password" /></label>
     <div class="preferences-actions"><button class="secondary-button" :disabled="disabled || !configured || !password" @click="exportFile()" data-testid="preferences-export">导出 Windows 存档</button><label class="secondary-button preferences-file" :class="{ disabled }">选择加密文件<input type="file" accept="application/json,.json" :disabled="disabled" @change="chooseFile" data-testid="preferences-file" /></label><button class="secondary-button" :disabled="disabled || !envelope || !password" @click="previewArchive(false)" data-testid="preferences-preview">解密并预览</button></div>
     <details class="preferences-export">
@@ -128,15 +134,19 @@ onBeforeUnmount(() => { alive = false; password.value = ''; accountPassword.valu
       </template>
       <p class="input-hint">{{ running ? '正在连接，应用时会验证配置并重新连接，已有连接可能中断。' : '导入不会自动连接。' }} 预览 5 分钟内有效，本机内容变化后需重新预览。</p>
       <div class="preferences-actions">
-        <button class="primary-button" :disabled="disabled" @click="applyArchive" data-testid="preferences-apply">{{ preview.added_groups ? '确认新增' : '确认应用偏好' }}</button>
+        <button class="primary-button" :disabled="disabled || syncing" @click="applyArchive" data-testid="preferences-apply">{{ preview.added_groups ? '确认新增' : '确认应用偏好' }}</button>
         <button class="text-button" :disabled="disabled" @click="preview = undefined">取消导入</button>
       </div>
     </div>
     <div class="preferences-cloud">
-      <h3>同步到自己的面板账号</h3><p class="input-hint">使用 HTTPS 面板地址及账号登录；设备注册码不能用于个人同步。账号会话不写入磁盘；重新打开窗口后需登录，每次上传或解密都需重新输入存档密码。</p>
+      <h3>同步到自己的面板账号</h3><p class="input-hint">使用 HTTPS 面板地址及账号登录；设备注册码不能用于个人同步。账号会话不写入磁盘；重新打开窗口后需登录，Windows 存档每次上传或解密都需重新输入存档密码。</p>
       <form v-if="!cloud?.connected && !cloud?.mfa_required" class="preferences-login" @submit.prevent="login"><label class="preferences-field">HTTPS 面板地址<input v-model="server" type="url" required placeholder="https://panel.example.com" :disabled="disabled" autocomplete="url" /></label><label class="preferences-field">面板用户名<input v-model="username" required maxlength="256" :disabled="disabled" autocomplete="username" /></label><label class="preferences-field">面板账号密码<input v-model="accountPassword" type="password" required maxlength="4096" :disabled="disabled" autocomplete="current-password" /></label><button class="secondary-button" :disabled="disabled" data-testid="preferences-login">登录面板账号</button></form>
       <form v-else-if="cloud.mfa_required" class="preferences-login" @submit.prevent="mfa"><label class="preferences-field">动态码或恢复码<input v-model="code" required maxlength="128" :disabled="disabled" autocomplete="one-time-code" /></label><button class="secondary-button" :disabled="disabled">完成登录验证</button></form>
-      <template v-else-if="cloud?.connected"><p class="preferences-account">{{ cloud.username }} · {{ cloud.server }}</p><div class="preferences-actions"><button class="secondary-button" :disabled="disabled" @click="getRemote" data-testid="preferences-cloud-get">读取远端状态</button><button class="secondary-button" :disabled="disabled || !configured || !cloud.revision_known || !password" @click="upload" data-testid="preferences-cloud-put">加密上传本机偏好</button><button class="secondary-button" :disabled="disabled || !cloud.envelope || !password" @click="previewArchive(true)">预览远端存档</button><button class="text-button" :disabled="disabled" @click="logout">退出账号</button></div><p class="input-hint">{{ cloud.revision_known ? `已读取版本 ${cloud.revision}${cloud.updated_at ? ' · ' + new Date(cloud.updated_at * 1000).toLocaleString('zh-CN') : ''}` : '需读取远端状态；冲突时不会覆盖其他设备的修改。' }}</p><button v-if="cloud.envelope && cloud.revision_known && !confirmDelete" class="text-button" :disabled="disabled" @click="confirmDelete = true">删除远端存档</button><div v-if="confirmDelete" class="preferences-actions"><span>确认删除远端加密存档？本机偏好保留。</span><button class="danger-button" :disabled="disabled" @click="removeRemote">确认删除</button><button class="text-button" :disabled="disabled" @click="confirmDelete = false">取消</button></div></template>
+      <template v-else-if="cloud?.connected"><p class="preferences-account">{{ cloud.username }} · {{ cloud.server }}</p>
+        <PortableSync v-if="syncEnabled" :bridge="bridge" :session="cloud.session_id" :disabled="disabled" :configured="configured" :running="running"
+          @busy="emit('busy', $event)" @applied="emit('applied')" @active="syncing = $event" @expired="expired" />
+        <h3>Windows 专用存档 · 手动管理</h3>
+        <div class="preferences-actions"><button class="secondary-button" :disabled="disabled" @click="getRemote" data-testid="preferences-cloud-get">读取远端状态</button><button class="secondary-button" :disabled="disabled || !configured || !cloud.revision_known || !password" @click="upload" data-testid="preferences-cloud-put">加密上传本机偏好</button><button class="secondary-button" :disabled="disabled || !cloud.envelope || !password" @click="previewArchive(true)">预览远端存档</button><button class="text-button" :disabled="disabled" @click="logout">退出账号</button></div><p class="input-hint">{{ cloud.revision_known ? `已读取版本 ${cloud.revision}${cloud.updated_at ? ' · ' + new Date(cloud.updated_at * 1000).toLocaleString('zh-CN') : ''}` : '需读取远端状态；冲突时不会覆盖其他设备的修改。' }}</p><button v-if="cloud.envelope && cloud.revision_known && !confirmDelete" class="text-button" :disabled="disabled" @click="confirmDelete = true">删除远端存档</button><div v-if="confirmDelete" class="preferences-actions"><span>确认删除远端加密存档？本机偏好保留。</span><button class="danger-button" :disabled="disabled" @click="removeRemote">确认删除</button><button class="text-button" :disabled="disabled" @click="confirmDelete = false">取消</button></div></template>
     </div>
     <p v-if="notice" :class="failed ? 'diagnostic-error' : 'input-hint'" :role="failed ? 'alert' : 'status'">{{ notice }}</p>
   </section>

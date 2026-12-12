@@ -69,9 +69,11 @@ class PreferencesSyncClient(server: String, transport: OkHttpClient? = null) {
         return remote(request("DELETE", slotPath(slot), revision = revision).second)
     }
 
+    internal fun cancelRequests() = client.dispatcher.cancelAll()
+
     fun close() {
         token = null; challenge = null; jar.cookies = emptyList()
-        client.dispatcher.cancelAll()
+        cancelRequests()
         client.connectionPool.evictAll()
     }
 
@@ -86,11 +88,17 @@ class PreferencesSyncClient(server: String, transport: OkHttpClient? = null) {
     }
 
     private fun remote(body: JSONObject): RemotePreferences {
-        val revision = body.getLong("revision")
-        require(revision >= 0) { "无效的云端版本" }
+        val revision = when (val value = body.opt("revision")) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> error("无效的云端版本")
+        }
         val envelope = body.optJSONObject("envelope")?.toString()
+        val deleted = body.opt("deleted") == true
+        require(revision > 0 && (!body.has("deleted") || body.opt("deleted") is Boolean) &&
+            (if (deleted) body.isNull("envelope") else envelope != null)) { "云端版本或内容无效" }
         if (envelope != null) PreferencesEnvelope.inspect(envelope)
-        return RemotePreferences(revision, body.optLong("updated_at"), envelope, body.optBoolean("deleted"))
+        return RemotePreferences(revision, body.optLong("updated_at"), envelope, deleted)
     }
 
     private fun request(method: String, path: String, content: String? = null, revision: Long? = null,

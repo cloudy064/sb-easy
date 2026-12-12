@@ -296,6 +296,11 @@ void sb_host_command_free(sb_host_command *c) {
     free(c->result);
     free(c->created_at);
     free(c->acked_at);
+    free(c->deadline_at);
+    free(c->dispatched_at);
+    free(c->cancelled_at);
+    free(c->retry_of);
+    free(c->retry_id);
     memset(c, 0, sizeof *c);
 }
 sbj *sb_host_command_to_json(const sb_host_command *c) {
@@ -307,6 +312,11 @@ sbj *sb_host_command_to_json(const sb_host_command *c) {
     sbj_set(v, "result", c->result ? sbj_strn(c->result, c->result_len) : sbj_null());
     sbj_set_str(v, "created_at", S(c->created_at));
     sbj_set(v, "acked_at", opt_str(c->acked_at));
+    sbj_set(v, "deadline_at", opt_str(c->deadline_at));
+    sbj_set(v, "dispatched_at", opt_str(c->dispatched_at));
+    sbj_set(v, "cancelled_at", opt_str(c->cancelled_at));
+    sbj_set(v, "retry_of", opt_str(c->retry_of));
+    sbj_set(v, "retry_id", opt_str(c->retry_id));
     return v;
 }
 DEFINE_VEC(sb_host_command)
@@ -634,6 +644,11 @@ static void read_host_command(sqlite3_stmt *st, sb_host_command *c) {
     c->result_len = (size_t)sqlite3_column_bytes(st, 4);
     c->created_at = sbq_text(st, 5);
     c->acked_at = sbq_opt_text(st, 6);
+    c->deadline_at = sbq_opt_text(st, 7);
+    c->dispatched_at = sbq_opt_text(st, 8);
+    c->cancelled_at = sbq_opt_text(st, 9);
+    c->retry_of = sbq_opt_text(st, 10);
+    c->retry_id = sbq_opt_text(st, 11);
 }
 
 static void read_wireguard_peer(sqlite3_stmt *st, sb_wireguard_peer *p) {
@@ -772,7 +787,10 @@ static char *new_agent_token(void) {
     "last_fetch_result, created_at, updated_at, usage, last_attempt_at, last_error, "    \
     "next_refresh_at, failure_count "
 
-#define COMMAND_SELECT "SELECT id, host_id, command, status, result, created_at, acked_at "
+#define COMMAND_SELECT "SELECT id, host_id, command, status, result, created_at, acked_at, " \
+                       "deadline_at, dispatched_at, cancelled_at, retry_of, " \
+                       "(SELECT child.id FROM host_commands child WHERE child.retry_of = host_commands.id " \
+                       "AND child.host_id = host_commands.host_id) FROM host_commands "
 
 static char *controller_address(const char *address, size_t len, size_t *out_len) {
     if (!address || !len) {
@@ -2573,37 +2591,122 @@ int sb_store_update_agent_status(sb_store *s, const char *host_id, const sbj *st
  * host commands, latency
  * ====================================================================== */
 
-int sb_store_enqueue_host_command(sb_store *s, const char *host_id, const char *command,
-                                  sb_host_command *out, sb_err *err) {
-    if (sb_str_empty(command)) return sb_fail(err, SB_ERR_VALIDATION, "Command is required");
+/* A deadline limits delivery, not the truth of a later receipt. Only pending
+ * commands may expire. Keep dispatched timeouts open for the first real ACK. */
+#define COMMAND_DEADLINE "datetime('now', '+15 minutes')"
+#define COMMAND_READY "host_id = ?1 AND status = 'pending' AND deadline_at > datetime('now')"
+
+static int expire_commands(sqlite3 *h, const char *host_id, sb_err *err) {
+    sqlite3_stmt *st = sbq_prepare(h,
+        "UPDATE host_commands SET status = CASE status WHEN 'pending' THEN 'expired' ELSE 'unconfirmed' END "
+        "WHERE host_id = ?1 AND status IN ('pending', 'dispatched') AND deadline_at <= datetime('now')", err);
+    if (!st) return -1;
+    sbq_bind_text(st, 1, host_id);
+    return exec_stmt(st, err);
+}
+
+static int enqueue_command(sb_store *s, const char *host_id, const char *command, const char *retry_of,
+                           sb_host_command *out, sb_err *err) {
+    if (sb_streq(host_id, "self")) return sb_fail(err, SB_ERR_VALIDATION, "The self host has no remote agent");
     char *id = sb_uuid_v4();
     int rc = -1;
     LOCK(s);
     sqlite3 *h = H(s);
+    if (sbq_exec(h, "BEGIN IMMEDIATE", err) != 0) goto done;
     int r = host_exists(h, host_id, err);
     if (r == 0) sb_fail(err, SB_ERR_NOT_FOUND, "Host not found");
-    if (r != 1) goto done;
-    sqlite3_stmt *st = sbq_prepare(h,
-                                   "INSERT INTO host_commands "
-                                   "(id, host_id, command, status, created_at) "
-                                   "VALUES (?1, ?2, ?3, 'pending', datetime('now'))",
-                                   err);
-    if (!st) goto done;
+    if (r != 1 || expire_commands(h, host_id, err) != 0) goto rollback;
+    /* A retry copies its command from a failed record on this host. The
+     * unique indexes also protect against other sessions and lost responses. */
+    const char *sql = retry_of
+        ? "INSERT INTO host_commands (id, host_id, command, retry_of, deadline_at) "
+          "SELECT ?1, host_id, command, id, " COMMAND_DEADLINE " FROM host_commands "
+          "WHERE id = ?3 AND host_id = ?2 AND status = 'failed' AND command IN ('reload', 'restart') "
+          "ON CONFLICT DO NOTHING"
+        : "INSERT INTO host_commands (id, host_id, command, deadline_at) "
+          "VALUES (?1, ?2, ?3, " COMMAND_DEADLINE ") ON CONFLICT DO NOTHING";
+    sqlite3_stmt *st = sbq_prepare(h, sql, err);
+    if (!st) goto rollback;
     sbq_bind_text(st, 1, id);
-    sbq_bind_text(st, 2, S(host_id));
-    sbq_bind_text(st, 3, command);
-    if (exec_stmt(st, err) != 0) goto done;
-    st = sbq_prepare(h, COMMAND_SELECT "FROM host_commands WHERE id = ?1", err);
-    if (!st) goto done;
+    sbq_bind_text(st, 2, host_id);
+    sbq_bind_text(st, 3, retry_of ? retry_of : command);
+    if (exec_stmt(st, err) != 0) goto rollback;
+    if (sqlite3_changes(h) != 1) {
+        sb_fail(err, SB_ERR_CONFLICT, retry_of ? "Command cannot be retried, refresh command history"
+                                               : "This command is already queued or awaiting a receipt");
+        goto rollback;
+    }
+    st = sbq_prepare(h, COMMAND_SELECT "WHERE id = ?1", err);
+    if (!st) goto rollback;
     sbq_bind_text(st, 1, id);
     r = sbq_step_row(st, err);
     if (r == 1) read_host_command(st, out);
     if (r == 0) sb_fail(err, SB_ERR_GENERIC, "created host command could not be reloaded");
     sqlite3_finalize(st);
-    rc = r == 1 ? 0 : -1;
+    if (r == 1) rc = sbq_commit(h, err);
+rollback:
+    if (rc != 0) sbq_rollback(h);
 done:
     UNLOCK(s);
     free(id);
+    return rc;
+}
+
+int sb_store_enqueue_host_command(sb_store *s, const char *host_id, const char *command,
+                                  sb_host_command *out, sb_err *err) {
+    if (!sb_streq(command, "reload") && !sb_streq(command, "restart"))
+        return sb_fail(err, SB_ERR_VALIDATION, "Expected reload or restart");
+    return enqueue_command(s, host_id, command, NULL, out, err);
+}
+
+int sb_store_retry_host_command(sb_store *s, const char *host_id, const char *command_id,
+                                sb_host_command *out, sb_err *err) {
+    return enqueue_command(s, host_id, NULL, S(command_id), out, err);
+}
+
+int sb_store_cancel_host_command(sb_store *s, const char *host_id, const char *command_id, sb_err *err) {
+    LOCK(s);
+    sqlite3 *h = H(s);
+    sqlite3_stmt *st = sbq_prepare(h,
+        "UPDATE host_commands SET status = 'cancelled', cancelled_at = datetime('now') "
+        "WHERE " COMMAND_READY " AND id = ?2", err);
+    int rc = -1;
+    if (st) {
+        sbq_bind_text(st, 1, host_id);
+        sbq_bind_text(st, 2, command_id);
+        rc = exec_stmt(st, err);
+        if (rc == 0 && sqlite3_changes(h) == 0)
+            rc = sb_fail(err, SB_ERR_CONFLICT, "Command is no longer queued, refresh command history");
+    }
+    UNLOCK(s);
+    return rc;
+}
+
+/* The legacy agent stops its command loop after a failed ACK. Claim one at
+ * a time so that commands it never reached are still available and cancellable.
+ * No write transaction for idle polls. Only the winner of the conditional
+ * UPDATE can send the selected snapshot, even across SQLite connections. */
+int sb_store_claim_host_command(sb_store *s, const char *host_id, sb_host_command *out, sb_err *err) {
+    LOCK(s);
+    sqlite3 *h = H(s);
+    int rc = -1;
+    sqlite3_stmt *st = sbq_prepare(h, COMMAND_SELECT "WHERE " COMMAND_READY
+        " AND command IN ('reload', 'restart') ORDER BY created_at, rowid LIMIT 1", err);
+    if (!st) goto done;
+    sbq_bind_text(st, 1, host_id);
+    rc = sbq_step_row(st, err);
+    if (rc == 1) read_host_command(st, out);
+    sqlite3_finalize(st);
+    if (rc != 1) goto done;
+    st = sbq_prepare(h, "UPDATE host_commands SET status = 'dispatched', dispatched_at = datetime('now'), "
+                        "deadline_at = " COMMAND_DEADLINE " WHERE " COMMAND_READY " AND id = ?2", err);
+    rc = -1;
+    if (!st) goto done;
+    sbq_bind_text(st, 1, host_id);
+    sbq_bind_text(st, 2, out->id);
+    if (exec_stmt(st, err) == 0) rc = sqlite3_changes(h);
+done:
+    UNLOCK(s);
     return rc;
 }
 
@@ -2614,12 +2717,11 @@ int sb_store_list_host_commands(sb_store *s, const char *host_id, bool pending_o
     sqlite3 *h = H(s);
     int r = host_exists(h, host_id, err);
     if (r == 0) r = sb_fail(err, SB_ERR_NOT_FOUND, "Host not found");
+    if (r == 1 && expire_commands(h, host_id, err) != 0) r = -1;
     if (r == 1) {
         const char *sql = pending_only
-                              ? COMMAND_SELECT "FROM host_commands WHERE host_id = ?1 AND status = 'pending' "
-                                               "ORDER BY created_at"
-                              : COMMAND_SELECT "FROM host_commands WHERE host_id = ?1 "
-                                               "ORDER BY created_at DESC LIMIT 20";
+                              ? COMMAND_SELECT "WHERE " COMMAND_READY " ORDER BY created_at, rowid"
+                              : COMMAND_SELECT "WHERE host_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 20";
         sqlite3_stmt *st = sbq_prepare(h, sql, err);
         r = st ? 0 : -1;
         if (st) sbq_bind_text(st, 1, S(host_id));
@@ -2639,12 +2741,15 @@ int sb_store_acknowledge_host_command(sb_store *s, const char *host_id, const ch
 int sb_store_acknowledge_host_command_n(sb_store *s, const char *host_id, const char *command_id,
                                         const char *status, const char *result, size_t result_len,
                                         sb_err *err) {
+    if (!sb_streq(status, "done") && !sb_streq(status, "failed"))
+        return sb_fail(err, SB_ERR_VALIDATION, "Expected done or failed");
     LOCK(s);
     sqlite3 *h = H(s);
     int rc = -1;
     sqlite3_stmt *st = sbq_prepare(h,
                                    "UPDATE host_commands SET status = ?1, result = ?2, "
-                                   "acked_at = datetime('now') WHERE id = ?3 AND host_id = ?4",
+                                   "acked_at = datetime('now') WHERE id = ?3 AND host_id = ?4 "
+                                   "AND status IN ('dispatched', 'unconfirmed')",
                                    err);
     if (st) {
         sbq_bind_text(st, 1, S(status));

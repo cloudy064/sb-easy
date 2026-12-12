@@ -1,7 +1,7 @@
 """Take online SQLite snapshots and restore them only to a new directory."""
 import argparse
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import gzip
 import hashlib
@@ -19,6 +19,8 @@ import zlib
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 SNAPSHOT = re.compile(r"sb-easy-\d{8}-\d{6}-\d{6}Z\.db\.gz")
 BUFFER = 1024 * 1024
+STAMP = "sb-easy-%Y%m%d-%H%M%S-%fZ.db.gz"
+ERRORS = (ValueError, OSError, sqlite3.Error, EOFError, zlib.error)
 
 
 def positive(name, default):
@@ -98,6 +100,25 @@ def snapshots(directory):
                    and not checksum_path(p).is_symlink()), reverse=True)
 
 
+def created(archive):
+    return datetime.strptime(archive.name, STAMP).replace(tzinfo=timezone.utc)
+
+
+def at_or_before(directory, timestamp):
+    target = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    if target.tzinfo is None:
+        raise ValueError("Specify a timezone, e.g. 2026-01-15T03:30:00Z")
+    for archive in snapshots(directory):
+        if created(archive) <= target:
+            return archive
+    raise ValueError("No complete snapshot at or before that time")
+
+
+def daily_deadline(now, clock):
+    due = now.replace(hour=clock.hour, minute=clock.minute, second=0, microsecond=0)
+    return due if due <= now else due - timedelta(days=1)
+
+
 @contextmanager
 def locked_directory(directory):
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -108,7 +129,7 @@ def locked_directory(directory):
         os.close(fd)
 
 
-def create(source, directory):
+def create(source, directory, due=None):
     keep = positive("SB_EASY_BACKUP_KEEP", 14)
     if not source.is_file() or source.is_symlink():
         raise ValueError("No regular database file at SB_EASY_DB")
@@ -116,10 +137,16 @@ def create(source, directory):
     if directory.is_symlink() or directory.stat().st_mode & 0o022:
         raise ValueError("Backup directory must be private and not a symlink")
     with locked_directory(directory) as lock:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%fZ")
+        now = datetime.now(timezone.utc)
+        if due is not None:
+            retained = snapshots(directory)
+            if retained and created(retained[0]) > now:
+                raise ValueError("Future archive timestamp. Check system clock")
+            if retained and created(retained[0]) >= due:
+                return {"action": "already_saved", "archive": str(retained[0])}
         with tempfile.TemporaryDirectory(dir=directory) as work:
             snapshot = Path(work) / "snapshot.db"
-            archive = Path(work) / f"sb-easy-{stamp}.db.gz"
+            archive = Path(work) / now.strftime(STAMP)
             deadline = time.monotonic() + 300
 
             def progress(_status, _remaining, _total):
@@ -150,27 +177,70 @@ def create(source, directory):
         return {**report, "archive": str(target), "retained": len(snapshots(directory))}
 
 
+def schedule(source, directory, at, once):
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+        raise ValueError("--at requires HH:MM in UTC")
+    clock = datetime.strptime(at, "%H:%M").time()
+    while True:
+        due = daily_deadline(datetime.now(timezone.utc), clock)
+        try:
+            report = create(source, directory, due)
+            if once:
+                return report
+            print(json.dumps(report), flush=True)
+        except ERRORS as error:
+            if once:
+                raise
+            print(f"Scheduled backup failed ({type(error).__name__}). Retrying in 5 minutes",
+                  file=sys.stderr, flush=True)
+            time.sleep(300)
+            continue
+        # Recheck the wall clock after suspend and clock corrections.
+        while (wait := (due + timedelta(days=1) - datetime.now(timezone.utc)).total_seconds()) > 0:
+            time.sleep(min(60, wait))
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action")
     actions.add_parser("create", help="create a verified online backup (default)")
-    actions.add_parser("status", help="recheck the latest retained backup and display counts")
+    actions.add_parser("list", help="list complete snapshots newest first without extracting them")
+    run = actions.add_parser("run", help="daily backups and catch-up after downtime")
+    run.add_argument("--at", default="03:30", help="daily time in UTC, HH:MM")
+    run.add_argument("--once", action="store_true", help="check the latest due time, then exit")
+    status = actions.add_parser("status", help="recheck the latest retained backup and display counts")
+    status.add_argument("--max-age-hours", type=int, help="fail if the latest snapshot is older")
     for name in ("verify", "restore"):
         command = actions.add_parser(name)
-        command.add_argument("archive", type=Path)
+        command.add_argument("archive", type=Path, nargs="?")
+        command.add_argument("--before", help="select newest snapshot at or before an ISO timestamp with timezone")
         command.add_argument("--sha256", help="expected SHA-256 instead of the sidecar")
         if name == "restore":
             command.add_argument("--into", type=Path, required=True, help="new directory, must not exist")
     args = parser.parse_args()
     directory = Path(os.environ.get("SB_EASY_BACKUP_DIR", "./backups"))
+    source = Path(os.environ.get("SB_EASY_DB", "./data/sb-easy.db"))
     if args.action in (None, "create"):
-        return create(Path(os.environ.get("SB_EASY_DB", "./data/sb-easy.db")), directory)
+        return create(source, directory)
+    if args.action == "run":
+        return schedule(source, directory, args.at, args.once)
+    if args.action == "list":
+        return [{"archive": str(path), "created_at": created(path).isoformat(),
+                 "compressed_bytes": path.stat().st_size} for path in snapshots(directory)]
     if args.action == "status":
         files = snapshots(directory)
         if not files:
             raise ValueError("No complete snapshots found")
         args.archive, args.sha256 = files[0], None
+        if args.max_age_hours is not None:
+            age = (datetime.now(timezone.utc) - created(args.archive)).total_seconds()
+            if args.max_age_hours < 1 or not 0 <= age <= args.max_age_hours * 3600:
+                raise ValueError("Latest snapshot outside expected age range")
+    elif (args.archive is None) == (args.before is None):
+        raise ValueError("Choose either the archive file or --before")
+    elif args.before is not None:
+        args.archive = at_or_before(directory, args.before)
     # Stage on the same filesystem as the new directory. Never replace a
     # database path or mix a restored database with existing WAL sidecars.
     restore = args.action == "restore"
@@ -192,5 +262,5 @@ def main():
 if __name__ == "__main__":
     try:
         print(json.dumps(main()))
-    except (ValueError, OSError, sqlite3.Error, EOFError, zlib.error) as error:
+    except ERRORS as error:
         sys.exit(f"Backup failed: {error}")

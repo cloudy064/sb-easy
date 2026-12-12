@@ -859,26 +859,42 @@ class AgentRepository internal constructor(
         }
     }
 
+    internal suspend fun previewPortableSync(payload: String): PreferencesPreview? = syncMutex.withLock {
+        requirePreferencesStopped()
+        portablePreview(CrossPlatformPreferences.decode(payload), incremental = true)
+    }
+
+    private suspend fun portablePreview(snapshot: PortablePreferences, incremental: Boolean): PreferencesPreview? {
+        require(mode == ClientMode.STANDALONE) { "跨端偏好只导入独立模式，请先切换模式" }
+        val current = PortablePreferences(mutableSubscriptions.value, standaloneRoutingStore.load(), managedRoutingStore.load())
+        val imported = if (incremental) {
+            CrossPlatformPreferences.additions(snapshot, current) ?: return null
+        } else snapshot
+        val combined = CrossPlatformPreferences.merge(imported, current)
+        validatePreferences(combined)
+        val routes = requireNotNull(imported.standaloneRouting)
+        return PreferencesPreview(combined, preferencesBaseline(), buildString {
+            append("仅向独立模式新增 ${imported.subscriptions.size} 个订阅，含 ${imported.subscriptions.sumOf { it.nodes.size }} 个节点。")
+            imported.subscriptions.forEach { sub ->
+                val refresh = if (sub.remote && sub.intervalMinutes > 0) "，每 ${sub.intervalMinutes} 分钟刷新" else ""
+                append("\n${sub.name}（${if (sub.remote) "HTTPS" else "离线"}，${sub.nodes.size} 个节点$refresh）")
+            }
+            routes.groups.forEach { group ->
+                val sub = combined.subscriptions.first { group.outbound.startsWith(it.nodeTagPrefix) }
+                append("\n新增域名组 ${group.name}（${group.domains.size} 个域名）→ ${sub.name} / ${group.outbound.removePrefix(sub.nodeTagPrefix)}")
+            }
+            if (current.subscriptions.isEmpty() && current.standaloneRouting == null) {
+                val sub = imported.subscriptions.first { routes.defaultOutbound.startsWith(it.nodeTagPrefix) }
+                append("\n首次导入的默认出口：" + routes.defaultOutbound.removePrefix(sub.nodeTagPrefix))
+            }
+            append("\n保留本机已有规则、设备身份和受管设置。请只导入可信来源。")
+        }, canAutoAdd = current.subscriptions.isNotEmpty() && current.standaloneRouting == combined.standaloneRouting)
+    }
+
     suspend fun previewPreferences(payload: String): PreferencesPreview = syncMutex.withLock {
         requirePreferencesStopped()
         val imported = withContext(Dispatchers.Default) { PreferencesPayload.decode(payload) }
-        if (imported.crossPlatform) {
-            require(mode == ClientMode.STANDALONE) { "跨端偏好只导入独立模式，请先切换模式" }
-            val current = PortablePreferences(mutableSubscriptions.value, standaloneRoutingStore.load(), managedRoutingStore.load())
-            val combined = CrossPlatformPreferences.merge(imported, current)
-            validatePreferences(combined)
-            val routes = requireNotNull(imported.standaloneRouting)
-            return@withLock PreferencesPreview(combined, preferencesBaseline(), buildString {
-                append("仅向独立模式新增 ${imported.subscriptions.size} 个订阅，含 ${imported.subscriptions.sumOf { it.nodes.size }} 个节点。")
-                append("\n订阅名称：" + imported.subscriptions.joinToString("、") { it.name })
-                if (routes.groups.isNotEmpty()) append("\n新增固定出口域名组：" + routes.groups.joinToString("、") { it.name })
-                if (current.subscriptions.isEmpty() && current.standaloneRouting == null) {
-                    val sub = imported.subscriptions.first { routes.defaultOutbound.startsWith(it.nodeTagPrefix) }
-                    append("\n首次导入的默认出口：" + routes.defaultOutbound.removePrefix(sub.nodeTagPrefix))
-                }
-                append("\n保留本机已有规则、设备身份和受管设置。请只导入可信来源。")
-            })
-        }
+        if (imported.crossPlatform) return@withLock requireNotNull(portablePreview(imported, incremental = false))
         val merged = imported.copy(
             standaloneRouting = PreferencesPayload.retainDeviceRules(imported.standaloneRouting, standaloneRoutingStore.load()),
             managedRouting = PreferencesPayload.retainDeviceRules(imported.managedRouting, managedRoutingStore.load()),
@@ -892,7 +908,9 @@ class AgentRepository internal constructor(
         })
     }
 
-    suspend fun importPreferences(preview: PreferencesPreview) = syncMutex.withLock {
+    suspend fun importPreferences(preview: PreferencesPreview) = importPreferences(preview) {}
+
+    internal suspend fun importPreferences(preview: PreferencesPreview, beforeCommit: () -> Unit) = syncMutex.withLock {
         withContext(NonCancellable) {
         requirePreferencesStopped()
         check(preview.baseline == preferencesBaseline()) { "预览后本机配置已变化，请重新预览；尚未覆盖任何内容" }
@@ -907,6 +925,7 @@ class AgentRepository internal constructor(
             policy.copy(groups = policy.groups.map { it.copy(includeOfficialApp = false) })
         } }
         withContext(NonCancellable + Dispatchers.IO) {
+            beforeCommit()
             try {
                 subscriptionStore.save(next.subscriptions)
                 if (nextStandalone == null) standaloneRoutingStore.clear() else standaloneRoutingStore.save(nextStandalone)

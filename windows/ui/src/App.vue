@@ -854,7 +854,7 @@ onBeforeUnmount(() => {
           <details v-if="hello" class="protocol-details"><summary>服务支持的操作</summary><ul><li v-for="method in hello.supported_methods" :key="method"><code>{{ method }}</code></li></ul></details>
         </section>
 </template>
-      <PreferencesPanel v-if="supports('preferences.export')" v-show="page === 'settings'" :bridge="bridge" :disabled="locked" :configured="enrollment?.enrolled === true || status?.mode === 'independent'" :running="status?.core_running === true" @busy="preferencesBusy" @applied="refresh" />
+      <PreferencesPanel v-if="supports('preferences.export')" v-show="page === 'settings'" :sync-enabled="page === 'settings' && supports('preferences.sync')" :bridge="bridge" :disabled="locked" :configured="enrollment?.enrolled === true || status?.mode === 'independent'" :running="status?.core_running === true" @busy="preferencesBusy" @applied="refresh" />
       <footer class="page-footer"><span><i :class="{ ready: connection === 'online' }"></i>{{ deviceMetadata?.host_name || 'Windows 客户端' }} · 服务 {{ serviceLabel }}</span><span>最近检查 {{ checkedTime }} · {{ autoRefresh ? '自动刷新' : '手动刷新' }}</span></footer>
     </main>
   </div>

@@ -12,5 +12,8 @@ bool sbw_preferences_envelope_valid(const sbj *envelope);
 sbj *sbw_preferences_payload(const sbj *identity, sbw_error *error);
 sbj *sbw_preferences_portable(const sbj *identity, bool include_routes, sbw_error *error);
 sbj *sbw_preferences_merge(const sbj *identity, const sbj *payload, sbw_error *error);
+/* Sync accepts portable data only and skips matching records. File imports
+ * deliberately retain their previous conflict behavior. */
+sbj *sbw_preferences_merge_sync(const sbj *identity, const sbj *payload, sbw_error *error);
 sbj *sbw_preferences_preview(const sbj *identity);
 #endif

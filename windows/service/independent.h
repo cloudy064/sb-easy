@@ -1,6 +1,8 @@
 #ifndef SBW_INDEPENDENT_H
 #define SBW_INDEPENDENT_H
 #include "../common.h"
+/* SHA-256 over private UTF-8 content. Caller owns the local-... digest. */
+char *sbw_local_content_hash(const char *content);
 bool sbw_identity_is_independent(const sbj *identity);
 /* Empty standalone profile, with no server/agent token or managed routes. */
 sbj *sbw_independent_identity(void);

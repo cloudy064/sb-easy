@@ -36,6 +36,17 @@ static void temp_db_free(temp_db *t) {
 }
 static const char *migrations(void) { return sb_getenv_or("SB_EASY_MIGRATIONS", "migrations"); }
 
+static int migration_count(void) {
+    DIR *dir = opendir(migrations());
+    if (!dir) return -1;
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL)
+        if (sb_ends_with(entry->d_name, ".sql")) ++count;
+    closedir(dir);
+    return count;
+}
+
 static sb_store *open_store(temp_db *t) {
     temp_db_init(t);
     sb_err err = {0};
@@ -152,7 +163,7 @@ TEST(sqlite_runner_applies_canonical_migrations_idempotently) {
     sb_store *s = open_store(&t);
     REQUIRE(s);
     sb_err err = {0};
-    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), 21);
+    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), migration_count());
     sb_config_profile p;
     sb_config_profile_init(&p);
     REQUIRE(sb_store_find_profile(s, "android-client", &p, &err) == 1);
@@ -162,7 +173,7 @@ TEST(sqlite_runner_applies_canonical_migrations_idempotently) {
               "bootstrap-dns");
     sb_config_profile_free(&p);
     CHECK_EQ_INT(sb_database_migrate(sb_store_database(s), migrations(), &err), 0);
-    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), 21);
+    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), migration_count());
     sb_store_free(s);
     temp_db_free(&t);
 }
@@ -678,6 +689,9 @@ TEST(agent_repository_isolates_tokens_status_commands_and_latency) {
     CHECK_EQ_INT(sb_store_list_host_commands(s, created.id, true, &cmds, &err), 0);
     CHECK_EQ_INT(cmds.len, 1);
     sb_host_command_vec_free(&cmds);
+    CHECK_EQ_INT(sb_store_acknowledge_host_command(s, created.id, cmd.id, "failed", "premature", &err), 0);
+    CHECK_EQ_INT(sb_store_claim_host_command(s, created.id, &cmd, &err), 1);
+    CHECK_EQ_INT(sb_store_claim_host_command(s, created.id, &cmd, &err), 0);
     CHECK_EQ_INT(sb_store_acknowledge_host_command(s, "self", cmd.id, "done", "wrong host", &err), 0);
     CHECK_EQ_INT(sb_store_acknowledge_host_command(s, created.id, cmd.id, "done", "reloaded", &err), 1);
     CHECK_EQ_INT(sb_store_list_host_commands(s, created.id, false, &cmds, &err), 0);
@@ -1232,12 +1246,12 @@ TEST(migration_runner_edge_cases) {
     sb_store *s = sb_store_open(t.path, dir, &err);
     if (!s) fprintf(stderr, "open: %s\n", err.msg);
     REQUIRE(s);
-    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), 21);
+    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), migration_count());
     sb_store_free(s);
     remove_migration_dir(dir);
 
     /* a failing migration is rolled back and not recorded */
-    const char *bad_names[] = {"22_add_things.sql"};
+    const char *bad_names[] = {"999_add_things.sql"};
     const char *bad_sql[] = {"CREATE TABLE later_things (id TEXT);\nBOGUS STATEMENT;\n"};
     dir = make_migration_dir(bad_names, bad_sql, 1);
     CHECK(sb_store_open(t.path, dir, &err) == NULL);
@@ -1245,12 +1259,12 @@ TEST(migration_runner_edge_cases) {
     remove_migration_dir(dir);
     s = sb_store_open(t.path, migrations(), &err);
     REQUIRE(s);
-    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), 21);
+    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), migration_count());
     CHECK_EQ_INT(sb_database_execute(sb_store_database(s), "SELECT * FROM later_things", &err), -1);
     sb_store_free(s);
 
     /* description and non-transactional migrations */
-    const char *nt_names[] = {"22_no_tx.sql"};
+    const char *nt_names[] = {"999_no_tx.sql"};
     const char *nt_sql[] = {"-- no-transaction\nSELECT 1;\n"};
     dir = make_migration_dir(nt_names, nt_sql, 1);
     CHECK(sb_store_open(t.path, dir, &err) == NULL);
@@ -1271,15 +1285,15 @@ TEST(migration_runner_edge_cases) {
     remove_migration_dir(dir);
 
     /* a new migration is applied with the SQLx description (underscores -> spaces) */
-    const char *ok_names[] = {"22_add_more_things.sql"};
+    const char *ok_names[] = {"999_add_more_things.sql"};
     const char *ok_sql[] = {"CREATE TABLE more_things (id TEXT);\n"};
     dir = make_migration_dir(ok_names, ok_sql, 1);
     s = sb_store_open(t.path, dir, &err);
     REQUIRE(s);
-    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), 22);
+    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), migration_count() + 1);
     CHECK_EQ_INT(sb_database_execute(sb_store_database(s),
                                      "CREATE TEMP TABLE probe AS SELECT description FROM _sqlx_migrations "
-                                     "WHERE version = 22 AND description = 'add more things'",
+                                     "WHERE version = 999 AND description = 'add more things'",
                                      &err),
                  0);
     sb_store_free(s);
@@ -1573,10 +1587,16 @@ TEST(tailscale_persists_private_keys_and_renders_self_without_script_disclosure)
 TEST(config_sync_migration_preserves_existing_tailscale_database) {
     temp_db t; temp_db_init(&t); sb_err err = {0};
     char *legacy = make_migration_dir(NULL, NULL, 0);
-    char *new_migration = sb_path_join(legacy, "021_config_history.sql");
-    REQUIRE(unlink(new_migration) == 0); free(new_migration);
-    new_migration = sb_path_join(legacy, "020_server_config_sync.sql");
-    REQUIRE(unlink(new_migration) == 0); free(new_migration);
+    DIR *dir = opendir(legacy);
+    REQUIRE(dir);
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (atoi(entry->d_name) <= 19) continue;
+        char *file = sb_path_join(legacy, entry->d_name);
+        REQUIRE(unlink(file) == 0);
+        free(file);
+    }
+    closedir(dir);
     sb_store *s = sb_store_open(t.path, legacy, &err); REQUIRE(s);
     CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), 19);
     sb_host host, saved; sb_host_init(&host); sb_host_init(&saved);
@@ -1584,11 +1604,19 @@ TEST(config_sync_migration_preserves_existing_tailscale_database) {
     sbj_set_bool(host.tailscale, "enabled", true);
     sbj_set_str(host.tailscale, "auth_key", "tskey-auth-before-config-sync");
     REQUIRE(sb_store_update_host(s, &host, &saved, &err) == 0);
+    exec_sql(s, "INSERT INTO host_commands (id,host_id,command) VALUES ('old','self','reload')");
     sb_host_free(&host); sb_host_free(&saved); sb_store_free(s); remove_migration_dir(legacy);
 
     s = sb_store_open(t.path, migrations(), &err); REQUIRE(s);
-    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), 21);
+    CHECK_EQ_INT(sb_database_applied_migration_count(sb_store_database(s), &err), migration_count());
     sb_host_init(&host); REQUIRE(sb_store_find_host(s, "self", &host, &err) == 1);
+    sb_host_command_vec history = {0};
+    REQUIRE(sb_store_list_host_commands(s, "self", false, &history, &err) == 0 && history.len == 1);
+    CHECK_STR(history.items[0].status, "unconfirmed");
+    CHECK(!history.items[0].dispatched_at);
+    CHECK_EQ_INT(sb_store_cancel_host_command(s, "self", "old", &err), -1);
+    CHECK_EQ_INT(sb_store_acknowledge_host_command(s, "self", "old", "done", NULL, &err), 1);
+    sb_host_command_vec_free(&history);
     CHECK(sb_tailscale_enabled(host.tailscale));
     CHECK_STR(sbj_get_str(host.tailscale, "auth_key", ""), "tskey-auth-before-config-sync");
     CHECK(sb_config_sync_source_version(sb_store_database(s), &err) > 0);

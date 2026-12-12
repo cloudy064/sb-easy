@@ -1,4 +1,5 @@
 #include "http_internal.h"
+#include "alert_delivery.h"
 #include "sb/observability.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -33,7 +34,13 @@ static int history(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
 }
 static int overview(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sbj *hosts = sb_observability_hosts(database(req), sb_unix_now(), err); if (!hosts) return -1;
-    sbj *out = sbj_object(); sbj_set_int(out, "at", sb_unix_now()); sbj_set(out, "hosts", hosts); return json_result(resp, out);
+    sbj *delivery = sb_alert_status(database(req), err);
+    if (!delivery) { sbj_free(hosts); return -1; }
+    sbj *out = sbj_object();
+    sbj_set_int(out, "at", sb_unix_now());
+    sbj_set(out, "hosts", hosts);
+    sbj_set(out, "delivery", delivery);
+    return json_result(resp, out);
 }
 static int alerts(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     char *active = sb_req_query_param(req, "active"); bool only_active = !active || strcmp(active, "0") != 0; free(active);

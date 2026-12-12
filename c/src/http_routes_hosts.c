@@ -779,6 +779,7 @@ static int handle_list_host_commands(sb_http_req *req, sb_http_resp *resp, sb_er
     sb_host_command_vec commands = {0};
     if (sb_store_list_host_commands(req->server->store, route_param(req), false, &commands, err) != 0)
         return sb_http_json_failure(err);
+    sb_resp_header(resp, "Cache-Control", "no-store");
     sb_resp_json(resp, 200, commands_to_json(&commands));
     sb_host_command_vec_free(&commands);
     return 0;
@@ -815,6 +816,14 @@ static char *normalized_command(const sbj *body, sb_http_resp *resp, bool *respo
     return NULL;
 }
 
+static void respond_queued(sb_http_resp *resp, const sb_host_command *queued) {
+    sbj *out = sbj_object();
+    sbj_set_str(out, "id", S(queued->id));
+    sbj_set_str(out, "command", S(queued->command));
+    sbj_set_str(out, "status", S(queued->status));
+    sb_resp_json(resp, 200, out);
+}
+
 /* POST /api/hosts/{id}/commands */
 static int handle_enqueue_host_command(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_http_server *srv = req->server;
@@ -840,16 +849,28 @@ static int handle_enqueue_host_command(sb_http_req *req, sb_http_resp *resp, sb_
         goto done;
     }
     if (sb_store_enqueue_host_command(srv->store, id, command, &queued, err) != 0) goto done;
-    sbj *out = sbj_object();
-    sbj_set_str(out, "id", S(queued.id));
-    sbj_set_str(out, "command", S(queued.command));
-    sbj_set_str(out, "status", S(queued.status));
-    sb_resp_json(resp, 200, out);
+    respond_queued(resp, &queued);
     rc = 0;
 done:
     sbj_free(body);
     free(command);
     sb_host_free(&host);
+    sb_host_command_free(&queued);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
+}
+
+static int handle_cancel_host_command(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
+    if (sb_store_cancel_host_command(req->server->store, route_param(req), req->params[1], err) != 0)
+        return sb_http_json_failure(err);
+    respond_ok(resp);
+    return 0;
+}
+
+static int handle_retry_host_command(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
+    sb_host_command queued;
+    sb_host_command_init(&queued);
+    int rc = sb_store_retry_host_command(req->server->store, route_param(req), req->params[1], &queued, err);
+    if (rc == 0) respond_queued(resp, &queued);
     sb_host_command_free(&queued);
     return rc == 0 ? 0 : sb_http_json_failure(err);
 }
@@ -1265,20 +1286,25 @@ done:
     return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
-/* GET /api/agent/commands: the agent's pending commands. */
+/* Preserve the legacy polling protocol. HEAD must never consume a command,
+ * and an intermediary must never replay a cached delivery. */
 static int handle_agent_commands(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
-    int rc = -1;
     sb_host host;
-    sb_host_command_vec commands = {0};
+    sb_host_command command;
     sb_host_init(&host);
-    if (resolve_agent_host(req, &host, err) != 0) goto done;
-    if (sb_store_list_host_commands(req->server->store, host.id, true, &commands, err) != 0) goto done;
-    sb_resp_json(resp, 200, commands_to_json(&commands));
-    rc = 0;
-done:
-    sb_host_command_vec_free(&commands);
+    sb_host_command_init(&command);
+    int rc = resolve_agent_host(req, &host, err);
+    if (rc == 0 && !sb_req_is_head(req))
+        rc = sb_store_claim_host_command(req->server->store, host.id, &command, err);
+    if (rc >= 0) {
+        sbj *out = sbj_array();
+        if (rc == 1) sbj_arr_push(out, sb_host_command_to_json(&command));
+        sb_resp_header(resp, "Cache-Control", "no-store");
+        sb_resp_json(resp, 200, out);
+    }
+    sb_host_command_free(&command);
     sb_host_free(&host);
-    return rc == 0 ? 0 : sb_http_json_failure(err);
+    return rc < 0 ? sb_http_json_failure(err) : 0;
 }
 
 /* POST /api/agent/commands/{command_id}/ack. Acknowledging another host's
@@ -1294,7 +1320,11 @@ static int handle_agent_command_ack(sb_http_req *req, sb_http_resp *resp, sb_err
     const sbj *status_value = NULL;
     const char *ignored = NULL;
     if (json_value_string(body, "status", "", &status_value, &ignored, err) != 0) goto done;
-    const char *status = status_value && sbj_string_is(status_value, "done") ? "done" : "failed";
+    if (!sbj_string_is(status_value, "done") && !sbj_string_is(status_value, "failed")) {
+        sb_fail(err, SB_ERR_VALIDATION, "Command status must be done or failed");
+        goto done;
+    }
+    const char *status = status_value->v.str.ptr;
     /* optional_result(): "result must be a string or null". */
     const sbj *result = sbj_get(body, "result");
     if (result && !sbj_is_null(result) && !sbj_is_string(result)) {
@@ -1490,6 +1520,8 @@ void sb_http_register_hosts_routes(sb_http_server *srv) {
     sb_http_route(srv, "GET", "/api/hosts/{id}/diagnostics", handle_host_diagnostics);
     sb_http_route(srv, "GET", "/api/hosts/{id}/commands", handle_list_host_commands);
     sb_http_route(srv, "POST", "/api/hosts/{id}/commands", handle_enqueue_host_command);
+    sb_http_route(srv, "POST", "/api/hosts/{id}/commands/{command_id}/cancel", handle_cancel_host_command);
+    sb_http_route(srv, "POST", "/api/hosts/{id}/commands/{command_id}/retry", handle_retry_host_command);
     sb_http_route(srv, "GET", "/api/hosts/{id}/outbounds", handle_get_host_outbounds);
     sb_http_route(srv, "PUT", "/api/hosts/{id}/outbounds", handle_set_host_outbounds);
     sb_http_route(srv, "GET", "/api/hosts/{id}/config", handle_host_config);

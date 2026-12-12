@@ -97,6 +97,7 @@ void sb_resp_header_n(sb_http_resp *resp, const char *name, const char *value, s
 void sb_resp_attachment(sb_http_resp *resp, const char *name, size_t len, const char *suffix);
 
 /* Request helpers — port of the C++ helpers with identical messages. */
+bool sb_req_is_head(const sb_http_req *req); /* HEAD is otherwise routed as GET. */
 const char *sb_req_header(const sb_http_req *req, const char *name); /* borrowed or NULL */
 char *sb_req_query_param(const sb_http_req *req, const char *name);  /* decoded, malloc'd or NULL */
 /* request_object(): "Request body must be a JSON object" on failure. */

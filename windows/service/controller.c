@@ -26,6 +26,7 @@
 #include "health.h"
 #include "preferences.h"
 #include "preferences_cloud.h"
+#include "preferences_sync.h"
 #include <bcrypt.h>
 
 struct sbw_controller {
@@ -50,6 +51,7 @@ struct sbw_controller {
     sbw_health *health;
     sbj *health_snapshot;
     sbw_preferences_cloud *preferences_cloud;
+    sbw_preferences_sync portable_sync;
     sbw_updater *updater;
     sbj *preferences_pending, *preferences_base, *preferences_source;
     char preferences_preview_id[65];
@@ -311,6 +313,7 @@ void sbw_controller_free(sbw_controller *controller) {
     if (controller->monitor_stop) CloseHandle(controller->monitor_stop);
     sbj_free(controller->management_settings); sbj_free(controller->command_receipts); sbj_free(controller->kill_switch);
     sbw_health_free(controller->health); sbj_free(controller->health_snapshot);
+    sbw_preferences_sync_stop(&controller->portable_sync);
     sbw_preferences_cloud_free(controller->preferences_cloud);
     sbw_updater_free(controller->updater);
     sbj_free(controller->preferences_pending); sbj_free(controller->preferences_base); sbj_free(controller->preferences_source);
@@ -1096,8 +1099,22 @@ static sbj *preferences_dispatch(sbw_controller *c, const char *method, const sb
         if (applied) return NULL;
         AcquireSRWLockShared(&c->state_lock); sbj *result = config_summary(c); ReleaseSRWLockShared(&c->state_lock); return result;
     }
+    if (sb_streq(method, "preferences.sync")) {
+        sbj *apply = NULL;
+        sbj *result = sbw_preferences_sync_call(&c->portable_sync, c->preferences_cloud, c->identity,
+            params, c->cancel, &apply, error);
+        if (apply && apply_local_identity(c, apply, error)) {
+            sbw_preferences_sync_stop(&c->portable_sync);
+            sbj_free(result); result = NULL;
+        }
+        sbj_free(apply);
+        return result;
+    }
     if (!strncmp(method, "preferences.cloud.", 18)) {
         const char *operation = method + 18;
+        if (!strcmp(operation, "login") || (!strcmp(operation, "logout") &&
+            sbw_preferences_cloud_session(c->preferences_cloud, sbj_get(params, "session_id"))))
+            sbw_preferences_sync_stop(&c->portable_sync);
         if (!strcmp(operation, "put")) {
             if (sbj_obj_len(params) != 3 || !sbw_json_string(sbj_get(params, "password"), 1024, false)) goto invalid;
             sbj *envelope = preferences_export(c, sbj_get_str(params, "password", ""), NULL, error); if (!envelope) return NULL;
@@ -1273,6 +1290,7 @@ void sbw_controller_background_tick(sbw_controller *controller, uint64_t now) {
     }
     if (controller->management_io_cancel) ResetEvent(controller->management_io_cancel);
     ReleaseSRWLockExclusive(&controller->user_operation_lock);
+    sbw_preferences_sync_expire(&controller->portable_sync, now);
     if (sbw_updater_installing(controller->updater)) {
         ReleaseSRWLockExclusive(&controller->mutation_lock); return;
     }
@@ -1840,6 +1858,8 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
         if (!updated && !result) result = sbw_updater_status(controller->updater);
     } else if (!strncmp(method, "preferences.", 12)) {
         result = preferences_dispatch(controller, method, params, error);
+        if (!sbw_preferences_cloud_connected(controller->preferences_cloud))
+            sbw_preferences_sync_stop(&controller->portable_sync);
     } else if (sb_streq(method, "mode.set")) {
         if (sbj_obj_len(params) != 1 || (!sbj_string_is(sbj_get(params,"mode"),"managed") && !sbj_string_is(sbj_get(params,"mode"),"independent"))) {
             sbw_fail(error, "INVALID_REQUEST", "Choose managed or independent mode."); goto done;

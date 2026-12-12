@@ -201,7 +201,21 @@ TEST(http_scopes_filter_hosts_and_deny_global_secrets_and_controller_fallback) {
     path = sb_asprintf("/api/hosts/%s/commands", f.remote_id);
     expect_status(&t, "POST", path, "{\"command\":\"restart\"}", viewer, 403);
     expect_status(&t, "POST", path, "{\"command\":\"restart\"}", operator_token, 403);
+    expect_status(&t, "GET", path, NULL, viewer, 200);
+    r = request_as(&t, "POST", path, "{\"command\":\"restart\"}", NULL, NULL, 200);
+    char *cancel = sb_asprintf("%s/%s/cancel", path, sbj_get_str(r.json, "id", ""));
+    char *retry = sb_asprintf("%s/%s/retry", path, sbj_get_str(r.json, "id", ""));
+    sb_test_response_free(&r);
+    expect_status(&t, "POST", cancel, NULL, viewer, 403);
+    expect_status(&t, "POST", retry, NULL, viewer, 403);
+    expect_status(&t, "POST", cancel, NULL, operator_token, 403);
+    expect_status(&t, "POST", retry, NULL, operator_token, 403);
     set_scope(&t, o.id, "one-group", "operate");
+    expect_status(&t, "POST", cancel, NULL, operator_token, 200);
+    expect_status(&t, "POST", retry, NULL, operator_token, 409); /* cancelled, not failed */
+    char *foreign = sb_asprintf("/api/hosts/%s/commands/x/retry", f.other_id);
+    expect_status(&t, "POST", foreign, NULL, operator_token, 403);
+    free(foreign); free(cancel); free(retry);
     expect_status(&t, "POST", path, "{\"command\":\"restart\"}", operator_token, 200); free(path);
     expect_status(&t, "PUT", "/api/settings", "{}", operator_token, 403);
     expect_status(&t, "GET", "/api/sing-box/proxies", NULL, viewer, 403);

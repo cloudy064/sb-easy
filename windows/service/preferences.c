@@ -247,7 +247,22 @@ invalid:
     return NULL;
 }
 
-static sbj *merge_portable(const sbj *identity, const sbj *prefs, sbw_error *error) {
+/* Scheduling, diagnostics and process rules belong to this device. Compare only
+ * the fields that travel, after validating the entire incoming subscription. */
+static bool same_subscription(const sbj *local, const sbj *incoming) {
+    return sbj_equal(sbj_get(local, "id"), sbj_get(incoming, "id")) &&
+        sbj_equal(sbj_get(local, "name"), sbj_get(incoming, "name")) &&
+        sbj_equal(sbj_get(local, "nodes"), sbj_get(incoming, "nodes")) &&
+        !strcmp(sbj_get_str(local, "url", ""), sbj_get_str(incoming, "url", "")) &&
+        sbj_get_int(local, "refresh_interval_minutes", 0) == sbj_get_int(incoming, "refresh_interval_minutes", 0);
+}
+static bool same_group(const sbj *local, const sbj *choice, const sbj *incoming) {
+    if (!choice) choice = local;
+    return sbj_equal(sbj_get(local, "label"), sbj_get(incoming, "label")) &&
+        sbj_equal(sbj_get(local, "domains"), sbj_get(incoming, "domains")) &&
+        sbj_string_is(sbj_get(choice, "mode"), "node") && sbj_equal(sbj_get(choice, "node"), sbj_get(incoming, "node"));
+}
+static sbj *merge_portable(const sbj *identity, const sbj *prefs, bool sync, sbw_error *error) {
     const sbj *groups = sbj_get(prefs, "groups"), *def = sbj_get(prefs, "default_node");
     const sbj *incoming = sbj_get(prefs, "local_subscriptions");
     const sbj *old = sbj_get(identity, "local_subscriptions");
@@ -256,7 +271,7 @@ static sbj *merge_portable(const sbj *identity, const sbj *prefs, sbw_error *err
         return NULL;
     }
     if (!sbj_is_object(prefs) || sbj_obj_len(prefs) != 3 || !sbj_is_array(groups) || sbj_arr_len(groups) > 32 ||
-        !sbw_json_string(def, 128, true) || !sbj_arr_len(incoming) || sbj_arr_len(incoming) + sbj_arr_len(old) > 16) {
+        !sbw_json_string(def, 128, true) || !sbj_arr_len(incoming) || sbj_arr_len(old) > 16) {
         fail(error, "ARCHIVE_INVALID"); return NULL;
     }
     sbj *checked = checked_subscriptions(incoming, error);
@@ -268,11 +283,15 @@ static sbj *merge_portable(const sbj *identity, const sbj *prefs, sbw_error *err
         const sbj *entry = sbj_arr_at(checked, i);
         if (!portable_source(sbj_arr_at(incoming, i))) goto invalid;
         const char *id = sbj_get_str(entry, "id", ""), *url = sbj_get_str(entry, "url", "");
+        bool exists = false;
         for (size_t j = 0; j < sbj_arr_len(subs); ++j) {
             const sbj *previous = sbj_arr_at(subs, j);
+            if (sync && same_subscription(previous, entry)) { exists = true; continue; }
             if (!strncmp(id, sbj_get_str(previous, "id", ""), 12) ||
                 (*url && sbj_string_is(sbj_get(previous, "url"), url))) goto conflict;
         }
+        if (exists) continue;
+        if (sbj_arr_len(subs) >= 16) goto invalid;
         sbj_arr_push(subs, sbj_clone(entry));
     }
     const sbj *saved = sbj_get(identity, "windows_routing");
@@ -290,9 +309,18 @@ static sbj *merge_portable(const sbj *identity, const sbj *prefs, sbw_error *err
             !sbj_arr_len(sbj_get(g, "domains"))) goto invalid;
         const char *id = sbj_get_str(g, "id", "");
         const sbj *locals = sbj_get(merged, "windows_local_groups");
+        if (!sbw_json_string(sbj_get(g, "id"), 64, false)) goto invalid;
+        for (size_t j = 0; j < i; ++j)
+            if (sbj_string_is(sbj_get(sbj_arr_at(groups, j), "id"), id)) goto conflict;
+        bool exists = false;
+        for (size_t j = 0; j < sbj_arr_len(locals); ++j) {
+            const sbj *local = sbj_arr_at(locals, j);
+            if (!sbj_string_is(sbj_get(local, "id"), id)) continue;
+            if (!sync || !same_group(local, sbj_get(saved, id), g)) goto conflict;
+            exists = true;
+        }
+        if (exists) continue;
         if (sbj_has(saved, id)) goto conflict;
-        for (size_t j = 0; j < sbj_arr_len(locals); ++j)
-            if (sbj_string_is(sbj_get(sbj_arr_at(locals, j), "id"), id)) goto conflict;
         sbj *change = sbj_clone(g);
         sbj_set_str(change, "mode", "node"); sbj_set(change, "processes", sbj_array());
         sbj *next = sbw_routing_change(merged, change, false, error);
@@ -312,13 +340,13 @@ done:
     return NULL;
 }
 
-sbj *sbw_preferences_merge(const sbj *identity, const sbj *payload, sbw_error *error) {
+static sbj *merge_archive(const sbj *identity, const sbj *payload, bool sync, sbw_error *error) {
     if (!sbj_is_object(identity) || !sbj_is_object(payload) || sbj_obj_len(payload) != 4 ||
         !sbj_string_is(sbj_get(payload, "format"), "sb-easy.preferences.payload") ||
         !sbj_is_integer(sbj_get(payload, "version")) || sbj_get_int(payload, "version", 0) != 1) goto invalid;
     const sbj *prefs = sbj_get(payload, "preferences");
-    if (sbj_string_is(sbj_get(payload, "platform"), "portable")) return merge_portable(identity, prefs, error);
-    if (!sbj_string_is(sbj_get(payload, "platform"), "windows")) { fail(error, "ARCHIVE_PLATFORM"); return NULL; }
+    if (sbj_string_is(sbj_get(payload, "platform"), "portable")) return merge_portable(identity, prefs, sync, error);
+    if (sync || !sbj_string_is(sbj_get(payload, "platform"), "windows")) { fail(error, "ARCHIVE_PLATFORM"); return NULL; }
     const sbj *routing = sbj_get(prefs, "routing"), *health = sbj_get(prefs, "health");
     if (!sbj_is_object(prefs) || sbj_obj_len(prefs) != 3 ||
         !sbj_is_object(routing) || sbj_obj_len(routing) > 64 || !sbw_health_policy_valid(health)) goto invalid;
@@ -340,6 +368,12 @@ invalid_result:
     sbj_free(clean); sbj_free(result);
 invalid:
     fail(error, "ARCHIVE_INVALID"); return NULL;
+}
+sbj *sbw_preferences_merge(const sbj *identity, const sbj *payload, sbw_error *error) {
+    return merge_archive(identity, payload, false, error);
+}
+sbj *sbw_preferences_merge_sync(const sbj *identity, const sbj *payload, sbw_error *error) {
+    return merge_archive(identity, payload, true, error);
 }
 sbj *sbw_preferences_preview(const sbj *identity) {
     sbj *out = sbj_object(), *names = sbj_array(); size_t nodes = 0;

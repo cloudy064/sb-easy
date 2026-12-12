@@ -6,6 +6,41 @@ import { configStage } from '../src/lib/config.js'
 import { connectionActions, runtimeDetail } from '../src/lib/connection.js'
 import { probeAdvice, subscriptionNotices } from '../src/lib/health.js'
 
+test('portable synchronization binds each action to a login and keeps the slot and envelope native', () => {
+  const session_id = 'e'.repeat(64)
+  const start = { session_id, action: 'start', direction: 'send', password: 'cross-device-fixture', groups: false }
+  const receive = { session_id, action: 'start', direction: 'receive', password: start.password, auto_add: false }
+  const poll = { action: 'poll', session_id }
+  const confirm = { action: 'confirm', session_id, revision: 5 }
+  for (const password of ['测试中文', 'a'.repeat(1024)]) {
+    assert.equal(validParams('preferences.sync', { ...start, password }), true)
+  }
+  for (const password of ['三个字', 'a'.repeat(1025), 'a'.repeat(12) + '\0', '汉'.repeat(342)]) {
+    assert.equal(validParams('preferences.sync', { ...receive, password }), false)
+  }
+  for (const request of [start, receive, poll, confirm, { action: 'stop', session_id }]) {
+    assert.equal(validParams('preferences.sync', request), true)
+    assert.equal(validParams('preferences.sync', { ...request, slot: 'windows-personal' }), false)
+  }
+  for (const request of [{ ...start, direction: 'receive' }, { ...receive, auto_add: 1 }, { ...start, password: 'short' },
+      { ...confirm, revision: 0 }, { ...poll, password: start.password }, { ...poll, session_id: 'other' }, { ...confirm, envelope: {} }]) {
+    assert.equal(validParams('preferences.sync', request), false)
+  }
+})
+
+test('portable sync only accepts bounded previews and credential-free status replies', () => {
+  const preview = { state: 'preview', revision: 3, first: false, subscriptions: [], groups: ['Group'] }
+  const overwrite = { state: 'overwrite', revision: 4, remote_subscriptions: 2, remote_groups: 0, deleted: false, subscriptions: ['A'], groups: [] }
+  for (const reply of [preview, overwrite, { state: 'waiting', revision: 0 }, { state: 'sent', revision: 3 }, { state: 'applied', revision: 2 }]) {
+    assert.equal(validResult('preferences.sync', reply), true)
+    assert.equal(validResult('preferences.sync', { ...reply, password: 'private' }), false)
+  }
+  for (const reply of [{ ...preview, groups: [] }, { ...preview, subscriptions: [1] }, { ...overwrite, remote_groups: 33 },
+      { ...overwrite, deleted: 'yes' }, { ...preview, revision: 0 }, { state: 'sent', revision: 0 }]) {
+    assert.equal(validResult('preferences.sync', reply), false)
+  }
+})
+
 test('diagnostics distinguish a network failure from an HTTP refusal', () => {
   assert.match(probeAdvice('PROBE_DNS_FAILED'), /域名解析/)
   assert.match(probeAdvice('PROBE_TLS_FAILED'), /证书/)

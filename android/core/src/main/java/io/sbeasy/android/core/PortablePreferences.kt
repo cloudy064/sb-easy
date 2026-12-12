@@ -14,6 +14,7 @@ class PreferencesPreview internal constructor(
     val preferences: PortablePreferences,
     internal val baseline: String,
     val description: String,
+    internal val canAutoAdd: Boolean = false,
 )
 
 /** An allowlist schema. Device credentials, capture/CA state and package rules have no representation. */

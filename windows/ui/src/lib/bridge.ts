@@ -89,6 +89,8 @@ export class HttpTransport implements RpcTransport {
   private async send(message: Record<string, unknown>, controller: AbortController): Promise<unknown> {
     const response = await this.fetcher('/api/rpc', {
       method: 'POST', mode: 'same-origin', credentials: 'omit', redirect: 'error', cache: 'no-store',
+      // Give pagehide a chance to revoke the foreground session during navigation.
+      keepalive: message.method === 'preferences.sync' && isRecord(message.params) && message.params.action === 'stop',
       headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(message), signal: controller.signal,
     })
@@ -135,7 +137,7 @@ export class NativeBridge {
     if (!this.transport) return Promise.reject(new BridgeError('host_unavailable', '请从托盘打开网页以连接本机服务'))
     if (!validParams(method, params)) return Promise.reject(new BridgeError('invalid_params', '请求参数格式无效'))
     const timeoutMs = options.timeoutMs ?? this.timeoutMs
-    if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > (method === 'service.start' ? 300_000 : method === 'connection.start' || method === 'updates.install' ? 95_000 : 45_000)) {
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > (method === 'service.start' ? 300_000 : method === 'connection.start' || method === 'updates.install' || method === 'preferences.sync' ? 95_000 : 45_000)) {
       return Promise.reject(new BridgeError('invalid_timeout', '请求等待时间无效'))
     }
     if (this.pending.size >= 32) return Promise.reject(new BridgeError('too_many_requests', '待处理请求过多'))
@@ -146,7 +148,7 @@ export class NativeBridge {
           ? '服务持续忙碌或响应超时，请稍后刷新'
           : '服务响应超时；操作结果尚未确认，请先刷新状态'))
       }, timeoutMs)
-      this.pending.set(id, { method, params, attempts: 0, resolve: value => resolve(value as ResultMap[M]), reject, timer })
+      this.pending.set(id, { method, params: retryableReads.has(method) ? params : {}, attempts: 0, resolve: value => resolve(value as ResultMap[M]), reject, timer })
       try {
         this.transport!.postMessage({ id, version: 1, method, params })
       } catch {

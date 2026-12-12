@@ -64,12 +64,13 @@
           <dt>sing-box</dt><dd class="truncate">{{ singboxState(d) || '—' }}</dd>
           <dt>Clash API</dt><dd class="truncate" :title="d.clash_api || ''">{{ d.clash_api || '—' }}</dd>
         </dl>
-        <DeviceReceipts v-if="commandIds.has(d.id)" :host-id="d.id" :focus-id="commandIds.get(d.id)" compact />
+        <DeviceReceipts v-if="commandIds.has(d.id)" :host-id="d.id" :focus-id="commandIds.get(d.id)" compact
+          :host-name="d.name" :can-operate="auth.isAdmin || d.access?.operate" @queued="commandIds.set(d.id, $event)" />
         <!-- Actions -->
         <div class="device-actions">
           <router-link :to="'/devices/' + encodeURIComponent(d.id)">{{ locale === 'zh' ? '详情' : 'Details' }} <Icon name="next" :size="14" /></router-link>
-          <button v-if="!d.capabilities.is_self && (auth.isAdmin || d.access?.operate)" class="btn-ghost btn-sm" @click="cmd(d, 'reload')">{{ t('hosts.reload') }}</button>
-          <button v-if="!d.capabilities.is_self && (auth.isAdmin || d.access?.operate)" class="btn-ghost btn-sm" @click="cmd(d, 'restart')">{{ t('hosts.restart') }}</button>
+          <button v-if="!d.capabilities.is_self && (auth.isAdmin || d.access?.operate)" class="btn-ghost btn-sm" :disabled="sending.has(d.id)" @click="cmd(d, 'reload')">{{ t('hosts.reload') }}</button>
+          <button v-if="!d.capabilities.is_self && (auth.isAdmin || d.access?.operate)" class="btn-ghost btn-sm" :disabled="sending.has(d.id)" @click="cmd(d, 'restart')">{{ t('hosts.restart') }}</button>
           <button v-if="auth.isAdmin && !d.capabilities.is_self" class="btn-ghost btn-sm" @click="openQrCenter(d)">{{ t('devices.qr.open') }}</button>
           <button v-if="auth.isAdmin" class="btn-ghost btn-sm" @click="manageHost = d">{{ t('hosts.edit') }}</button>
           <button v-if="auth.isAdmin && !d.capabilities.is_self" class="btn-danger btn-sm" @click="deleteTarget = d">{{ t('action.delete') }}</button>
@@ -405,13 +406,16 @@ async function toggle(d: Host) {
 
 // ── host commands ──
 const commandIds = ref(new Map<string, string>())
+const sending = ref(new Set<string>())
 async function cmd(d: Host, command: 'reload' | 'restart') {
+  if (sending.value.has(d.id)) return
+  sending.value.add(d.id)
   try {
     const queued = await hostsStore.enqueueCommand(d.id, command)
     commandIds.value.set(d.id, queued.id)
-  } catch {
-    notify(t('hosts.cmd.failed'), false)
-  }
+  } catch (error) {
+    notify(t(isAxiosError(error) && error.response?.status === 409 ? 'hosts.cmd.active' : 'hosts.cmd.failed'), false)
+  } finally { sending.value.delete(d.id) }
 }
 
 async function doDelete() {

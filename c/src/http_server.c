@@ -316,6 +316,11 @@ static char *drogon_url_decode(const char *s, size_t len, size_t *out_len) {
 
 /* ---- request helpers -------------------------------------------------- */
 
+bool sb_req_is_head(const sb_http_req *req) {
+    const http_exchange *ex = exchange_of(req);
+    return ex ? ex->head : req && sb_streq(req->method, "HEAD");
+}
+
 const char *sb_req_header(const sb_http_req *req, const char *name) {
     const http_exchange *ex = exchange_of(req);
     if (ex) {

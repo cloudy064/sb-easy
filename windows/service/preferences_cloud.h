@@ -10,6 +10,11 @@ typedef int (*sbw_panel_send)(void *context, const char *server, const char *met
 sbw_preferences_cloud *sbw_preferences_cloud_new(sbw_panel_send send, void *context);
 void sbw_preferences_cloud_free(sbw_preferences_cloud *cloud);
 sbj *sbw_preferences_cloud_status(const sbw_preferences_cloud *cloud);
+bool sbw_preferences_cloud_connected(const sbw_preferences_cloud *cloud);
+bool sbw_preferences_cloud_session(const sbw_preferences_cloud *cloud, const sbj *session);
+/* Service-internal portable slot. A NULL envelope means GET. No delete API. */
+sbj *sbw_preferences_cloud_portable(sbw_preferences_cloud *cloud, const sbj *session,
+    int64_t revision, const sbj *envelope, HANDLE cancel, sbw_error *error);
 /* login {server,username,password}; every following call requires its random
  * session_id capability returned to that window. mfa {session_id,code},
  * logout/get {session_id}, put {session_id,revision,envelope},

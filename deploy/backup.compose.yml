@@ -1,0 +1,19 @@
+# Optional daily backup worker. Run alongside the main Compose file.
+services:
+  sb-easy-backup:
+    image: python:3.13-slim
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    working_dir: /app
+    command: ["python3", "-B", "scripts/backup.py", "run", "--at", "${SB_EASY_BACKUP_UTC:-03:30}"]
+    environment:
+      SB_EASY_BACKUP_KEEP: "${SB_EASY_BACKUP_KEEP:-14}"
+      SB_EASY_BACKUP_MAX_BYTES: "${SB_EASY_BACKUP_MAX_BYTES:-8589934592}"
+    volumes:
+      - ./scripts/backup.py:/app/scripts/backup.py:ro
+      - ./migrations:/app/migrations:ro
+      - ./data:/app/data:ro
+      - ./backups:/app/backups

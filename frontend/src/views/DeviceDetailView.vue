@@ -13,12 +13,13 @@
       </div>
       <div class="flex-center gap-2" v-if="host">
         <button v-if="auth.isAdmin" class="btn-ghost btn-sm" @click="showManage = true">{{ t('hosts.edit') }}</button>
-        <button v-if="!isSelf && (auth.isAdmin || host?.access?.operate)" class="btn-ghost btn-sm" @click="cmd('reload')">{{ t('hosts.reload') }}</button>
-        <button v-if="!isSelf && (auth.isAdmin || host?.access?.operate)" class="btn-ghost btn-sm" @click="cmd('restart')">{{ t('hosts.restart') }}</button>
+        <button v-if="!isSelf && (auth.isAdmin || host?.access?.operate)" class="btn-ghost btn-sm" :disabled="sending" @click="cmd('reload')">{{ t('hosts.reload') }}</button>
+        <button v-if="!isSelf && (auth.isAdmin || host?.access?.operate)" class="btn-ghost btn-sm" :disabled="sending" @click="cmd('restart')">{{ t('hosts.restart') }}</button>
       </div>
     </div>
 
     <DeviceReceipts v-if="host" :key="id" :host-id="id" :local="isSelf"
+      :host-name="host.name" :can-operate="auth.isAdmin || host.access?.operate" @queued="commandId = $event"
       :expected="auth.isAdmin && !isSelf && tab === 'config' ? expected : undefined" :focus-id="commandId" />
     <div class="tabs">
       <button v-for="tb in tabs" :key="tb.key" :class="['tab', { active: tab === tb.key }]" @click="tab = tb.key">{{ tb.label }}</button>
@@ -186,6 +187,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { isAxiosError } from 'axios'
 import { useI18n } from '../composables/i18n'
 import DeviceReceipts from '../components/DeviceReceipts.vue'
 import { usePolling } from '../composables/polling'
@@ -352,12 +354,17 @@ function downloadConfig() {
   const url = URL.createObjectURL(blob); const a = document.createElement('a')
   a.href = url; a.download = `${(host.value?.name || id.value).replace(/\s+/g, '_')}-config.json`; a.click(); URL.revokeObjectURL(url)
 }
+const sending = ref(false)
 async function cmd(command: 'reload' | 'restart') {
+  if (sending.value) return
   const target = id.value
+  sending.value = true
   try {
     const queued = await hostsStore.enqueueCommand(target, command)
     if (id.value === target) commandId.value = queued.id
-  } catch { notify(t('hosts.cmd.failed')) }
+  } catch (error) {
+    if (id.value === target) notify(t(isAxiosError(error) && error.response?.status === 409 ? 'hosts.cmd.active' : 'hosts.cmd.failed'))
+  } finally { sending.value = false }
 }
 async function onManageSaved() { showManage.value = false; await hostsStore.fetchHosts() }
 function notify(m: string) { toast.value = m; setTimeout(() => (toast.value = ''), 2200) }

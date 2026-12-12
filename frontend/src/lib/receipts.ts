@@ -45,3 +45,43 @@ const deviceErrors: Record<string, string> = {
 export function deviceError(message: string, locale: string) {
   return locale === 'zh' && Object.hasOwnProperty.call(deviceErrors, message) ? deviceErrors[message] : message
 }
+
+export interface HostCommand {
+  id: string
+  command: 'reload' | 'restart'
+  status: 'pending' | 'dispatched' | 'done' | 'failed' | 'expired' | 'cancelled' | 'unconfirmed'
+  result: string | null
+  created_at: string
+  acked_at: string | null
+  dispatched_at: string | null
+  deadline_at: string | null
+  cancelled_at: string | null
+  retry_of: string | null
+  retry_id: string | null
+}
+
+export function commandStage(row: HostCommand) {
+  if (row.status === 'unconfirmed' && !row.dispatched_at)
+    return ['升级前记录，执行情况未知', 'Pre-upgrade record, outcome unknown', 'yellow']
+  return ({
+    pending: ['等待下发', 'Queued', 'blue'],
+    dispatched: ['已下发，等待回执', 'Dispatched, awaiting receipt', 'blue'],
+    done: ['执行成功', 'Completed', 'green'],
+    failed: ['设备报告失败', 'Device reported failure', 'red'],
+    expired: ['已过期，未下发', 'Expired before delivery', 'gray'],
+    cancelled: ['已取消，未下发', 'Cancelled before delivery', 'gray'],
+    unconfirmed: ['回执超时，执行情况未知', 'Receipt overdue, outcome unknown', 'yellow'],
+  })[row.status] ?? ['状态未知', 'Unknown', 'gray']
+}
+
+export function commandAction(row: HostCommand, allowed: boolean) {
+  // Pre-upgrade records have neither deadline_at nor retry_id. Never infer
+  // cancellation eligibility from the old, ambiguous "pending" flag alone.
+  if (!allowed || !['reload', 'restart'].includes(row.command)) return
+  if (row.status === 'pending' && row.deadline_at && !row.dispatched_at) return 'cancel'
+  if (row.status === 'failed' && row.retry_id === null) return 'retry'
+}
+
+export function awaitingReceipt(row: HostCommand) {
+  return row.status === 'pending' || row.status === 'dispatched'
+}

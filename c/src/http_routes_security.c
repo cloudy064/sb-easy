@@ -263,6 +263,14 @@ static int admin_sessions(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sbj *out = sb_auth_security_sessions(req->server->security, req->params[0], NULL, err); if (!out) return -1;
     no_cache(resp); sb_resp_json(resp, 200, out); return 0;
 }
+static bool host_command_operation(const char *tail) {
+    if (sb_streq(tail, "/commands")) return true;
+    if (!sb_starts_with(tail, "/commands/")) return false;
+    const char *id = tail + strlen("/commands/");
+    const char *action = strchr(id, '/');
+    return action && action != id && (sb_streq(action, "/cancel") || sb_streq(action, "/retry"));
+}
+
 /* Default-deny all global configuration. Only listed device operations and a
  * user's own account-security endpoints are available to non-admin users. */
 int sb_http_security_authorize(const sb_http_req *req, sb_err *err) {
@@ -287,7 +295,7 @@ int sb_http_security_authorize(const sb_http_req *req, sb_err *err) {
         operation = read ? (!*tail || strcmp(tail, "/telemetry") == 0 || strcmp(tail, "/diagnostics") == 0 ||
                             strcmp(tail, "/commands") == 0 || strcmp(tail, "/outbounds") == 0 ||
                             strcmp(tail, "/history") == 0 || strcmp(tail, "/alerts") == 0)
-                         : strcmp(req->method, "POST") == 0 && strcmp(tail, "/commands") == 0;
+                         : strcmp(req->method, "POST") == 0 && host_command_operation(tail);
         if (operation) host = slash ? sb_strndup(raw, (size_t)(slash - raw)) : sb_strdup(raw);
     } else if (sb_starts_with(path, "/api/sing-box/")) {
         char *raw = sb_req_query_param(req, "host"); host = sb_http_trim(raw ? raw : ""); free(raw);

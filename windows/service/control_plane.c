@@ -639,9 +639,11 @@ int sbw_panel_request(void *context, const char *address, const char *method, co
     DWORD *status, sbj **output, char **flow_cookie, sbw_error *error) {
     (void)context; *status = 0; *output = NULL; *flow_cookie = NULL;
     bool auth = path && (!strcmp(path, "/api/auth/login") || !strcmp(path, "/api/auth/login/mfa") || !strcmp(path, "/api/auth/logout"));
-    bool preference = path && !strcmp(path, "/api/auth/preferences/windows-personal");
+    bool portable = path && !strcmp(path, "/api/auth/preferences/portable-personal-v1");
+    bool preference = portable || (path && !strcmp(path, "/api/auth/preferences/windows-personal"));
     if (!method || (!auth && !preference) || (auth && strcmp(method, "POST")) ||
-        (preference && strcmp(method, "GET") && strcmp(method, "PUT") && strcmp(method, "DELETE")) ||
+        (preference && strcmp(method, "GET") && strcmp(method, "PUT") && (portable || strcmp(method, "DELETE"))) ||
+        (portable && !strcmp(method, "PUT") && (!if_match || !*if_match)) ||
         (cookie && clean_text(cookie, strlen(cookie), 256, "invalid_request", error)) ||
         (if_match && clean_text(if_match, strlen(if_match), 32, "invalid_request", error))) return failure(error, "invalid_request");
     if (cookie && *cookie && (strncmp(cookie, "sb_auth_flow=", 13) || strlen(cookie) != 77 || strspn(cookie + 13, "0123456789abcdef") != 64)) return failure(error, "invalid_request");

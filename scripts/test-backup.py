@@ -70,6 +70,40 @@ class BackupTest(unittest.TestCase):
         self.assertFalse(self.db.execute("SELECT * FROM device_config_sync").fetchall())
         self.run_cli("restore", archive, "--into", "new", fail=True)
 
+    def test_scheduled_catch_up_catalog_and_timestamp_restore(self):
+        self.run_cli("run", "--once", "--at", "24:00", fail=True)
+        first = self.run_cli("run", "--once", "--at", "00:00")
+        self.assertEqual(self.run_cli("run", "--once", "--at", "00:00")["action"], "already_saved")
+        self.assertEqual(self.run_cli("status", "--max-age-hours", "1"), first)
+        self.run_cli("status", "--max-age-hours", "0", fail=True)
+        self.db.execute("DELETE FROM device_config_sync")
+        self.db.commit()
+        second = self.run_cli("create")
+        versions = self.run_cli("list")
+        self.assertEqual([v["archive"] for v in versions], [second["archive"], first["archive"]])
+        first_time = versions[1]["created_at"]
+        self.assertEqual(self.run_cli("verify", "--before", first_time)["sha256"], first["sha256"])
+        restored = self.run_cli("restore", "--into", "recovered", "--before", first_time)
+        self.assertEqual(restored["device_settings"], 1)
+        self.assertEqual(self.run_cli("status")["device_settings"], 0)
+        for t in ("2025-01-01", "1970-01-01T00:00:00Z", "invalid"):
+            self.run_cli("verify", "--before", t, fail=True)
+        self.run_cli("verify", first["archive"], "--before", first_time, fail=True)
+        # Never silently fall back to an older copy when the selected one is bad.
+        (self.home / second["archive"]).write_bytes(b"bad")
+        self.run_cli("restore", "--before", versions[0]["created_at"], "--into", "bad", fail=True)
+        self.assertFalse((self.home / "bad").exists())
+
+    def test_missed_schedule_and_stale_health(self):
+        archive = self.home / self.run_cli("create")["archive"]
+        old = self.backups / "sb-easy-20200101-120000-000000Z.db.gz"
+        archive.rename(old)
+        Path(str(archive) + ".sha256").rename(Path(str(old) + ".sha256"))
+        self.run_cli("status", "--max-age-hours", "36", fail=True)
+        self.assertEqual(self.run_cli("run", "--once")["retained"], 2)
+        self.assertEqual(self.run_cli("run", "--once")["action"], "already_saved")
+        self.assertEqual(self.run_cli("status", "--max-age-hours", "36")["retained"], 2)
+
     def test_rotation_and_locking(self):
         directory = self.home / "snapshots with spaces"
         directory.mkdir(mode=0o700)

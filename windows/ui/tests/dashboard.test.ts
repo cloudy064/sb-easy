@@ -53,3 +53,28 @@ test('traffic charts span the available history and stay finite when idle', () =
   assert.equal(graphPoints([0, 4, 8], 8), '0.0,110.0 300.0,65.0 600.0,20.0')
   assert.equal(graphPoints([0], 0), '0.0,110.0')
 })
+
+import { comparisonUrl, quality, qualityText, siteResult } from '../src/lib/health.js'
+
+test('site comparison keeps credentials and private parameters out of candidate probes', () => {
+  assert.equal(comparisonUrl('https://example.test/path?token=private#secret'), 'https://example.test/path')
+  for (const url of ['https://user:pass@example.test', 'https://@example.test', 'http://example.test', 'invalid'])
+    assert.equal(comparisonUrl(url), '')
+  const valid = { group: 'gpt', target: 'A', url: 'https://example.test/path', timeout_ms: 5000 }
+  assert.ok(validParams('routing.probe', valid))
+  for (const patch of [{ group: '' }, { target: '' }, { url: 'https://test.invalid/?secret' }, { target: undefined }, { credential: 'no' }])
+    assert.equal(validParams('routing.probe', { ...valid, ...patch }), false)
+  assert.match(siteResult({ http_status: 403, error_code: 'PROBE_HTTP_STATUS' }), /限制访问/)
+  assert.match(siteResult({ http_status: 405, error_code: 'PROBE_HTTP_STATUS' }), /不支持 HEAD/)
+  assert.match(siteResult({ http_status: 301, error_code: '' }), /未跟随/)
+})
+
+test('quality weighs success, latency and spread for at most the latest ten completed probes', () => {
+  assert.deepEqual(quality([]), { score: null, count: 0, success: 0 })
+  assert.match(qualityText([100]), /单次/)
+  assert.equal(quality([null]).score, 0)
+  assert.equal(quality([100, 100, null]).score, 66)
+  assert.equal(quality([100, 1100]).score, 78)
+  assert.equal(quality([100, 100]).score, 99)
+  assert.deepEqual(quality([null, ...Array(10).fill(100)]), { score: 99, count: 10, success: 10 })
+})

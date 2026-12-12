@@ -2,6 +2,7 @@ export interface HelloResult {
   protocol_version: 1
   service_version: string
   supported_methods: string[]
+  features?: { candidate_probe?: boolean }
 }
 
 export interface ProfileSummary {
@@ -61,6 +62,7 @@ export interface LocalRoutingGroup {
   mode: 'default' | 'node'; node?: string
 }
 export interface RouteProbeResult {
+  target?: string
   url: string; host: string; port: number; success: boolean
   http_status: number; elapsed_ms: number; error_code: string
   evidence: {
@@ -70,7 +72,7 @@ export interface RouteProbeResult {
 }
 export interface RouteDelayResult { target: string; url: string; delay_ms: number; success: boolean }
 export interface PreferencesEnvelope { format: 'sb-easy.preferences'; version: 1; kdf: 'pbkdf2-sha256'; iterations: 600000; salt: string; nonce: string; ciphertext: string }
-export interface PreferencesPreview { preview_id: string; expires_in_seconds: number; subscription_names: string[]; node_count: number; routing_count: number; device_settings_preserved: true }
+export interface PreferencesPreview { preview_id: string; expires_in_seconds: number; subscription_names: string[]; node_count: number; routing_count: number; device_settings_preserved: true; added_groups?: string[]; existing_subscriptions?: number }
 export interface PreferencesCloud { connected: boolean; mfa_required: boolean; server: string; username: string; session_id: string; revision_known: boolean; revision: number; envelope?: PreferencesEnvelope | null; updated_at?: number; deleted?: boolean }
 export type UpdatePhase = 'unavailable' | 'idle' | 'checking' | 'available' | 'current' | 'deferred' | 'downloading' | 'ready' | 'installing' | 'succeeded' | 'rolled_back' | 'failed' | 'cancelled' | 'recovery_required'
 export interface UpdateStatus {
@@ -87,7 +89,8 @@ export interface HealthPolicy {
 }
 export interface HealthSnapshot {
   running: boolean; checking: boolean; checked_at: number; completed: number; total: number; error_code: string
-  results: { tag: string; group_id?: string; success: boolean; delay_ms: number | null; error_code: string }[]
+  switches?: { at: number; group_id: string; from: string; to: string; reason: string; outcome: string }[]
+  results: { tag: string; group_id?: string; samples?: (number | null)[]; success: boolean; delay_ms: number | null; error_code: string }[]
   groups: { id: string; selected: string; automatic: boolean; error_code: string; failures?: number; verified?: boolean }[]
 }
 export interface StatusResult extends DeviceMetadata {
@@ -276,7 +279,7 @@ export interface ResultMap {
 
 export type Method = keyof ResultMap
 export type EmptyParams = Record<string, never>
-export type ParamsMap = { [M in Method]: M extends 'config.resolve' ? { keep_local: boolean } : M extends 'updates.check' ? { manifest_url: string } : M extends 'updates.download' | 'updates.install' ? { release_id: string } : M extends 'preferences.export' ? { password: string } : M extends 'preferences.preview' ? { password: string; envelope: PreferencesEnvelope } : M extends 'preferences.apply' ? { preview_id: string } : M extends 'preferences.cloud.login' ? { server: string; username: string; password: string } : M extends 'preferences.cloud.mfa' ? { session_id: string; code: string } : M extends 'preferences.cloud.logout' | 'preferences.cloud.get' ? { session_id: string } : M extends 'preferences.cloud.put' ? { session_id: string; password: string; revision: number } : M extends 'preferences.cloud.delete' ? { session_id: string; revision: number } : M extends 'routing.health.set' ? HealthPolicy : M extends 'routing.automatic.set' ? { group: string; candidates: string[] } : M extends 'mode.set' ? { mode: 'managed' | 'independent' } : M extends 'subscriptions.import' ? { name: string; body?: string; url?: string; id?: string; refresh_interval_minutes?: number } : M extends 'subscriptions.refresh' ? { id: string } : M extends 'management.settings.set' ? Partial<ManagementSettings> : M extends 'routing.group_save' ? LocalRoutingGroup : M extends 'routing.group_remove' ? { id: string } : M extends 'routing.probe' ? { url: string; timeout_ms?: number } : M extends 'routing.delay' ? { target: string; url?: string; timeout_ms?: number } : M extends 'httpdebug.attach' ? { domains: string[] } : M extends 'extensions.catalog_update' ? { envelope: string } : M extends 'extensions.install' | 'extensions.rollback' ? { id: ExtensionId } : M extends 'extensions.change' ? { id: ExtensionId; action: 'enable' | 'disable' | 'remove' } : M extends 'subscriptions.fetch' ? ({ url: string } | { id: string }) : M extends 'subscriptions.save' ? { id?: string; name: string; url?: string; nodes: Record<string, unknown>[] } : M extends 'subscriptions.remove' ? { id: string } : M extends 'routing.set' ? ({ group: string; mode: 'server' | 'default' } | { group: string; mode: 'node'; node: string }) : M extends 'routing.gpt_node' ? { outbound: string } : M extends 'enrollment.apply' ? { uri: string } : M extends 'capture.configure' | 'capture.validate' ? { config: CaptureConfig } : M extends 'capture.upload' | 'capture.delete' ? { digest: string } : M extends 'capture.read' ? { digest: string; offset: number } : EmptyParams }
+export type ParamsMap = { [M in Method]: M extends 'config.resolve' ? { keep_local: boolean } : M extends 'updates.check' ? { manifest_url: string } : M extends 'updates.download' | 'updates.install' ? { release_id: string } : M extends 'preferences.export' ? { password: string; transfer?: 'subscriptions' | 'groups' } : M extends 'preferences.preview' ? { password: string; envelope: PreferencesEnvelope } : M extends 'preferences.apply' ? { preview_id: string } : M extends 'preferences.cloud.login' ? { server: string; username: string; password: string } : M extends 'preferences.cloud.mfa' ? { session_id: string; code: string } : M extends 'preferences.cloud.logout' | 'preferences.cloud.get' ? { session_id: string } : M extends 'preferences.cloud.put' ? { session_id: string; password: string; revision: number } : M extends 'preferences.cloud.delete' ? { session_id: string; revision: number } : M extends 'routing.health.set' ? HealthPolicy : M extends 'routing.automatic.set' ? { group: string; candidates: string[] } : M extends 'mode.set' ? { mode: 'managed' | 'independent' } : M extends 'subscriptions.import' ? { name: string; body?: string; url?: string; id?: string; refresh_interval_minutes?: number } : M extends 'subscriptions.refresh' ? { id: string } : M extends 'management.settings.set' ? Partial<ManagementSettings> : M extends 'routing.group_save' ? LocalRoutingGroup : M extends 'routing.group_remove' ? { id: string } : M extends 'routing.probe' ? { url: string; timeout_ms?: number; group?: string; target?: string } : M extends 'routing.delay' ? { target: string; url?: string; timeout_ms?: number } : M extends 'httpdebug.attach' ? { domains: string[] } : M extends 'extensions.catalog_update' ? { envelope: string } : M extends 'extensions.install' | 'extensions.rollback' ? { id: ExtensionId } : M extends 'extensions.change' ? { id: ExtensionId; action: 'enable' | 'disable' | 'remove' } : M extends 'subscriptions.fetch' ? ({ url: string } | { id: string }) : M extends 'subscriptions.save' ? { id?: string; name: string; url?: string; nodes: Record<string, unknown>[] } : M extends 'subscriptions.remove' ? { id: string } : M extends 'routing.set' ? ({ group: string; mode: 'server' | 'default' } | { group: string; mode: 'node'; node: string }) : M extends 'routing.gpt_node' ? { outbound: string } : M extends 'enrollment.apply' ? { uri: string } : M extends 'capture.configure' | 'capture.validate' ? { config: CaptureConfig } : M extends 'capture.upload' | 'capture.delete' ? { digest: string } : M extends 'capture.read' ? { digest: string; offset: number } : EmptyParams }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -379,7 +382,13 @@ function validHealthPolicy(value: unknown): value is HealthPolicy {
 function validHealthSnapshot(value: unknown): value is HealthSnapshot {
   return isRecord(value) && typeof value.running === 'boolean' && typeof value.checking === 'boolean' &&
     ['checked_at', 'completed', 'total'].every(key => safeCount(value[key])) && typeof value.error_code === 'string' && value.error_code.length <= 128 &&
+    (value.switches === undefined || (Array.isArray(value.switches) && value.switches.length <= 20 &&
+      value.switches.every(s => isRecord(s) && safeCount(s.at) && boundedString(s.group_id, 64) &&
+        typeof s.from === 'string' && s.from.length <= 512 && boundedString(s.to, 512) &&
+        boundedString(s.reason, 32) && boundedString(s.outcome, 32)))) &&
     Array.isArray(value.results) && value.results.length <= 256 && value.results.every(r => isRecord(r) &&
+      (r.samples === undefined || (Array.isArray(r.samples) && r.samples.length <= 10 &&
+        r.samples.every(sample => sample === null || (safeCount(sample) && sample <= 30000)))) &&
       (r.group_id === undefined || boundedString(r.group_id, 64)) && boundedString(r.tag, 512) &&
       typeof r.success === 'boolean' && (r.delay_ms === null || (safeCount(r.delay_ms) && r.delay_ms <= 30000)) &&
       typeof r.error_code === 'string' && r.error_code.length <= 128) &&
@@ -412,7 +421,8 @@ export function validParams<M extends Method>(method: M, value: unknown): value 
   }
   if (method === 'updates.download' || method === 'updates.install') return Object.keys(value).length === 1 && validSession(value.release_id)
   if (method === 'updates.status' || method === 'updates.cancel' || method === 'updates.recover') return Object.keys(value).length === 0
-  if (method === 'preferences.export') return Object.keys(value).length === 1 && validArchivePassword(value.password)
+  if (method === 'preferences.export') return validArchivePassword(value.password) &&
+    (Object.keys(value).length === 1 || (Object.keys(value).length === 2 && (value.transfer === 'subscriptions' || value.transfer === 'groups')))
   if (method === 'preferences.preview') return Object.keys(value).length === 2 && validArchivePassword(value.password) && validPreferencesEnvelope(value.envelope)
   if (method === 'preferences.apply') return Object.keys(value).length === 1 && validSession(value.preview_id)
   if (method === 'preferences.cloud.login') return Object.keys(value).length === 3 && validProbeUrl(value.server) && (value.server as string).startsWith('https://') && boundedString(value.username, 256) && boundedString(value.password, 4096)
@@ -434,7 +444,11 @@ export function validParams<M extends Method>(method: M, value: unknown): value 
     Object.keys(value).length === (value.mode === 'node' ? 6 : 5) && validGroupId(value.id) && boundedString(value.label, 128) &&
     boundedStrings(value.domains, 256, 253) && boundedStrings(value.processes, 64, 260) && value.domains.length + value.processes.length > 0 &&
     (value.mode === 'default' || (value.mode === 'node' && boundedString(value.node, 512)))
-  if (method === 'routing.probe') return Object.keys(value).every(key => ['url', 'timeout_ms'].includes(key)) && validProbeUrl(value.url) && optionalProbeTimeout(value.timeout_ms, 15000)
+  if (method === 'routing.probe') {
+    if (!Object.keys(value).every(key => ['url', 'timeout_ms', 'group', 'target'].includes(key)) || !optionalProbeTimeout(value.timeout_ms, 15000)) return false
+    if (!('group' in value || 'target' in value)) return validProbeUrl(value.url)
+    return boundedString(value.group, 64) && boundedString(value.target, 512) && validHealthUrl(value.url) && !value.url.includes('?')
+  }
   if (method === 'routing.delay') return Object.keys(value).every(key => ['target', 'url', 'timeout_ms'].includes(key)) && boundedString(value.target, 512) &&
     (value.url === undefined || validProbeUrl(value.url)) && optionalProbeTimeout(value.timeout_ms, 10000)
   if (method === 'subscriptions.fetch') return Object.keys(value).length === 1 && (boundedString(value.url, 8192) || boundedString(value.id, 36))
@@ -467,11 +481,14 @@ export function validResult<M extends Method>(method: M, value: unknown): value 
     case 'tailscale.status': return validTailscaleStatus(value)
     case 'updates.status': case 'updates.check': case 'updates.download': case 'updates.install': case 'updates.cancel': case 'updates.recover': return validUpdateStatus(value)
     case 'preferences.export': return validPreferencesEnvelope(value.envelope)
-    case 'preferences.preview': return validSession(value.preview_id) && safeCount(value.expires_in_seconds) && value.expires_in_seconds <= 300 && boundedStrings(value.subscription_names, 16, 100) && safeCount(value.node_count) && value.node_count <= 4096 && safeCount(value.routing_count) && value.routing_count <= 64 && value.device_settings_preserved === true
+    case 'preferences.preview': return validSession(value.preview_id) && safeCount(value.expires_in_seconds) && value.expires_in_seconds <= 300 && boundedStrings(value.subscription_names, 16, 100) && safeCount(value.node_count) && value.node_count <= 4096 && safeCount(value.routing_count) && value.routing_count <= 64 && value.device_settings_preserved === true &&
+      ((value.added_groups === undefined && value.existing_subscriptions === undefined) ||
+        (boundedStrings(value.added_groups, 32, 160) && safeCount(value.existing_subscriptions) &&
+          value.existing_subscriptions < value.subscription_names.length))
     case 'preferences.cloud.login': case 'preferences.cloud.mfa': case 'preferences.cloud.logout': case 'preferences.cloud.get': case 'preferences.cloud.put': case 'preferences.cloud.delete': return validCloud(value)
     case 'management.settings.get': case 'management.settings.set': return validManagement(value)
     case 'routing.delay': return boundedString(value.target, 512) && boundedString(value.url, 4096) && safeCount(value.delay_ms) && value.delay_ms <= 60000 && typeof value.success === 'boolean'
-    case 'routing.probe': return boundedString(value.url, 4096) && boundedString(value.host, 253) && safeCount(value.port) && value.port <= 65535 &&
+    case 'routing.probe': return (value.target === undefined || boundedString(value.target, 512)) && boundedString(value.url, 4096) && boundedString(value.host, 253) && safeCount(value.port) && value.port <= 65535 &&
       typeof value.success === 'boolean' && safeCount(value.http_status) && value.http_status <= 599 && safeCount(value.elapsed_ms) && typeof value.error_code === 'string' && value.error_code.length <= 64 &&
       isRecord(value.evidence) && typeof value.evidence.observed === 'boolean' && ['dns', 'public_exit_ip', 'process_scope'].every(key => typeof (value.evidence as Record<string, unknown>)[key] === 'string') &&
       Array.isArray(value.evidence.logs) && value.evidence.logs.length <= 200 && value.evidence.logs.every(line => typeof line === 'string' && line.length <= 4096) &&

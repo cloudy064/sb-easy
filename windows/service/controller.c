@@ -409,9 +409,10 @@ static int prepare_with_identity(const sbj *identity, const sbj *source, sbw_run
     sbj *effective = sbw_routing_apply(source, identity, true, error);
     if (!effective) return -1;
     content = sbj_get(effective, "content");
-    int result = sbw_runtime_config_prepare(content->v.str.ptr, content->v.str.len,
-        sbj_get_str(identity, "server", ""), config, error);
-    sbj_free(effective); return result;
+    sbj *groups = sbw_routing_groups(source, identity);
+    int result = sbw_runtime_config_prepare_groups(content->v.str.ptr, content->v.str.len,
+        sbj_get_str(identity, "server", ""), groups, config, error);
+    sbj_free(groups); sbj_free(effective); return result;
 }
 static int prepare_candidate(sbw_controller *controller,const sbj *source,sbw_runtime_config *config,sbw_error *error) {
     return prepare_with_identity(controller->identity,source,config,error);
@@ -1035,15 +1036,18 @@ static void preferences_clear_preview(sbw_controller *c) {
     c->preferences_pending = c->preferences_base = c->preferences_source = NULL;
     SecureZeroMemory(c->preferences_preview_id, sizeof c->preferences_preview_id); c->preferences_preview_expires = 0;
 }
-static sbj *preferences_export(sbw_controller *c, const char *password, sbw_error *error) {
+static sbj *preferences_export(sbw_controller *c, const char *password, const sbj *transfer, sbw_error *error) {
     if (!c->identity) { sbw_fail(error, "NOT_CONFIGURED", "Set up local preferences before exporting."); return NULL; }
-    sbj *payload = sbw_preferences_payload(c->identity, error);
+    sbj *payload = transfer ? sbw_preferences_portable(c->identity, sbj_string_is(transfer, "groups"), error)
+                            : sbw_preferences_payload(c->identity, error);
     sbj *envelope = payload ? sbw_preferences_encrypt(payload, password, error) : NULL; sbj_free(payload); return envelope;
 }
 static sbj *preferences_dispatch(sbw_controller *c, const char *method, const sbj *params, sbw_error *error) {
     if (sb_streq(method, "preferences.export")) {
-        if (sbj_obj_len(params) != 1 || !sbw_json_string(sbj_get(params, "password"), 1024, false)) goto invalid;
-        sbj *envelope = preferences_export(c, sbj_get_str(params, "password", ""), error);
+        const sbj *transfer = sbj_get(params, "transfer");
+        if (sbj_obj_len(params) != (transfer ? 2U : 1U) || !sbw_json_string(sbj_get(params, "password"), 1024, false) ||
+            (transfer && !sbj_string_is(transfer, "groups") && !sbj_string_is(transfer, "subscriptions"))) goto invalid;
+        sbj *envelope = preferences_export(c, sbj_get_str(params, "password", ""), transfer, error);
         if (!envelope) return NULL;
         sbj *result = sbj_object(); sbj_set(result, "envelope", envelope); return result;
     }
@@ -1053,6 +1057,7 @@ static sbj *preferences_dispatch(sbw_controller *c, const char *method, const sb
         sbj *payload = sbw_preferences_decrypt(sbj_get(params, "envelope"), sbj_get_str(params, "password", ""), error);
         if (!payload) return NULL;
         sbj *base = c->identity ? sbj_clone(c->identity) : sbw_independent_identity();
+        bool portable = sbj_string_is(sbj_get(payload, "platform"), "portable");
         sbj *merged = sbw_preferences_merge(base, payload, error); sbj_free(base); sbj_free(payload);
         if (!merged) return NULL;
         sbj *source = sbw_identity_is_independent(merged) ? sbw_independent_snapshot(merged, error) : sbj_clone(c->active ? c->active : c->candidate);
@@ -1068,6 +1073,14 @@ static sbj *preferences_dispatch(sbw_controller *c, const char *method, const sb
         c->preferences_pending = merged; c->preferences_base = sbj_clone(c->identity); c->preferences_source = sbj_clone(c->candidate);
         c->preferences_preview_expires = GetTickCount64() + 300000;
         sbj *result = sbw_preferences_preview(merged); sbj_set_str(result, "preview_id", c->preferences_preview_id);
+        if (portable) {
+            const sbj *groups = sbj_get(merged, "windows_local_groups");
+            sbj *labels = sbj_array();
+            for (size_t i = sbj_arr_len(sbj_get(c->identity, "windows_local_groups")); i < sbj_arr_len(groups); ++i)
+                sbj_arr_push(labels, sbj_clone(sbj_get(sbj_arr_at(groups, i), "label")));
+            sbj_set(result, "added_groups", labels);
+            sbj_set_int(result, "existing_subscriptions", (int64_t)sbj_arr_len(sbj_get(c->identity, "local_subscriptions")));
+        }
         sbj_set_int(result, "expires_in_seconds", 300); return result;
     }
     if (sb_streq(method, "preferences.apply")) {
@@ -1087,7 +1100,7 @@ static sbj *preferences_dispatch(sbw_controller *c, const char *method, const sb
         const char *operation = method + 18;
         if (!strcmp(operation, "put")) {
             if (sbj_obj_len(params) != 3 || !sbw_json_string(sbj_get(params, "password"), 1024, false)) goto invalid;
-            sbj *envelope = preferences_export(c, sbj_get_str(params, "password", ""), error); if (!envelope) return NULL;
+            sbj *envelope = preferences_export(c, sbj_get_str(params, "password", ""), NULL, error); if (!envelope) return NULL;
             sbj *request = sbj_object(); sbj_set(request, "envelope", envelope);
             sbj_set(request, "session_id", sbj_clone(sbj_get(params, "session_id"))); sbj_set(request, "revision", sbj_clone(sbj_get(params, "revision")));
             sbj *result = sbw_preferences_cloud_call(c->preferences_cloud, operation, request, c->cancel, error); sbj_free(request); return result;
@@ -1865,6 +1878,18 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
         if (!controller->active || !controller->runtime.core_running ||
             sbw_core_poll(controller->core, &process, error) != 0 || !process.process_running) {
             sbw_fail(error, "NOT_CONNECTED", "Connect before running a routing diagnostic."); goto done;
+        }
+        /* A live selector edit can leave an old group in the generated
+         * configuration. Require both its active binding and current policy. */
+        if (sb_streq(method, "routing.probe") && sbj_has(params, "group")) {
+            const sbj *group = sbj_get(sbj_get(controller->identity, "windows_routing"), sbj_get_str(params, "group", ""));
+            const sbj *candidates = sbj_get(group, "automatic_candidates");
+            bool allowed = false;
+            for (size_t i = 0; i < sbj_arr_len(candidates); ++i)
+                if (sbj_equal(sbj_get(params, "target"), sbj_arr_at(candidates, i))) allowed = true;
+            if (!allowed || !sbj_string_is(sbj_get(group, "mode"), "automatic")) {
+                sbw_fail(error, "ROUTING_NODE_UNAVAILABLE", "This node is not in the automatic group."); goto done;
+            }
         }
         result = sb_streq(method, "routing.probe") ?
             sbw_route_probe(&controller->active_config, controller->core, process.process_id, controller->cancel, params, error) :

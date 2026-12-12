@@ -16,7 +16,9 @@ import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
@@ -60,8 +62,16 @@ data class HealthPolicy(
     }
 }
 
-data class NodeHealthResult(val tag: String, val latencyMillis: Int?, val error: String? = null, val checkedAtMillis: Long = System.currentTimeMillis()) {
-    val healthy: Boolean get() = latencyMillis != null && latencyMillis > 0 && error == null
+data class NodeHealthResult(
+    val tag: String,
+    val latencyMillis: Int?,
+    val error: String? = null,
+    val checkedAtMillis: Long = System.currentTimeMillis(),
+    val quality: NodeQuality? = null,
+    val httpStatus: Int? = null,
+) {
+    val healthy: Boolean get() = latencyMillis != null && latencyMillis > 0 && error == null &&
+        (httpStatus == null || httpStatus in 200..299)
 }
 data class HealthSnapshot(
     val checking: Boolean = false,
@@ -70,6 +80,9 @@ data class HealthSnapshot(
     val selected: Map<String, String> = emptyMap(),
     val warnings: List<String> = emptyList(),
     val transport: AccessTransport? = null,
+    val switches: List<AutoSwitch> = emptyList(),
+    internal val sampleNetwork: HealthNetwork? = null,
+    internal val sampleGeneration: Long = -1L,
 )
 
 object HealthSelection {
@@ -101,18 +114,26 @@ class LoopbackHealthApi internal constructor(val port: Int, private val secret: 
         return root.toString()
     }
 
-    suspend fun probe(tag: String, url: String, timeoutMillis: Int): NodeHealthResult {
+    suspend fun probe(tag: String, url: String, timeoutMillis: Int, siteGroup: String? = null): NodeHealthResult {
         HealthPolicy(probeUrl = url, timeoutMillis = timeoutMillis).validate()
         require(tag.isNotBlank())
-        val target = baseUrl.newBuilder().addPathSegment("proxies").addPathSegment(tag).addPathSegment("delay")
-            .addQueryParameter("url", url).addQueryParameter("timeout", timeoutMillis.toString()).build()
+        val target = baseUrl.newBuilder().addPathSegment("proxies").addPathSegment(tag)
+        val request = Request.Builder().header("Authorization", "Bearer $secret")
+        if (siteGroup == null) {
+            request.url(target.addPathSegment("delay").addQueryParameter("url", url)
+                .addQueryParameter("timeout", timeoutMillis.toString()).build()).get()
+        } else {
+            val body = JSONObject().put("group", siteGroup).put("url", siteUrl(url)).put("timeout", timeoutMillis)
+            request.url(target.addPathSegment("sb-site").build()).post(body.toString().toRequestBody("application/json".toMediaType()))
+        }
         val call = client.newBuilder().callTimeout(timeoutMillis + 2000L, TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMillis + 2000L, TimeUnit.MILLISECONDS).build().newCall(
-                Request.Builder().url(target).header("Authorization", "Bearer $secret").get().build(),
-            )
+            .readTimeout(timeoutMillis + 2000L, TimeUnit.MILLISECONDS).build().newCall(request.build())
         return try {
-            val delay = withTimeout(timeoutMillis.toLong()) { call.awaitDelay() }
-            if (delay <= 0 || delay > timeoutMillis) NodeHealthResult(tag, null, "探测超时或无有效延迟") else NodeHealthResult(tag, delay)
+            val response = withTimeout(timeoutMillis.toLong()) { call.awaitProbe() }
+            val delay = response.getInt("delay")
+            val status = if (siteGroup == null) null else response.getInt("status").also { require(it in 100..599) }
+            if (delay <= 0 || delay > timeoutMillis) NodeHealthResult(tag, null, "探测超时或无有效延迟")
+            else NodeHealthResult(tag, delay, httpStatus = status)
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             NodeHealthResult(tag, null, "探测超过 ${timeoutMillis}ms 截止时间")
@@ -124,7 +145,7 @@ class LoopbackHealthApi internal constructor(val port: Int, private val secret: 
         }
     }
 
-    private suspend fun Call.awaitDelay(): Int = suspendCancellableCoroutine { continuation ->
+    private suspend fun Call.awaitProbe(): JSONObject = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) { if (continuation.isActive) continuation.resumeWithException(e) }
@@ -135,7 +156,7 @@ class LoopbackHealthApi internal constructor(val port: Int, private val secret: 
                     require(body.contentLength() <= 4096)
                     val source = body.source()
                     require(!source.request(4097))
-                    JSONObject(source.readUtf8()).getInt("delay")
+                    JSONObject(source.readUtf8())
                 } }
                 if (continuation.isActive) result.fold(continuation::resume, continuation::resumeWithException)
             }

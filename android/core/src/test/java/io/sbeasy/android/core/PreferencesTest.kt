@@ -56,6 +56,53 @@ class PreferencesTest {
         assertEquals(nodes.size, SubscriptionParser.parse(PreferencesPayload.decode(sanitized).subscriptions.single().source).nodes.size)
     }
 
+    private fun portableVector() = JSONObject(java.io.File(System.getProperty("sb.testdata"), "preferences-portable-v1.json").readText())
+    private fun shared() = portableVector().getJSONObject("payload")
+
+    @Test fun portableWindowsAndAndroidFilesShareStableNodeReferencesWithoutDeviceRules() {
+        val vector = portableVector()
+        val password = vector.getString("passphrase").toCharArray()
+        val plain = PreferencesEnvelope.decrypt(vector.getJSONObject("envelope").toString(), password)
+        assertEquals(shared().toString(), JSONObject(plain).toString())
+        val incoming = PreferencesPayload.decode(plain)
+        assertTrue(incoming.crossPlatform)
+        val policy = requireNotNull(incoming.standaloneRouting)
+        assertEquals("sub-11111111-111-Office", policy.defaultOutbound)
+        assertEquals(policy.defaultOutbound, policy.groups.single().outbound)
+        assertTrue(policy.groups.single().packages.isEmpty())
+        assertFalse(policy.groups.single().includeOfficialApp)
+        val local = policy.copy(groups = policy.groups.map { it.copy(packages = listOf("private.app")) })
+        val restored = CrossPlatformPreferences.encode(incoming.subscriptions, local, true)
+        assertFalse(restored.contains("private.app"))
+        val encrypted = PreferencesEnvelope.encrypt(restored, password)
+        assertEquals(shared().toString(), JSONObject(PreferencesEnvelope.decrypt(encrypted, password)).toString())
+        val subscriptionsOnly = JSONObject(CrossPlatformPreferences.encode(incoming.subscriptions, local, false)).getJSONObject("preferences")
+        assertEquals("", subscriptionsOnly.getString("default_node"))
+        assertEquals(0, subscriptionsOnly.getJSONArray("groups").length())
+    }
+
+    @Test fun portableMergeIsAdditiveAndRejectsDeviceStateBadReferencesAndOverlaps() {
+        val incoming = PreferencesPayload.decode(shared().toString())
+        val localGuard = LocalRoutingGroup("own", "Local", listOf("site.test"), "direct", packages = listOf("keep.me"))
+        val policy = LocalRoutingPolicy("direct", listOf(localGuard))
+        val existing = PortablePreferences(emptyList(), policy, policy)
+        val merged = CrossPlatformPreferences.merge(incoming, existing)
+        assertSame(policy, merged.managedRouting)
+        assertEquals(localGuard, merged.standaloneRouting!!.groups.first())
+        assertEquals("direct", merged.standaloneRouting.defaultOutbound)
+        assertTrue(runCatching { CrossPlatformPreferences.merge(incoming, merged) }.isFailure)
+        val clash = existing.copy(standaloneRouting = policy.copy(groups = listOf(localGuard.copy(domains = listOf("x.example.org")))))
+        assertTrue(runCatching { CrossPlatformPreferences.merge(incoming, clash) }.isFailure)
+        for (field in listOf("node", "processes", "packages", "agent_token")) {
+            val file = shared()
+            file.getJSONObject("preferences").getJSONArray("groups").getJSONObject(0).put(field, "unknown")
+            assertTrue(runCatching { PreferencesPayload.decode(file.toString()) }.isFailure)
+        }
+        val file = shared()
+        file.getJSONObject("preferences").getJSONArray("local_subscriptions").getJSONObject(0).put("url", "http://example.org")
+        assertTrue(runCatching { PreferencesPayload.decode(file.toString()) }.isFailure)
+    }
+
     @Test fun httpsLoginBindsMfaCookieAndSyncUsesCompareAndSwapIncludingTombstones() {
         val certificate = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
         val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()

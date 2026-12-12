@@ -8,6 +8,7 @@ typedef struct sbw_runtime_config {
     char *secret;               /* ephemeral local API bearer secret */
     unsigned short port;       /* 127.0.0.1 only; ownership checked by health */
     unsigned short probe_port; /* authenticated HTTP diagnostic inbound */
+    sbj *probe_users;           /* automatic group -> allowed node -> transient diagnostic login */
     char *probe_secret;        /* separate ephemeral proxy credential; private */
     unsigned short tailscale_port; /* private sing-box status API, only with Tailscale */
     char *tailscale_secret;    /* independent ephemeral bearer; never expose to UI */
@@ -20,6 +21,8 @@ typedef struct sbw_runtime_config {
 /* Output must be initially zeroed. Candidate bytes are not modified. */
 int sbw_runtime_config_prepare(const char *json, size_t length, const char *server,
                                sbw_runtime_config *out, sbw_error *error);
+int sbw_runtime_config_prepare_groups(const char *json, size_t length, const char *server,
+                                      const sbj *groups, sbw_runtime_config *out, sbw_error *error);
 void sbw_runtime_config_free(sbw_runtime_config *config);
 /* Local interface/route evidence only, not an Internet or node reachability test. */
 sbj *sbw_runtime_ipv6_status(const sbw_runtime_config *config, bool running);

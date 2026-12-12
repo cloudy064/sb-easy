@@ -1,5 +1,33 @@
 # sb-easy Windows service and local web management
 
+## 0.10.0 development version
+
+With the service connected, save an automatic group and its allowed nodes in
+the health settings. In the routing diagnostics page, enter a public HTTPS URL
+and choose the group to compare. Each HEAD request uses a distinct authenticated
+route on the private diagnostic listener. Requests skip query parameters,
+fragments, browser cookies and redirects. The comparison leaves active selectors
+unchanged. Only 2xx responses qualify for recommendation. A 403 means this
+request was denied, and a 405 can mean the website does not support HEAD.
+Confirm access in the application itself. Choosing **设为固定** exits automatic
+mode and may briefly interrupt connections.
+
+The comparison page scores up to ten attempts per node for the current URL.
+It weighs success rate, mean response time and the spread between fastest and
+slowest responses. Changing the group or URL clears those samples. Background
+health scores use separate connection tests. Open the health settings to see
+the latest 20 automatic switch attempts, reasons and verification results. A
+failed switch verification triggers a restore only if the old node passed this
+cycle and no other selection intervened. The service verifies the restored
+node too. It keeps this history in memory and clears it on configuration
+changes or service restart.
+
+The tray warns after repeated degraded status reports. It also warns at most
+once per 24 hours when local subscription metadata indicates expiry within
+three days, expiration or at most 10% remaining traffic. Only the reminder
+timestamp is saved per Windows user. Clicking the notification opens the
+local control page.
+
 ## 0.9.0 preview
 
 The tray shows current status and the default outbound. Right-click to connect,
@@ -50,7 +78,7 @@ tray restarts, reopen the page from the tray to obtain its new session.
 
 ### Installation and upgrades
 
-Exit the tray and install the **0.9.0 MSI** with administrator rights.
+Exit the tray and install the MSI with administrator rights.
 The installer preserves device data in `%ProgramData%\sb-easy` and restarts
 the background service, which may briefly interrupt connections. The Start menu
 shortcut opens local web management. The service starts automatically and runs
@@ -76,7 +104,7 @@ From PowerShell with Visual Studio C tools, Python 3.10+, OpenSSL and Node.js:
 ```
 
 WiX 5.0.2 and its `WixToolset.UI.wixext/5.0.2` extension are required to package
-the service installer. The result is `build/sb-easy-0.9.0-windows-x64.msi`, plus
+the service installer. The result is `build/sb-easy-0.10.0-windows-x64.msi`, plus
 a portable ZIP. `windows/ui` is now browser UI source, also shared by optional
 plugin bundles; it is not a WebView2 desktop client. The native HTTP tests cover
 authorization, foreign-origin rejection, file boundaries and RPC transport.
@@ -92,8 +120,8 @@ window, WebView2 setup and screenshot smoke instructions do not apply to 0.8.0.
 
 The application version comes from `development.windows.version` in
 [`config/client-releases.json`](../config/client-releases.json). The source builds
-**0.9.0** with sing-box **1.14.3**. Unsigned development binaries report
-`0.9.0-dev`. The local page uses the version reported by its service.
+**0.10.0** with sing-box **1.14.3**. Unsigned development binaries report
+`0.10.0-dev`. The local page uses the version reported by its service.
 
 The [Windows 0.9.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.2.0-preview.1)
 provides unsigned ZIP and MSI packages with the tray controls and per-group

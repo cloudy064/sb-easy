@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { qualityText } from '../lib/health'
 import { validHealthUrl, type HealthPolicy, type HealthSnapshot, type RoutingGroup } from '../lib/protocol'
 const props = defineProps<{ policy: HealthPolicy; snapshot?: HealthSnapshot; groups: RoutingGroup[]; nodes: { tag: string; type: string; label?: string }[]; disabled: boolean; running: boolean }>()
 const emit = defineEmits<{ save: [policy: HealthPolicy]; automatic: [group: string, candidates: string[]]; check: [] }>()
@@ -42,9 +43,17 @@ function errorLabel(code: string) {
     HEALTH_RETRY_PENDING: '首次失败，稍后复测后再决定是否切换',
     HEALTH_VERIFY_PENDING: '正在确认新出口是否可用',
     HEALTH_VERIFY_FAILED: '切换后未能确认新出口可用，请检查该组网址和节点',
+    HEALTH_RESTORING: '新出口复测失败，正在恢复原出口',
+    HEALTH_RESTORE_FAILED: '无法确认已恢复，请检查当前出口',
     HEALTH_PROBE_FAILED: '未能连接检测网址',
     CORE_ERROR: '内核未能完成操作',
   } as Record<string, string>)[code] || code
+}
+const reasons: Record<string, string> = { failed: '连续探测失败', faster: '其他候选更快', outside_pool: '原出口不在候选池' }
+const outcomes: Record<string, string> = {
+  checking: '正在复测', verified: '复测通过', switch_failed: '切换未成功', unconfirmed: '出口变化或无法确认',
+  interrupted: '探测中断', verify_failed: '复测失败，原出口不可用', restoring: '正在恢复',
+  restored: '新出口复测失败，已恢复原出口并通过复测', restore_failed: '恢复或复测未成功',
 }
 function nodeLabel(tag: string) { return props.nodes.find(n => n.tag === tag)?.label || tag }
 function groupLabel(id?: string) { return id ? props.groups.find(g => g.id === id)?.label || id : '默认网址' }
@@ -88,7 +97,17 @@ function groupLabel(id?: string) { return id ? props.groups.find(g => g.id === i
     <div class="health-results" aria-live="polite"><div class="health-status"><span>{{ statusText }}</span><button type="button" class="text-button" :disabled="disabled || !running || !policy.enabled || snapshot?.checking" @click="emit('check')">立即探测</button></div>
       <p v-if="snapshot?.error_code" class="error-notice">{{ errorLabel(snapshot.error_code) }}</p>
       <div v-for="state in snapshot?.groups ?? []" :key="state.id" class="health-group-status"><strong>{{ groupLabel(state.id) }}</strong><span>{{ state.automatic ? '自动' : '固定' }} · {{ nodeLabel(state.selected) }}</span><small v-if="state.error_code" class="health-failure">{{ errorLabel(state.error_code) }}</small><small v-else-if="state.verified">已切换，新出口复测通过</small></div>
-      <details v-if="snapshot?.results.length"><summary>查看 {{ snapshot.results.length }} 项探测结果</summary><div v-for="result in snapshot.results" :key="JSON.stringify([result.group_id,result.tag])" class="health-node-status"><span>{{ groupLabel(result.group_id) }} · {{ nodeLabel(result.tag) }}</span><span :class="{ 'health-failure': !result.success }">{{ result.success ? `${result.delay_ms} ms` : errorLabel(result.error_code) }}</span></div></details>
+      <details v-if="snapshot?.switches?.length">
+        <summary>自动切换记录 · 最近 {{ snapshot.switches.length }} 次</summary>
+        <div v-for="(item, index) in snapshot.switches" :key="index" class="health-group-status">
+          <strong>{{ groupLabel(item.group_id) }}</strong>
+          <span>{{ nodeLabel(item.from) || '未知' }} → {{ nodeLabel(item.to) }}</span>
+          <small>{{ new Date(item.at).toLocaleString('zh-CN', { hour12: false }) }} · {{ reasons[item.reason] }} · {{ outcomes[item.outcome] }}</small>
+        </div>
+        <p class="input-hint">当前配置下保留最近 20 次，服务重启后清空。</p>
+      </details>
+      <details v-if="snapshot?.results.length"><summary>查看 {{ snapshot.results.length }} 项探测结果</summary>
+        <p class="input-hint">最近 10 次的连通率、平均延迟和波动决定分数。健康探测只验证连接，网站访问权限请在网络诊断里单独测试。</p><div v-for="result in snapshot.results" :key="JSON.stringify([result.group_id,result.tag])" class="health-node-status"><span>{{ groupLabel(result.group_id) }} · {{ nodeLabel(result.tag) }}<br /><small>{{ qualityText(result.samples ?? []) }}</small></span><span :class="{ 'health-failure': !result.success }">{{ result.success ? `${result.delay_ms} ms` : errorLabel(result.error_code) }}</span></div></details>
     </div>
   </section>
 </template>

@@ -34,6 +34,9 @@
 #include "sb/json.h"
 #include "sb/singbox_supervisor.h"
 #include "sb/proxy_runtime.h"
+#ifdef SB_EASY_SITE_PROBE
+#include "libsb_easy_singbox.h"
+#endif
 #include "sb/util.h"
 
 #ifndef SB_EASY_VERSION
@@ -1616,6 +1619,29 @@ static sbj *ui_test_route(const char *url, bool probe_site, void *user, sb_err *
                       : sb_agent_clash_test_route(rt->clash, url, err);
 }
 
+#ifdef SB_EASY_SITE_PROBE
+static sbj *ui_probe_candidate(const char *url, const char *group, const char *name,
+                               void *user, sb_err *err) {
+    (void)user;
+    int elapsed = 0;
+    int status = SBEasyProbeCandidate((char *)url, (char *)group, (char *)name, &elapsed);
+    if (status == -1) {
+        sb_fail(err, SB_ERR_VALIDATION, "节点对比仅支持不含账号的 HTTPS 域名和默认端口");
+        return NULL;
+    }
+    if (status == -2 || status == -3) {
+        sb_fail(err, SB_ERR_CONFLICT, status == -2 ? "节点或分组已失效，请刷新" : "核心正忙，请稍后重试");
+        return NULL;
+    }
+    sbj *result = sbj_object();
+    sbj_set_int(result, "elapsed_ms", elapsed);
+    if (status > 0) sbj_set_int(result, "status", status);
+    else sbj_set_str(result, "error", status == -4 ? "timeout" : status == -5 ? "certificate" :
+                     status == -6 ? "dns" : status == -8 ? "unsupported" : "connection");
+    return result;
+}
+#endif
+
 static int ui_request_action(const char *action, void *user, sb_err *err) {
     agent_runtime *rt = user;
     pthread_mutex_lock(&rt->state_mutex);
@@ -1704,6 +1730,9 @@ int sb_agent_main(int argc, char **argv) {
                 .proxies = ui_proxies,
                 .select_proxy = ui_select_proxy,
                 .test_route = ui_test_route,
+#ifdef SB_EASY_SITE_PROBE
+                .probe_candidate = ui_probe_candidate,
+#endif
                 .request_action = ui_request_action,
                 .user = &runtime,
             };

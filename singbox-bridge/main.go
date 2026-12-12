@@ -22,6 +22,7 @@ import (
 
 var runtimeState struct {
 	sync.Mutex
+	probes   sync.WaitGroup
 	instance *box.Box
 	cancel   context.CancelFunc
 	config   []byte
@@ -113,6 +114,15 @@ func createInstanceInContext(baseContext context.Context, content []byte) (*box.
 	return instance, cancel, nil
 }
 
+// Called under runtimeState.Lock, so new probes cannot enter during shutdown.
+func runtimeCancellation(cancel, operationCancel context.CancelFunc) context.CancelFunc {
+	return func() {
+		cancel()
+		operationCancel()
+		runtimeState.probes.Wait()
+	}
+}
+
 func closeInstance(instance *box.Box, cancel context.CancelFunc) error {
 	if cancel != nil {
 		cancel()
@@ -172,7 +182,7 @@ func startRuntime(configPath string) error {
 		return E.Cause(err, "start service")
 	}
 	runtimeState.instance = instance
-	runtimeState.cancel = func() { cancel(); operationCancel() }
+	runtimeState.cancel = runtimeCancellation(cancel, operationCancel)
 	runtimeState.config = append([]byte(nil), content...)
 	runtimeState.ctx = ctx
 	keep = true
@@ -235,7 +245,7 @@ func reloadRuntime(configPath string) error {
 		return err
 	}
 	runtimeState.instance = replacement
-	runtimeState.cancel = func() { replacementCancel(); operationCancel() }
+	runtimeState.cancel = runtimeCancellation(replacementCancel, operationCancel)
 	runtimeState.config = append([]byte(nil), content...)
 	runtimeState.ctx = ctx
 	keep = true
@@ -263,7 +273,7 @@ func restorePrevious(ctx context.Context, operationCancel context.CancelFunc, co
 		return errors.Join(cause, E.Cause(err, "restore previous service"))
 	}
 	runtimeState.instance = instance
-	runtimeState.cancel = func() { cancel(); operationCancel() }
+	runtimeState.cancel = runtimeCancellation(cancel, operationCancel)
 	runtimeState.config = content
 	runtimeState.ctx = ctx
 	return cause

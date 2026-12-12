@@ -357,6 +357,8 @@ interface RuntimeControl {
     val configurationGeneration: Long get() = 0L
     suspend fun probeOutbound(tag: String, url: String, timeoutMillis: Int): NodeHealthResult =
         throw UnsupportedOperationException("当前运行时不支持节点探测")
+    suspend fun probeSite(group: String, tag: String, url: String, timeoutMillis: Int): NodeHealthResult =
+        throw UnsupportedOperationException("当前运行时不支持独立的网站测试")
     suspend fun applyConfiguration(config: ManagedConfig)
     suspend fun restart()
     suspend fun selectOutbound(groupTag: String, outboundTag: String)

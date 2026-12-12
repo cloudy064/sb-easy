@@ -2,9 +2,10 @@
 import { computed, ref } from 'vue'
 import { BridgeError, type NativeBridge } from '../lib/bridge'
 import { probeAdvice } from '../lib/health'
-import type { RouteDelayResult, RouteProbeResult } from '../lib/protocol'
-const props = defineProps<{ bridge: NativeBridge; connected: boolean; disabled: boolean; canProbe: boolean; canDelay: boolean; nodes: { tag: string; label?: string }[] }>()
-const emit = defineEmits<{ busy: [value: boolean] }>()
+import CandidateComparison from './CandidateComparison.vue'
+import type { RouteDelayResult, RouteProbeResult, RoutingGroup } from '../lib/protocol'
+const props = defineProps<{ groups: RoutingGroup[]; compare: boolean; canFix: boolean; bridge: NativeBridge; connected: boolean; disabled: boolean; canProbe: boolean; canDelay: boolean; nodes: { tag: string; label?: string }[] }>()
+const emit = defineEmits<{ busy: [value: boolean]; fix: [group: string, tag: string] }>()
 const url = ref('https://www.gstatic.com/generate_204'), target = ref(''), pending = ref<'probe' | 'delay' | null>(null), error = ref('')
 const probe = ref<RouteProbeResult | null>(null), delay = ref<RouteDelayResult | null>(null)
 const unavailable = computed(() => props.disabled || !props.connected || pending.value !== null)
@@ -27,6 +28,8 @@ async function run(kind: 'probe' | 'delay') {
     <p v-if="!connected" class="input-hint">连接后可以运行测试。</p>
     <label class="probe-field" for="probe-url">测试网址<input id="probe-url" v-model="url" type="url" placeholder="https://example.com/" :disabled="unavailable" /></label>
     <div class="probe-controls"><button class="primary-button" :disabled="unavailable || !canProbe || !url.trim()" @click="run('probe')">{{ pending === 'probe' ? '正在请求…' : '测试当前路由' }}</button><label for="delay-target">测速节点</label><select id="delay-target" v-model="target" :disabled="unavailable"><option value="" disabled>选择节点或策略组</option><option v-for="item in nodes" :key="item.tag" :value="item.tag">{{ item.label || item.tag }}</option></select><button class="secondary-button" :disabled="unavailable || !canDelay || !target || !url.trim()" @click="run('delay')">{{ pending === 'delay' ? '测速中…' : '开始测速' }}</button></div>
+    <CandidateComparison v-if="compare && canProbe && connected" :url="url" :groups="groups" :bridge="bridge" :nodes="nodes"
+      :disabled="unavailable" :can-fix="canFix" @busy="emit('busy', $event)" @fix="(id, tag) => emit('fix', id, tag)" />
     <p v-if="error" class="diagnostic-error" role="alert">{{ error }}</p>
     <div v-if="delay" class="probe-summary" role="status"><strong>{{ delay.target }}</strong><span>{{ delay.delay_ms }} ms</span><small>本次主动测试 · 不改变节点选择</small></div>
     <div v-if="probe" class="probe-result" role="status">

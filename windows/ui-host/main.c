@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <time.h>
 #include "../common.h"
 #include "local_web.h"
 #include "pipe_client.h"
@@ -157,6 +158,14 @@ static DWORD WINAPI tray_worker(void *context) {
     desktop *app = context;
     HANDLE events[] = {app->cancel, app->wake};
     sbw_tray_view view = {0};
+    /* Store the reminder timestamp only. Never put subscription names,
+     * addresses, traffic totals or device credentials in notifications. */
+    const wchar_t *key = L"Software\\sb-easy\\Tray";
+    int64_t last = 0;
+    DWORD bytes = sizeof last;
+    if (RegGetValueW(HKEY_CURRENT_USER, key, L"SubscriptionNotice", RRF_RT_REG_QWORD,
+                     NULL, &last, &bytes) != ERROR_SUCCESS || bytes != sizeof last) last = 0;
+    unsigned degraded_polls = 0;
     for (;;) {
         DWORD event = WaitForMultipleObjects(2, events, FALSE, 15000);
         if (event != WAIT_TIMEOUT && event != WAIT_OBJECT_0 + 1) break;
@@ -168,12 +177,21 @@ static DWORD WINAPI tray_worker(void *context) {
         }
         const wchar_t *notice = sbw_tray_run(&view, &job, request_service, app);
         if (WaitForSingleObject(app->cancel, 0) == WAIT_OBJECT_0) break;
+        if (job.command == SBW_TRAY_POLL) {
+            int64_t now = (int64_t)time(NULL);
+            if (!view.degraded) degraded_polls = 0;
+            else if (degraded_polls < 2 && ++degraded_polls == 2)
+                notice = L"连接持续异常，请打开本地网页检查网络和当前出口。";
+            if (!notice && view.subscription_warning && sbw_tray_reminder_due(last, now)) {
+                notice = L"有订阅临近到期、已到期或剩余流量不超过 10%。请打开本地网页查看订阅。";
+                last = now;
+                (void)RegSetKeyValueW(HKEY_CURRENT_USER, key, L"SubscriptionNotice", REG_QWORD, &last, sizeof last);
+            }
+        }
         AcquireSRWLockExclusive(&app->lock);
         app->view = view;
-        if (job.command != SBW_TRAY_POLL) {
-            app->failure_notice = notice;
-            app->job.command = SBW_TRAY_POLL;
-        }
+        app->failure_notice = notice;
+        if (job.command != SBW_TRAY_POLL) app->job.command = SBW_TRAY_POLL;
         ReleaseSRWLockExclusive(&app->lock);
         PostMessageW(app->window, TRAY_REFRESH, notice != NULL, 0);
     }

@@ -6,13 +6,14 @@
 
 struct sbw_health {
     sbj *groups, *policy, *targets, *results, *states;
+    sbj *samples, *switches;
     DWORD pid;
     LONG network_generation;
     uint64_t next_ms;
     int64_t checked_at;
     size_t cursor;
     bool retry_soon, valid;
-    unsigned phase; /* 0 idle, 1 probing, 2 selecting, 3 verifying */
+    unsigned phase; /* 0 idle, 1 probing, 2 selecting, 3 verifying, 4 restoring, 5 verifying restore */
     sbw_error error;
 };
 
@@ -121,6 +122,7 @@ void sbw_health_request(sbw_health *h) { if (h && !h->phase) h->next_ms = 0; }
 void sbw_health_reset(sbw_health *health) {
     if (!health) return;
     sbj_free(health->groups); sbj_free(health->policy); sbj_free(health->targets);
+    sbj_free(health->samples); sbj_free(health->switches);
     sbj_free(health->results); sbj_free(health->states); memset(health, 0, sizeof *health);
 }
 void sbw_health_free(sbw_health *health) { if (health) { sbw_health_reset(health); free(health); } }
@@ -129,8 +131,26 @@ static void finish(sbw_health *h, uint64_t now) {
     h->next_ms = now + (h->retry_soon ? 5000 : (uint64_t)sbj_get_int(h->policy, "interval_seconds", 180) * 1000);
     h->retry_soon = false;
 }
+/* This log is scoped to one service configuration and kept in memory.
+ * Store only display tags and fixed outcomes, never probe URLs or errors. */
+static void switch_outcome(sbw_health *h, const char *outcome) {
+    if (h->phase >= 3) sbj_set_str(sbj_arr_at(h->switches, 0), "outcome", outcome);
+}
+static void record_switch(sbw_health *h, const sbj *group, const char *from, const char *to,
+                          const char *reason, const char *outcome) {
+    sbj *entry = sbj_object();
+    sbj_set_int(entry, "at", (int64_t)time(NULL) * 1000);
+    sbj_set_str(entry, "group_id", sbj_get_str(group, "id", ""));
+    sbj_set_str(entry, "from", from);
+    sbj_set_str(entry, "to", to);
+    sbj_set_str(entry, "reason", reason);
+    sbj_set_str(entry, "outcome", outcome);
+    sbj_arr_insert(h->switches, 0, entry);
+    if (sbj_arr_len(h->switches) > 20) sbj_arr_remove(h->switches, 20);
+}
 static bool cancelled(sbw_health *h, const sbw_error *error) {
     if (!sb_streq(error->code, "CANCELLED") && !sb_streq(error->code, "CORE_CANCELLED")) return false;
+    switch_outcome(h, "interrupted");
     h->phase = 0; h->next_ms = 0; h->cursor = 0; h->retry_soon = false;
     sbj_free(h->results); h->results = sbj_array();
     sbj_free(h->states); h->states = sbj_array();
@@ -188,6 +208,15 @@ static bool probe_target(sbw_health *h, sbj *result, const sbw_health_transport 
     int rc = transport->probe(transport->context, sbj_get_str(result, "tag", ""), url, timeout, &delay, &error);
     if (rc && cancelled(h, &error)) return false;
     bool success = !rc && delay > 0 && delay <= timeout;
+    /* A null sample means that the core could not measure a delay.
+     * Keep at most ten completed probes per node and URL scope. */
+    const char *scope = sbj_get_str(result, "group_id", ""), *tag = sbj_get_str(result, "tag", "");
+    sbj *by_node = sbj_get_or_object(h->samples, scope);
+    sbj *samples = sbj_get(by_node, tag);
+    if (!samples) { samples = sbj_array(); sbj_set(by_node, tag, samples); }
+    sbj_arr_push(samples, success ? sbj_int(delay) : sbj_null());
+    if (sbj_arr_len(samples) > 10) sbj_arr_remove(samples, 0);
+    sbj_set(result, "samples", sbj_clone(samples));
     sbj_set_bool(result, "success", success);
     if (success) sbj_set_int(result, "delay_ms", delay); else sbj_set_null(result, "delay_ms");
     sbj_set_str(result, "error_code", success ? "" : error.code[0] ? error.code : "HEALTH_PROBE_FAILED");
@@ -197,7 +226,15 @@ void sbw_health_step(sbw_health *h, const sbj *groups, const sbj *policy, DWORD 
                       LONG generation, uint64_t now, const sbw_health_transport *transport) {
     if (!h || !transport || !transport->proxies || !transport->probe || !transport->select) return;
     if (h->pid != pid || h->network_generation != generation || !sbj_equal(h->groups, groups) || !sbj_equal(h->policy, policy)) {
+        switch_outcome(h, "interrupted");
+        sbj *history = NULL;
+        if (sbj_equal(h->groups, groups) && sbj_equal(h->policy, policy)) {
+            history = h->switches;
+            h->switches = NULL;
+        }
         sbw_health_reset(h); h->pid = pid; h->network_generation = generation;
+        h->switches = history ? history : sbj_array();
+        h->samples = sbj_object();
         h->groups = sbj_clone(groups); h->policy = sbj_clone(policy);
         h->valid = sbw_health_policy_valid(policy);
         if (!h->valid) sbw_fail(&h->error, "HEALTH_POLICY_INVALID", "Saved health settings are invalid.");
@@ -223,6 +260,7 @@ void sbw_health_step(sbw_health *h, const sbj *groups, const sbj *policy, DWORD 
     sbj *proxies = NULL; sbw_error error = {0};
     if (transport->proxies(transport->context, &proxies, &error)) {
         sbj_free(proxies); if (cancelled(h, &error)) return;
+        switch_outcome(h, "unconfirmed");
         sbj_set_str(state, "error_code", error.code[0] ? error.code : "HEALTH_SELECTION_UNAVAILABLE");
         h->phase = 2; ++h->cursor; return;
     }
@@ -230,7 +268,24 @@ void sbw_health_step(sbw_health *h, const sbj *groups, const sbj *policy, DWORD 
     bool same = sb_streq(current, expected);
     sbj_set_str(state, "selected", current);
     const sbj *candidates = sbj_get(group, "automatic_candidates");
-    if (h->phase == 3) {
+    const sbj *last = sbj_arr_at(h->switches, 0);
+    const char *previous = sbj_get_str(last, "from", "");
+    if (h->phase == 4) {
+        /* Restore only when the old candidate passed this cycle and the
+         * current selector still points at our own failed switch. */
+        const sbj *live = sbj_get(sbj_get(proxies, "proxies"), sbj_get_str(group, "selector", ""));
+        if (!same || !sbj_has(live, "now")) switch_outcome(h, "unconfirmed");
+        else if (transport->select(transport->context, sbj_get_str(group, "selector", ""), previous, &error)) {
+            if (cancelled(h, &error)) { sbj_free(proxies); return; }
+            switch_outcome(h, "restore_failed");
+            sbj_set_str(state, "error_code", "HEALTH_RESTORE_FAILED");
+        } else {
+            sbj_set_str(state, "selected", previous);
+            switch_outcome(h, "restoring");
+            h->phase = 5; sbj_free(proxies); return;
+        }
+        h->phase = 2;
+    } else if (h->phase == 3 || h->phase == 5) {
         /* A selector write alone is not evidence that the new route works.
          * Read back the selection, then repeat this group's specific probe. */
         const sbj *live = sbj_get(sbj_get(proxies, "proxies"), sbj_get_str(group, "selector", ""));
@@ -239,7 +294,15 @@ void sbw_health_step(sbw_health *h, const sbj *groups, const sbj *policy, DWORD 
         bool verified = sbj_get_bool(result, "success", false);
         sbj_set_bool(state, "verified", verified);
         sbj_set_int(state, "failures", result && !verified ? 1 : 0);
-        sbj_set_str(state, "error_code", verified ? "" : "HEALTH_VERIFY_FAILED");
+        bool restoring = h->phase == 5;
+        if (!result) switch_outcome(h, "unconfirmed");
+        else if (verified) switch_outcome(h, restoring ? "restored" : "verified");
+        else if (!restoring && member(candidates, previous) && latency(h->results, previous, policy, scope) > 0) {
+            sbj_set_str(state, "error_code", "HEALTH_RESTORING");
+            switch_outcome(h, "restoring");
+            h->phase = 4; sbj_free(proxies); return;
+        } else switch_outcome(h, restoring ? "restore_failed" : "verify_failed");
+        sbj_set_str(state, "error_code", verified ? "" : restoring ? "HEALTH_RESTORE_FAILED" : "HEALTH_VERIFY_FAILED");
         h->phase = 2;
     } else if (!same) {
         /* A manual choice raced the probe. Never overwrite that selection. */
@@ -257,6 +320,8 @@ void sbw_health_step(sbw_health *h, const sbj *groups, const sbj *policy, DWORD 
         } else if (!sb_streq(choice, current)) {
             int rc = transport->select(transport->context, sbj_get_str(group, "selector", ""), choice, &error);
             if (rc && cancelled(h, &error)) { sbj_free(proxies); return; }
+            const char *reason = failed ? "failed" : member(candidates, current) ? "faster" : "outside_pool";
+            record_switch(h, group, current, choice, reason, rc ? "switch_failed" : "checking");
             if (rc) sbj_set_str(state, "error_code", error.code[0] ? error.code : "HEALTH_SWITCH_FAILED");
             else {
                 sbj_set_str(state, "selected", choice);
@@ -276,6 +341,7 @@ sbj *sbw_health_snapshot(const sbw_health *h) {
     sbj_set_int(result, "total", h ? (int64_t)sbj_arr_len(h->targets) : 0);
     sbj_set_str(result, "error_code", h ? h->error.code : "");
     sbj_set(result, "results", h && h->results ? sbj_clone(h->results) : sbj_array());
+    sbj_set(result, "switches", h && h->switches ? sbj_clone(h->switches) : sbj_array());
     sbj_set(result, "groups", h && h->states ? sbj_clone(h->states) : sbj_array());
     return result;
 }

@@ -3,12 +3,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include <time.h>
 
 sbw_tray_action sbw_tray_notification(sbw_tray_input *input, LPARAM notification,
                                       DWORD message_time, UINT double_click_time) {
     const UINT event = LOWORD(notification);
     /* A v4 gesture can send both the mouse-up and the corresponding shell
      * notification. Use raw mouse events only for legacy registrations. */
+    if (event == NIN_BALLOONUSERCLICK) return SBW_TRAY_OPEN;
     if (input->version4) {
         if (event == WM_CONTEXTMENU) return SBW_TRAY_MENU;
         if (event == NIN_KEYSELECT) return SBW_TRAY_OPEN;
@@ -146,6 +148,21 @@ static void read_nodes(sbw_tray_view *view, const sbj *catalog) {
         if (copy_tag(view->nodes[view->count], sbj_get(node, "tag"))) ++view->count;
     }
 }
+bool sbw_tray_subscription_warning(const sbj *sources, int64_t now) {
+    for (size_t i = 0; i < sbj_arr_len(sources); ++i) {
+        const sbj *metadata = sbj_get(sbj_arr_at(sources, i), "metadata");
+        if (!sbj_get_bool(metadata, "available", false)) continue;
+        int64_t expires = sbj_get_int(metadata, "expires_at", 0);
+        int64_t total = sbj_get_int(metadata, "total_bytes", 0);
+        int64_t remaining = sbj_get_int(metadata, "remaining_bytes", -1);
+        if ((expires > 0 && expires <= now + 3 * 86400) ||
+            (total > 0 && remaining >= 0 && remaining <= total / 10)) return true;
+    }
+    return false;
+}
+bool sbw_tray_reminder_due(int64_t last, int64_t now) {
+    return now > 0 && (last <= 0 || now < last || now - last >= 86400);
+}
 static void read_status(sbw_tray_view *view, sbw_local_web_rpc rpc, void *user) {
     sbw_tray_view next = {0};
     sbj *status = tray_call(rpc, user, "status.get", NULL);
@@ -164,12 +181,15 @@ static void read_status(sbw_tray_view *view, sbw_local_web_rpc rpc, void *user) 
     else if (running) next.phase = L"已连接";
     else if (stopped) next.phase = next.can_start ? L"已断开" : L"请打开网页完成配置";
     else next.phase = L"服务状态未知";
+    next.degraded = degraded;
     sbj_free(status);
 
-    if (running) {
+    if (running || stopped || degraded) {
         sbj *config = tray_call(rpc, user, "config.summary", NULL);
+        next.subscription_warning = sbw_tray_subscription_warning(
+            sbj_get(sbj_get(config, "subscriptions"), "local"), (int64_t)time(NULL));
         const sbj *group = default_group(sbj_get(config, "routing_groups"));
-        if (group && sbj_get_bool(config, "routing_live", false)) {
+        if (running && group && sbj_get_bool(config, "routing_live", false)) {
             const sbj *mode = sbj_get(group, "mode");
             next.automatic = sbj_string_is(mode, "automatic");
             next.inherited = sbj_string_is(mode, "server");

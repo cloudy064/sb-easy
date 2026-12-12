@@ -7,7 +7,7 @@ const emit = defineEmits<{ busy: [value: boolean]; applied: [] }>()
 const password = ref(''), accountPassword = ref(''), code = ref(''), server = ref(''), username = ref('')
 const busy = ref(false), notice = ref(''), failed = ref(false)
 const envelope = ref<PreferencesEnvelope>(), exported = ref(''), preview = ref<PreferencesPreview>(), cloud = ref<PreferencesCloud>()
-const confirmDelete = ref(false), fileName = ref('')
+const confirmDelete = ref(false), fileName = ref(''), includeRoutes = ref(true)
 let alive = true
 async function action(task: () => Promise<void>) {
   if (busy.value || props.disabled) return
@@ -15,16 +15,27 @@ async function action(task: () => Promise<void>) {
   try { await task() }
   catch (error) {
     failed.value = true; notice.value = error instanceof Error ? error.message : '偏好操作未完成。'
+    if (error instanceof BridgeError) {
+      const transferErrors: Record<string, string> = {
+        PORTABLE_CONFLICT: '订阅或域名组与本机冲突，原设置已保留。域名组冲突可改选仅迁移订阅。',
+        PORTABLE_MODE: '请先切换到独立模式，再导入跨端文件。',
+        PORTABLE_SOURCE: '跨端导出需要本机 HTTPS 订阅或离线订阅。',
+        ARCHIVE_PLATFORM: '请在源设备选择跨端加密导出。',
+      }
+      notice.value = transferErrors[error.code] || notice.value
+    }
     if (error instanceof BridgeError && error.code === 'PREFERENCES_CONFLICT' && cloud.value) cloud.value = { ...cloud.value, revision_known: false }
     if (error instanceof BridgeError && error.code === 'PREFERENCES_AUTH_REQUIRED') cloud.value = undefined
   } finally { password.value = ''; accountPassword.value = ''; code.value = ''; busy.value = false; if (alive) emit('busy', false) }
 }
-async function exportFile() {
+async function exportFile(portable = false) {
   await action(async () => {
-    const result = await props.bridge.request('preferences.export', { password: password.value }, { timeoutMs: 30000 })
+    const result = await props.bridge.request('preferences.export', {
+      password: password.value, ...(portable && { transfer: includeRoutes.value ? 'groups' as const : 'subscriptions' as const }),
+    }, { timeoutMs: 30000 })
     exported.value = JSON.stringify(result.envelope, null, 2)
     const url = URL.createObjectURL(new Blob([exported.value], { type: 'application/json' }))
-    const link = document.createElement('a'); link.href = url; link.download = 'sb-easy-windows-preferences.json'; link.click()
+    const link = document.createElement('a'); link.href = url; link.download = portable ? 'sb-easy-portable-preferences.json' : 'sb-easy-windows-preferences.json'; link.click()
     setTimeout(() => URL.revokeObjectURL(url), 30000)
     notice.value = '加密存档已生成。请保存文件，并单独保管密码。'
   })
@@ -45,8 +56,9 @@ async function previewArchive(remote = false) {
   await action(async () => {
     const selected = remote ? cloud.value?.envelope : envelope.value
     if (!selected) throw new Error('请先选择本地存档或读取远端存档。')
+    preview.value = undefined
     preview.value = await props.bridge.request('preferences.preview', { password: password.value, envelope: selected }, { timeoutMs: 45000 })
-    notice.value = '预览已就绪，确认后才会替换本机通用偏好。'
+    notice.value = preview.value.added_groups ? '已验证跨端文件，确认后才会合并。' : '预览已就绪，确认后才会替换本机通用偏好。'
   })
 }
 async function applyArchive() {
@@ -91,10 +103,35 @@ onBeforeUnmount(() => { alive = false; password.value = ''; accountPassword.valu
     <div class="section-heading"><h2 id="preferences-title">加密偏好与个人同步</h2></div>
     <p class="input-hint">同步本机订阅、通用出口选择与健康策略。设备注册、域名和进程自定义分组、自动连接、防泄漏、抓包和证书会留在本机。存档密码仅在本次操作中使用。</p>
     <label class="preferences-field">存档密码<input v-model="password" type="password" autocomplete="new-password" maxlength="1024" :disabled="disabled" placeholder="至少 12 个 UTF-8 字节，建议使用长密码" data-testid="preferences-password" /></label>
-    <div class="preferences-actions"><button class="secondary-button" :disabled="disabled || !configured || !password" @click="exportFile" data-testid="preferences-export">导出加密文件</button><label class="secondary-button preferences-file" :class="{ disabled }">选择加密文件<input type="file" accept="application/json,.json" :disabled="disabled" @change="chooseFile" data-testid="preferences-file" /></label><button class="secondary-button" :disabled="disabled || !envelope || !password" @click="previewArchive(false)" data-testid="preferences-preview">解密并预览</button></div>
+    <div class="preferences-actions"><button class="secondary-button" :disabled="disabled || !configured || !password" @click="exportFile()" data-testid="preferences-export">导出 Windows 存档</button><label class="secondary-button preferences-file" :class="{ disabled }">选择加密文件<input type="file" accept="application/json,.json" :disabled="disabled" @change="chooseFile" data-testid="preferences-file" /></label><button class="secondary-button" :disabled="disabled || !envelope || !password" @click="previewArchive(false)" data-testid="preferences-preview">解密并预览</button></div>
+    <details class="preferences-export">
+      <summary>与 Android 互传</summary>
+      <p class="input-hint">目标设备需使用独立模式。可迁移本机 HTTPS 和离线订阅、缓存节点。仅导出固定使用本机订阅节点的域名组，自动组、直连、进程与健康策略留在本机。</p>
+      <label class="input-hint"><input v-model="includeRoutes" type="checkbox" :disabled="disabled" /> 包含固定域名组和首次导入的默认节点</label>
+      <div class="preferences-actions">
+        <button class="secondary-button" :disabled="disabled || !configured || !password" @click="exportFile(true)" data-testid="preferences-portable">跨端加密导出</button>
+      </div>
+    </details>
     <p v-if="fileName" class="input-hint">已选择：{{ fileName }}</p>
     <details v-if="exported" class="preferences-export"><summary>查看加密文件内容</summary><p class="input-hint">如果下载被系统阻止，可复制以下密文另存为 JSON 文件。</p><textarea :value="exported" readonly rows="4" aria-label="导出的加密存档" /></details>
-    <div v-if="preview" class="preferences-preview" role="region" aria-label="偏好导入预览"><h3>确认导入</h3><p>{{ preview.subscription_names.length }} 个订阅 · {{ preview.node_count }} 个节点 · {{ preview.routing_count }} 个通用出口选择</p><p v-if="preview.subscription_names.length">{{ preview.subscription_names.join('、') }}</p><p class="input-hint">将替换本机订阅与通用偏好，设备专属设置保留。{{ running ? '正在连接，应用时会验证配置并重新连接，已有连接可能中断。' : '导入不会自动连接。' }} 预览 5 分钟内有效，本机内容变化后需重新预览。</p><div class="preferences-actions"><button class="primary-button" :disabled="disabled" @click="applyArchive" data-testid="preferences-apply">确认应用偏好</button><button class="text-button" :disabled="disabled" @click="preview = undefined">取消导入</button></div></div>
+    <div v-if="preview" class="preferences-preview" role="region" aria-label="偏好导入预览">
+      <h3>{{ preview.added_groups ? '确认跨端合并' : '确认导入' }}</h3>
+      <template v-if="preview.added_groups">
+        <p>新增订阅 · {{ preview.subscription_names.slice(preview.existing_subscriptions).join('、') }}</p>
+        <p v-if="preview.added_groups.length">新增固定出口域名组 · {{ preview.added_groups.join('、') }}</p>
+        <p class="input-hint">仅新增，已有设置保留。首次导入会使用存档的固定默认节点，未指定时使用首个节点。请只导入可信来源。</p>
+      </template>
+      <template v-else>
+        <p>{{ preview.subscription_names.length }} 个订阅 · {{ preview.node_count }} 个节点 · {{ preview.routing_count }} 个通用出口选择</p>
+        <p v-if="preview.subscription_names.length">{{ preview.subscription_names.join('、') }}</p>
+        <p class="input-hint">将替换本机订阅与通用偏好，设备专属设置保留。</p>
+      </template>
+      <p class="input-hint">{{ running ? '正在连接，应用时会验证配置并重新连接，已有连接可能中断。' : '导入不会自动连接。' }} 预览 5 分钟内有效，本机内容变化后需重新预览。</p>
+      <div class="preferences-actions">
+        <button class="primary-button" :disabled="disabled" @click="applyArchive" data-testid="preferences-apply">{{ preview.added_groups ? '确认新增' : '确认应用偏好' }}</button>
+        <button class="text-button" :disabled="disabled" @click="preview = undefined">取消导入</button>
+      </div>
+    </div>
     <div class="preferences-cloud">
       <h3>同步到自己的面板账号</h3><p class="input-hint">使用 HTTPS 面板地址及账号登录；设备注册码不能用于个人同步。账号会话不写入磁盘；重新打开窗口后需登录，每次上传或解密都需重新输入存档密码。</p>
       <form v-if="!cloud?.connected && !cloud?.mfa_required" class="preferences-login" @submit.prevent="login"><label class="preferences-field">HTTPS 面板地址<input v-model="server" type="url" required placeholder="https://panel.example.com" :disabled="disabled" autocomplete="url" /></label><label class="preferences-field">面板用户名<input v-model="username" required maxlength="256" :disabled="disabled" autocomplete="username" /></label><label class="preferences-field">面板账号密码<input v-model="accountPassword" type="password" required maxlength="4096" :disabled="disabled" autocomplete="current-password" /></label><button class="secondary-button" :disabled="disabled" data-testid="preferences-login">登录面板账号</button></form>

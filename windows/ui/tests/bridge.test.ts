@@ -44,6 +44,15 @@ test('encrypted preference operations require bounded archives, passwords and wi
   const session = 'a'.repeat(64)
   assert.equal(validParams('preferences.export', { password: 'long-archive-password' }), true)
   assert.equal(validParams('preferences.export', { password: 'short' }), false)
+  for (const transfer of ['groups', 'subscriptions']) {
+    assert.equal(validParams('preferences.export', { password: 'long-archive-password', transfer }), true)
+  }
+  assert.equal(validParams('preferences.export', { password: 'long-archive-password', transfer: 'device' }), false)
+  const portable = { preview_id: session, expires_in_seconds: 300, subscription_names: ['Shared'], node_count: 1,
+    routing_count: 1, added_groups: ['Example'], existing_subscriptions: 0, device_settings_preserved: true }
+  assert.equal(validResult('preferences.preview', portable), true)
+  assert.equal(validResult('preferences.preview', { ...portable, existing_subscriptions: 2 }), false)
+  assert.equal(validResult('preferences.preview', { ...portable, added_groups: [1] }), false)
   assert.equal(validParams('preferences.preview', { password: 'long-archive-password', envelope }), true)
   assert.equal(validParams('preferences.preview', { password: 'long-archive-password', envelope: { ...envelope, iterations: 1 } }), false)
   assert.equal(validParams('preferences.preview', { password: 'long-archive-password', envelope: { ...envelope, nonce: 'EBESExQVFhcYGRob=' } }), false)

@@ -1,6 +1,8 @@
 export interface SiteCheck { status?: number; error?: string; elapsed_ms: number }
 
 const errors: Record<string, string> = {
+  unsupported: '该节点不支持 TCP 网站测试。',
+  connection: '未能通过此节点连接网站。',
   timeout: '连接超时。请在代理策略中测试其他节点，再用相同网址复测。',
   certificate: '证书验证失败。请核对网址、系统时间和证书信任设置。',
   tls: '安全连接建立失败。请确认目标支持 HTTPS，或换节点复测。',

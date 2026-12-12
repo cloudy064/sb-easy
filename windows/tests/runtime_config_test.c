@@ -171,6 +171,25 @@ int wmain(int argc, wchar_t **argv) {
     CHECK(sbj_string_is(sbj_get(status_api, "secret"), other.tailscale_secret));
     sbj_free(value); value = NULL; sbw_runtime_config_free(&other);
     CHECK(!other.tailscale_secret && !other.tailscale_port);
+    const char probes[] = "{\"outbounds\":[{\"type\":\"socks\",\"tag\":\"leaf\",\"server\":\"127.0.0.1\",\"server_port\":1080},"
+                          "{\"type\":\"selector\",\"tag\":\"sb-easy-local-default\",\"outbounds\":[\"leaf\"]}]}";
+    sbj *groups = sbj_parse_cstr("[{\"id\":\"default\",\"editable\":true,\"mode\":\"automatic\","
+                                 "\"selector\":\"sb-easy-local-default\",\"automatic_candidates\":[\"leaf\",\"missing\"]},"
+                                 "{\"id\":\"fixed\",\"editable\":true,\"mode\":\"node\",\"selector\":\"sb-easy-local-default\"}]");
+    int prepared = sbw_runtime_config_prepare_groups(probes, strlen(probes), "", groups, &other, &error);
+    sbj_free(groups);
+    CHECK(prepared == 0);
+    value = sbj_parse_cstr(other.json);
+    const sbj *members = sbj_get(other.probe_users, "default");
+    CHECK(sbj_obj_len(other.probe_users) == 1 && sbj_obj_len(members) == 1 && !sbj_has(members, "missing"));
+    const sbj *r = sbj_arr_at(sbj_get(sbj_get(value, "route"), "rules"), 0);
+    const sbj *logins = sbj_get(sbj_arr_at(sbj_get(value, "inbounds"), 0), "users");
+    CHECK(sbj_arr_len(logins) == 2 && sbj_string_is(sbj_get(r, "inbound"), SBW_PROBE_INBOUND));
+    CHECK(sbj_string_is(sbj_get(r, "outbound"), "leaf") && sbj_equal(sbj_get(r, "auth_user"), sbj_get(members, "leaf")));
+    CHECK(sbj_equal(sbj_get(r, "auth_user"), sbj_get(sbj_arr_at(logins, 1), "username")));
+    CHECK(!sbj_equal(sbj_get(r, "auth_user"), sbj_get(sbj_arr_at(logins, 0), "username")));
+    sbj_free(value); value = NULL; sbw_runtime_config_free(&other);
+
     const char candidate[] = "{\"mode\":\"fixture\",\"inbounds\":[{\"type\":\"tun\",\"address\":[\"172.30.0.1/30\"],\"auto_route\":false,\"strict_route\":true,\"auto_redirect\":true,\"include_uid\":[1000]}],\"outbounds\":[{\"type\":\"direct\",\"tag\":\"direct\",\"bind_interface\":\"eth0\"}],\"route\":{\"default_interface\":\"eth0\",\"rules\":[{\"outbound\":\"direct\"}]},\"log\":{\"output\":\"C:/sensitive/log\"},\"ntp\":{\"enabled\":true},\"experimental\":{\"cache_file\":{\"enabled\":true,\"path\":\"C:/sensitive/db\"},\"debug\":{},\"clash_api\":{\"external_controller\":\"0.0.0.0:9090\",\"secret\":\"old-secret\",\"external_ui\":\"C:/sensitive/ui\",\"external_ui_download_url\":\"https://bad.example/ui.zip\"}}}";
     CHECK(sbw_runtime_config_prepare(candidate, strlen(candidate), "https://control.example/prefix", &config, &error) == 0);
     CHECK(config.has_tun && !config.auto_route && !wcscmp(config.interface_name, L"sb-easy"));

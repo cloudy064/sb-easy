@@ -41,3 +41,12 @@ if 'captureGeneration := sbcapture.Generation()' not in s:
     s = s.replace('originalCaptureMetadata := metadata', 'originalCaptureMetadata := metadata\n\tcaptureGeneration := sbcapture.Generation()')
     s = s.replace('sbcapture.Classify(originalCaptureMetadata, metadata)', 'sbcapture.Classify(captureGeneration, originalCaptureMetadata, metadata)')
     route.write_text(s)
+
+# The read-only site comparison must never write to URLTest history via /delay.
+proxies = source / 'experimental/clashapi/proxies.go'
+s = proxies.read_text()
+marker = '\t\tr.Get("/delay", getProxyDelay(server))'
+route_line = '\t\tr.Post("/sb-site", siteProbe(server))'
+if route_line not in s:
+    assert s.count(marker) == 1, 'Unsupported Clash proxy route'
+    proxies.write_text(s.replace(marker, marker + '\n' + route_line))

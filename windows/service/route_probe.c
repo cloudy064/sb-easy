@@ -125,7 +125,8 @@ static bool keys_valid(const sbj *params, bool delay) {
         return false;
     for (size_t i = 0; i < sbj_obj_len(params); ++i) {
         const char *key = sbj_obj_key(params, i);
-        if (strcmp(key, "url") && strcmp(key, "timeout_ms") && !(delay && !strcmp(key, "target")))
+        if (params->v.obj.key_lens[i] != strlen(key) ||
+            (strcmp(key, "url") && strcmp(key, "timeout_ms") && strcmp(key, "target") && (delay || strcmp(key, "group"))))
             return false;
     }
     return true;
@@ -332,6 +333,23 @@ sbj *sbw_route_probe(const sbw_runtime_config *config, sbw_core *core, DWORD pid
         sbw_fail(error, "INVALID_REQUEST", "Use a URL and a timeout between 1000 and 15000 ms.");
         return NULL;
     }
+    bool compare = sbj_has(params, "group") || sbj_has(params, "target");
+    const char *username = "sb-easy-probe";
+    if (compare) {
+        const char *address = sbj_get_str(params, "url", "");
+        if (!sbw_json_string(sbj_get(params, "group"), 64, false) ||
+            !sbw_json_string(sbj_get(params, "target"), 512, false) ||
+            _strnicmp(address, "https://", 8) || strpbrk(address, "?#")) {
+            sbw_fail(error, "INVALID_REQUEST", "Choose an automatic candidate and a public HTTPS URL without query or fragment.");
+            return NULL;
+        }
+        const sbj *group = sbj_get(config->probe_users, sbj_get_str(params, "group", ""));
+        username = sbj_get_str(group, sbj_get_str(params, "target", ""), NULL);
+        if (!username) {
+            sbw_fail(error, "ROUTING_NODE_UNAVAILABLE", "This automatic candidate is not available in the active configuration.");
+            return NULL;
+        }
+    }
     if (!parse_url(sbj_get(params, "url"), &url, error))
         return NULL;
     if (cancel && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) {
@@ -346,13 +364,13 @@ sbj *sbw_route_probe(const sbw_runtime_config *config, sbw_core *core, DWORD pid
     HINTERNET session = NULL, connection = NULL, request = NULL;
     request_state *state = NULL;
     sbj *result = NULL, *observed = NULL, *baseline = NULL,
-        *before = core ? sbw_core_logs(core) : sbj_object();
-    sbj *private_config = sbj_parse_cstr(config->json ? config->json : "{}");
+        *before = !compare && core ? sbw_core_logs(core) : NULL;
+    sbj *private_config = compare ? NULL : sbj_parse_cstr(config->json ? config->json : "{}");
     DWORD win_error = 0, status = 0;
     unsigned short source_port = 0;
     bool callback_owned = false;
     ULONGLONG started = GetTickCount64(), deadline = started + timeout;
-    if (sbw_runtime_config_get(config, pid, cancel, "/connections", &baseline, error))
+    if (!compare && sbw_runtime_config_get(config, pid, cancel, "/connections", &baseline, error))
         goto done;
     wchar_t proxy[64];
     swprintf_s(proxy, 64, L"127.0.0.1:%u", config->probe_port);
@@ -365,7 +383,7 @@ sbj *sbw_route_probe(const sbw_runtime_config *config, sbw_core *core, DWORD pid
     connection = WinHttpConnect(session, url.host, url.port, 0);
     if (!connection)
         goto failed;
-    request = WinHttpOpenRequest(connection, L"GET", url.path, NULL, WINHTTP_NO_REFERER,
+    request = WinHttpOpenRequest(connection, compare ? L"HEAD" : L"GET", url.path, NULL, WINHTTP_NO_REFERER,
                                  WINHTTP_DEFAULT_ACCEPT_TYPES, url.tls ? WINHTTP_FLAG_SECURE : 0);
     if (!request)
         goto failed;
@@ -378,8 +396,10 @@ sbj *sbw_route_probe(const sbw_runtime_config *config, sbw_core *core, DWORD pid
     wchar_t *password = sbw_wide(config->probe_secret, error);
     if (!password)
         goto failed;
-    bool credentials = WinHttpSetCredentials(request, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC,
-                                             L"sb-easy-probe", password, NULL) != FALSE;
+    wchar_t *login = sbw_wide(username, error);
+    bool credentials = login && WinHttpSetCredentials(request, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC,
+                                                      login, password, NULL) != FALSE;
+    free(login);
     SecureZeroMemory(password, (wcslen(password) + 1) * sizeof(wchar_t));
     free(password);
     if (!credentials)
@@ -435,7 +455,7 @@ sbj *sbw_route_probe(const sbw_runtime_config *config, sbw_core *core, DWORD pid
             if (current_source)
                 source_port = current_source;
         }
-        if (!observed && (stage >= 1 || GetTickCount64() >= next_snapshot)) {
+        if (!compare && !observed && (stage >= 1 || GetTickCount64() >= next_snapshot)) {
             sbj *snapshot = NULL;
             sbw_error ignored = {0};
             if (!sbw_runtime_config_get(config, pid, cancel, "/connections", &snapshot, &ignored))
@@ -478,7 +498,7 @@ response:
         sbj_set(evidence, "connection", observed);
         observed = NULL;
     }
-    sbj *logs = related_logs(core, before, source_port, private_config);
+    sbj *logs = compare ? sbj_array() : related_logs(core, before, source_port, private_config);
     bool dns_observed = false;
     for (size_t i = 0; i < sbj_arr_len(logs); ++i)
         if (strstr(sbj_as_str(sbj_arr_at(logs, i), ""), "dns:"))
@@ -486,7 +506,8 @@ response:
     sbj_set(evidence, "logs", logs);
     sbj_set_str(evidence, "dns", dns_observed ? "correlated_logs" : "unobserved");
     sbj_set_str(evidence, "public_exit_ip", "unobserved");
-    sbj_set_str(evidence, "process_scope", "diagnostic-service-request");
+    sbj_set_str(evidence, "process_scope", compare ? "candidate-request" : "diagnostic-service-request");
+    if (compare) sbj_set_str(result, "target", sbj_get_str(params, "target", ""));
     sbj_set(result, "evidence", evidence);
 done:
     if (request)

@@ -46,6 +46,7 @@ char *sbw_handle_request(const char *raw, size_t length, sbw_controller *control
         sbj_set_bool(features, "background_management", controller != NULL);
         sbj_set_bool(features, "local_routing_groups", controller != NULL);
         sbj_set_bool(features, "route_diagnostics", controller != NULL);
+        sbj_set_bool(features, "candidate_probe", controller != NULL);
         sbj_set_bool(features, "health_policy", controller != NULL);
         sbj_set_bool(features, "verified_updates", controller != NULL);
         sbj_set(result, "features", features);

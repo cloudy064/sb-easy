@@ -140,6 +140,9 @@ if(SB_EASY_EMBED_SINGBOX)
     # Lease authorization relies on the suspend-inclusive Linux boot clock.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${sb_proxy_bridge_header}")
         file(READ "${sb_proxy_bridge_header}" sb_proxy_bridge_contents)
+        if(sb_proxy_bridge_contents MATCHES "SBEasyProbeCandidate\\(")
+            target_compile_definitions(sb_core PRIVATE SB_EASY_SITE_PROBE=1)
+        endif()
         set(sb_proxy_bridge_complete TRUE)
         foreach(symbol SBEasyProxyRequestBegin SBEasyProxyApplyPolicy SBEasyProxyStats
                        SBEasyProxyAcknowledgeReports SBEasyProxyStop SBEasyProxyReset)

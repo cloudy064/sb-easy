@@ -106,6 +106,10 @@ internal fun NodePicker(
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(if (automatic) "仅使用候选池内的节点" else if (direct) "不使用代理" else node.type,
                                 style = MaterialTheme.typography.bodySmall, color = Muted)
+                            if (!direct && !automatic) health[node.tag]?.quality?.let { quality ->
+                                Text("${quality.score} 分 · ${quality.successes}/${quality.samples} 次响应",
+                                    color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         if (!direct && !automatic) {
                             val result = health[node.tag]

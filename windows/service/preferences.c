@@ -1,5 +1,7 @@
 #include "preferences.h"
 #include "health.h"
+#include "independent.h"
+#include "routing.h"
 #include "subscriptions.h"
 #include <bcrypt.h>
 #include <wincrypt.h>
@@ -13,7 +15,7 @@ static const unsigned char aad[] = "sb-easy/preferences/v1";
 static int fail(sbw_error *error, const char *code) {
     return sbw_fail(error, code, !strcmp(code, "ARCHIVE_PASSWORD") ? "Use an archive password containing 12–1024 UTF-8 bytes." :
         !strcmp(code, "ARCHIVE_DECRYPT_FAILED") ? "The archive password is incorrect or the archive was modified." :
-        !strcmp(code, "ARCHIVE_PLATFORM") ? "This archive belongs to another platform; Windows imports Windows preferences only." :
+        !strcmp(code, "ARCHIVE_PLATFORM") ? "Choose a Windows or cross-platform preferences archive." :
         "The encrypted preferences archive is invalid or exceeds the supported size.");
 }
 static bool password_valid(const char *password) {
@@ -163,26 +165,166 @@ sbj *sbw_preferences_payload(const sbj *identity, sbw_error *error) {
     sbj_set_str(out, "format", "sb-easy.preferences.payload"); sbj_set_int(out, "version", 1);
     sbj_set_str(out, "platform", "windows"); sbj_set(out, "preferences", preferences); return out;
 }
-sbj *sbw_preferences_merge(const sbj *identity, const sbj *payload, sbw_error *error) {
-    if (sbj_is_object(payload) && !sbj_string_is(sbj_get(payload, "platform"), "windows")) { fail(error, "ARCHIVE_PLATFORM"); return NULL; }
-    const sbj *prefs = sbj_get(payload, "preferences"), *subs = sbj_get(prefs, "local_subscriptions"), *routing = sbj_get(prefs, "routing"), *health = sbj_get(prefs, "health");
-    if (!sbj_is_object(identity) || !sbj_is_object(payload) || sbj_obj_len(payload) != 4 ||
-        !sbj_string_is(sbj_get(payload, "format"), "sb-easy.preferences.payload") || !sbj_is_integer(sbj_get(payload, "version")) || sbj_get_int(payload, "version", 0) != 1 ||
-        !sbj_is_object(prefs) || sbj_obj_len(prefs) != 3 || !sbj_is_array(subs) || sbj_arr_len(subs) > 16 ||
-        !sbj_is_object(routing) || sbj_obj_len(routing) > 64 || !sbw_health_policy_valid(health)) goto invalid;
-    sbj *result = sbj_clone(identity), *clean = sbj_array();
+static sbj *checked_subscriptions(const sbj *subs, sbw_error *error) {
+    sbj *clean = sbj_array();
+    if (!sbj_is_array(subs) || sbj_arr_len(subs) > 16) goto invalid;
     /* Validate each imported source via the same subscription validator while
      * retaining stable IDs that general routing preferences reference. */
     for (size_t i = 0; i < sbj_arr_len(subs); ++i) {
         const sbj *sub = sbj_arr_at(subs, i); const char *id = sbj_get_str(sub, "id", "");
-        if (!sbj_is_object(sub) || sbj_obj_len(sub) != 5 || strlen(id) != 36 || strspn(id, "0123456789abcdef-") != 36) goto invalid_result;
-        for (size_t j = 0; j < i; ++j) if (sbj_string_is(sbj_get(sbj_arr_at(subs, j), "id"), id)) goto invalid_result;
+        if (!sbj_is_object(sub) || sbj_obj_len(sub) != 5 ||
+            !sbj_is_integer(sbj_get(sub, "refresh_interval_minutes")) ||
+            !sbw_json_string(sbj_get(sub, "url"), 8192, true) || !sbw_json_string(sbj_get(sub, "id"), 36, false) || strlen(id) != 36 || strspn(id, "0123456789abcdef-") != 36) goto invalid;
+        for (size_t j = 0; j < i; ++j) if (sbj_string_is(sbj_get(sbj_arr_at(subs, j), "id"), id)) goto invalid;
         sbj *seed = sbj_object(), *old = sbj_array(); sbj_arr_push(old, sbj_clone(sub)); sbj_set(seed, "local_subscriptions", old);
         sbj *checked = sbw_subscriptions_change(seed, sub, false, error); sbj_free(seed);
-        if (!checked) goto invalid_result;
+        if (!checked) goto invalid;
         sbj *entry = sbj_clone(sbj_arr_at(sbj_get(checked, "local_subscriptions"), 0)); sbj_set_int(entry, "next_refresh_at", 0);
         sbj_arr_push(clean, entry); sbj_free(checked);
     }
+    return clean;
+invalid:
+    sbj_free(clean); fail(error, "ARCHIVE_INVALID"); return NULL;
+}
+
+/* Stable full references are used on the wire. Do not accept server nodes,
+ * selectors, "direct", or nodes from an unrelated destination subscription. */
+static bool portable_node(const sbj *subs, const sbj *value) {
+    if (!sbw_json_string(value, 128, false)) return false;
+    const char *node = sbj_as_str(value, "");
+    if (strlen(node) < 44 || strncmp(node, "local-", 6) || node[42] != '/') return false;
+    for (size_t i = 0; i < sbj_arr_len(subs); ++i) {
+        const sbj *s = sbj_arr_at(subs, i), *nodes = sbj_get(s, "nodes");
+        if (strncmp(node + 6, sbj_get_str(s, "id", ""), 36)) continue;
+        for (size_t j = 0; j < sbj_arr_len(nodes); ++j)
+            if (sbj_string_is(sbj_get(sbj_arr_at(nodes, j), "tag"), node + 43)) return true;
+    }
+    return false;
+}
+
+static bool portable_source(const sbj *row) {
+    const char *id = sbj_get_str(row, "id", ""), *url = sbj_get_str(row, "url", "");
+    if (strlen(id) != 36 || !sbw_json_string(sbj_get(row, "url"), 8192, true)) return false;
+    for (size_t i = 0; i < 36; ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (id[i] != '-') return false;
+        } else if (!strchr("0123456789abcdef", id[i])) return false;
+    }
+    return *url ? !strncmp(url, "https://", 8) : sbj_get_int(row, "refresh_interval_minutes", -1) == 0;
+}
+
+sbj *sbw_preferences_portable(const sbj *identity, bool include_routes, sbw_error *error) {
+    sbj *subs = copy_subscriptions(sbj_get(identity, "local_subscriptions"), error);
+    if (!sbj_arr_len(subs)) goto invalid;
+    for (size_t i = 0; i < sbj_arr_len(subs); ++i)
+        if (!portable_source(sbj_arr_at(subs, i))) goto invalid;
+    sbj *out = sbj_object(), *prefs = sbj_object(), *groups = sbj_array();
+    const sbj *routing = sbj_get(identity, "windows_routing"), *locals = sbj_get(identity, "windows_local_groups");
+    const sbj *def = sbj_get(routing, "default");
+    bool use_default = include_routes && sbj_string_is(sbj_get(def, "mode"), "node") && portable_node(subs, sbj_get(def, "node"));
+    sbj_set_str(prefs, "default_node", use_default ? sbj_get_str(def, "node", "") : "");
+    if (include_routes) for (size_t i = 0; i < sbj_arr_len(locals); ++i) {
+        const sbj *g = sbj_arr_at(locals, i);
+        const char *id = sbj_get_str(g, "id", "");
+        const sbj *choice = sbj_get(routing, id);
+        if (!choice) choice = g;
+        if (!sbj_arr_len(sbj_get(g, "domains")) || !sbj_string_is(sbj_get(choice, "mode"), "node") ||
+            !portable_node(subs, sbj_get(choice, "node"))) continue;
+        sbj *group = sbj_object();
+        sbj_set_str(group, "id", id);
+        sbj_set_str(group, "label", sbj_get_str(g, "label", ""));
+        sbj_set(group, "domains", sbj_clone(sbj_get(g, "domains")));
+        sbj_set_str(group, "node", sbj_get_str(choice, "node", ""));
+        sbj_arr_push(groups, group);
+    }
+    sbj_set(prefs, "local_subscriptions", subs); sbj_set(prefs, "groups", groups);
+    sbj_set_str(out, "format", "sb-easy.preferences.payload"); sbj_set_int(out, "version", 1);
+    sbj_set_str(out, "platform", "portable"); sbj_set(out, "preferences", prefs);
+    return out;
+invalid:
+    sbj_free(subs);
+    sbw_fail(error, "PORTABLE_SOURCE", "Cross-platform export requires local or HTTPS subscriptions.");
+    return NULL;
+}
+
+static sbj *merge_portable(const sbj *identity, const sbj *prefs, sbw_error *error) {
+    const sbj *groups = sbj_get(prefs, "groups"), *def = sbj_get(prefs, "default_node");
+    const sbj *incoming = sbj_get(prefs, "local_subscriptions");
+    const sbj *old = sbj_get(identity, "local_subscriptions");
+    if (!sbw_identity_is_independent(identity)) {
+        sbw_fail(error, "PORTABLE_MODE", "Switch to independent mode before importing a cross-platform file.");
+        return NULL;
+    }
+    if (!sbj_is_object(prefs) || sbj_obj_len(prefs) != 3 || !sbj_is_array(groups) || sbj_arr_len(groups) > 32 ||
+        !sbw_json_string(def, 128, true) || !sbj_arr_len(incoming) || sbj_arr_len(incoming) + sbj_arr_len(old) > 16) {
+        fail(error, "ARCHIVE_INVALID"); return NULL;
+    }
+    sbj *checked = checked_subscriptions(incoming, error);
+    if (!checked) return NULL;
+    sbj *merged = sbj_clone(identity);
+    if (!old) sbj_set(merged, "local_subscriptions", sbj_array());
+    sbj *subs = sbj_get(merged, "local_subscriptions");
+    for (size_t i = 0; i < sbj_arr_len(checked); ++i) {
+        const sbj *entry = sbj_arr_at(checked, i);
+        if (!portable_source(sbj_arr_at(incoming, i))) goto invalid;
+        const char *id = sbj_get_str(entry, "id", ""), *url = sbj_get_str(entry, "url", "");
+        for (size_t j = 0; j < sbj_arr_len(subs); ++j) {
+            const sbj *previous = sbj_arr_at(subs, j);
+            if (!strncmp(id, sbj_get_str(previous, "id", ""), 12) ||
+                (*url && sbj_string_is(sbj_get(previous, "url"), url))) goto conflict;
+        }
+        sbj_arr_push(subs, sbj_clone(entry));
+    }
+    const sbj *saved = sbj_get(identity, "windows_routing");
+    if (*sbj_as_str(def, "")) {
+        if (!portable_node(checked, def)) goto invalid;
+        if (!sbj_arr_len(old) && !sbj_has(saved, "default")) {
+            if (!saved) sbj_set(merged, "windows_routing", sbj_object());
+            sbj *choice = sbj_object(); sbj_set_str(choice, "mode", "node"); sbj_set(choice, "node", sbj_clone(def));
+            sbj_set(sbj_get(merged, "windows_routing"), "default", choice);
+        }
+    }
+    for (size_t i = 0; i < sbj_arr_len(groups); ++i) {
+        const sbj *g = sbj_arr_at(groups, i);
+        if (!sbj_is_object(g) || sbj_obj_len(g) != 4 || !portable_node(checked, sbj_get(g, "node")) ||
+            !sbj_arr_len(sbj_get(g, "domains"))) goto invalid;
+        const char *id = sbj_get_str(g, "id", "");
+        const sbj *locals = sbj_get(merged, "windows_local_groups");
+        if (sbj_has(saved, id)) goto conflict;
+        for (size_t j = 0; j < sbj_arr_len(locals); ++j)
+            if (sbj_string_is(sbj_get(sbj_arr_at(locals, j), "id"), id)) goto conflict;
+        sbj *change = sbj_clone(g);
+        sbj_set_str(change, "mode", "node"); sbj_set(change, "processes", sbj_array());
+        sbj *next = sbw_routing_change(merged, change, false, error);
+        sbj_free(change);
+        if (!next) goto conflict;
+        sbj_free(merged); merged = next;
+    }
+    sbj_free(checked);
+    return merged;
+conflict:
+    sbw_fail(error, "PORTABLE_CONFLICT", "Subscription or domain group conflicts with the destination.");
+    goto done;
+invalid:
+    fail(error, "ARCHIVE_INVALID");
+done:
+    sbj_free(checked); sbj_free(merged);
+    return NULL;
+}
+
+sbj *sbw_preferences_merge(const sbj *identity, const sbj *payload, sbw_error *error) {
+    if (!sbj_is_object(identity) || !sbj_is_object(payload) || sbj_obj_len(payload) != 4 ||
+        !sbj_string_is(sbj_get(payload, "format"), "sb-easy.preferences.payload") ||
+        !sbj_is_integer(sbj_get(payload, "version")) || sbj_get_int(payload, "version", 0) != 1) goto invalid;
+    const sbj *prefs = sbj_get(payload, "preferences");
+    if (sbj_string_is(sbj_get(payload, "platform"), "portable")) return merge_portable(identity, prefs, error);
+    if (!sbj_string_is(sbj_get(payload, "platform"), "windows")) { fail(error, "ARCHIVE_PLATFORM"); return NULL; }
+    const sbj *routing = sbj_get(prefs, "routing"), *health = sbj_get(prefs, "health");
+    if (!sbj_is_object(prefs) || sbj_obj_len(prefs) != 3 ||
+        !sbj_is_object(routing) || sbj_obj_len(routing) > 64 || !sbw_health_policy_valid(health)) goto invalid;
+    sbj *clean = checked_subscriptions(sbj_get(prefs, "local_subscriptions"), error);
+    if (!clean) return NULL;
+    sbj *result = sbj_clone(identity);
     sbj *overrides = sbj_object(); const sbj *old_overrides = sbj_get(identity, "windows_routing");
     for (size_t i = 0; i < sbj_obj_len(old_overrides); ++i)
         if (!strncmp(sbj_obj_key(old_overrides, i), "custom-", 7)) sbj_set(overrides, sbj_obj_key(old_overrides, i), sbj_clone(sbj_obj_val(old_overrides, i)));

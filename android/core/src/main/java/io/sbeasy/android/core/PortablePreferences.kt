@@ -7,6 +7,7 @@ data class PortablePreferences(
     val subscriptions: List<LocalSubscription>,
     val standaloneRouting: LocalRoutingPolicy?,
     val managedRouting: LocalRoutingPolicy?,
+    val crossPlatform: Boolean = false,
 )
 
 class PreferencesPreview internal constructor(
@@ -43,11 +44,16 @@ object PreferencesPayload {
         val root = JSONObject(payload)
         keys(root, setOf("format", "version", "platform", "preferences"))
         require(root.opt("format") == "sb-easy.preferences.payload" && root.opt("version") == 1) { "不支持的偏好内容版本" }
-        require(root.opt("platform") == "android") { "此文件来自其他平台；加密格式通用，但路由内容目前只支持 Android 之间导入" }
+        if (root.opt("platform") == "portable") return CrossPlatformPreferences.decode(payload)
+        require(root.opt("platform") == "android") { "此文件来自其他平台，请在源设备选择跨端导出" }
         val body = root.getJSONObject("preferences")
         keys(body, setOf("subscriptions", "standalone_routing", "managed_routing"))
         for (name in listOf("standalone_routing", "managed_routing")) require(body.isNull(name) || body.opt(name) is JSONObject) { "无效的路由偏好内容" }
-        val rows = body.getJSONArray("subscriptions")
+        return PortablePreferences(readSubscriptions(body.getJSONArray("subscriptions")),
+            readRouting(body.optJSONObject("standalone_routing")), readRouting(body.optJSONObject("managed_routing")))
+    }
+
+    internal fun readSubscriptions(rows: JSONArray): List<LocalSubscription> {
         require(rows.length() <= 16) { "最多导入 16 个订阅" }
         val subscriptions = (0 until rows.length()).map { index ->
             val row = rows.getJSONObject(index)
@@ -72,7 +78,7 @@ object PreferencesPayload {
         }
         require(subscriptions.map { it.id }.distinct().size == subscriptions.size &&
             subscriptions.map { it.id.take(12) }.distinct().size == subscriptions.size) { "订阅 ID 冲突" }
-        return PortablePreferences(subscriptions, readRouting(body.optJSONObject("standalone_routing")), readRouting(body.optJSONObject("managed_routing")))
+        return subscriptions
     }
 
     private fun readRouting(json: JSONObject?): LocalRoutingPolicy? {

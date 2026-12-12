@@ -15,17 +15,22 @@ internal suspend fun RuntimeControl.measureGroups(
     routing: LocalRoutingSnapshot,
     targets: Map<String, List<String>>,
     retryActive: Map<String, String> = emptyMap(),
+    siteUrl: String? = null,
+    beforeProbe: () -> Unit = {},
 ): Map<String, List<NodeHealthResult>> {
     val timeout = routing.policy?.health?.timeoutMillis ?: HealthPolicy().timeoutMillis
     val plan = targets.mapValues { (group, tags) ->
-        val url = routing.probeUrl(group)
+        val url = siteUrl ?: routing.probeUrl(group)
         tags.distinct().map { Target(it, url) }
     }
     val retry = retryActive.map { (group, tag) -> Target(tag, routing.probeUrl(group)) }.toSet()
-    val slots = Semaphore(8)
+    val siteGroup = if (siteUrl == null) null else targets.keys.single()
+    val slots = Semaphore(if (siteGroup == null) 8 else 3)
     suspend fun request(target: Target): NodeHealthResult = slots.withPermit {
+        beforeProbe()
         try {
-            val result = probeOutbound(target.tag, target.url, timeout)
+            val result = if (siteGroup == null) probeOutbound(target.tag, target.url, timeout)
+                else probeSite(siteGroup, target.tag, target.url, timeout)
             if (result.healthy && result.latencyMillis!! > timeout) NodeHealthResult(target.tag, null, "探测超时") else result
         } catch (cancelled: CancellationException) {
             throw cancelled

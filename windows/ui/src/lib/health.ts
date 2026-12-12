@@ -1,4 +1,42 @@
-import type { LocalSubscriptionSource } from './protocol.js'
+import { validHealthUrl, type LocalSubscriptionSource, type RouteProbeResult } from './protocol.js'
+
+export function quality(samples: readonly (number | null)[]) {
+  const recent = samples.slice(-10)
+  const good = recent.filter((n): n is number => n !== null)
+  const sum = good.reduce((a, b) => a + b, 0)
+  const spread = good.length ? Math.max(...good) - Math.min(...good) : 0
+  // Scale by 2000 before rounding so exact half points round up.
+  const points = 60 * 2000 * good.length + 25 * Math.max(0, 2000 * good.length - sum) +
+    30 * good.length * Math.max(0, 1000 - spread)
+  const score = recent.length ? Math.round(points / (2000 * recent.length)) : null
+  return { score, count: recent.length, success: good.length }
+}
+
+export function qualityText(samples: readonly (number | null)[]) {
+  const { score, success, count } = quality(samples)
+  return score === null ? '暂无记录' : count === 1 ? score + ' 分 · 单次' : score + ' 分 · ' + success + '/' + count + ' 成功'
+}
+
+export function comparisonUrl(input: string): string {
+  const trimmed = input.trim().split(/[?#]/, 1)[0]
+  if (!validHealthUrl(trimmed)) return ''
+  try {
+    const normalized = new URL(trimmed).href
+    return validHealthUrl(normalized) ? normalized : ''
+  } catch { return '' }
+}
+
+export function siteResult(result: Pick<RouteProbeResult, 'http_status' | 'error_code'>) {
+  const status = result.http_status
+  if (status >= 200 && status < 300) return '正常响应'
+  if (status >= 300 && status < 400) return '要求跳转，未跟随'
+  if (status === 405 || status === 501) return '不支持 HEAD 测试'
+  if (status === 401 || status === 403) return '站点限制访问'
+  if (status === 429) return '请求过于频繁'
+  if (status >= 500) return '网站或上游错误'
+  if (status) return '网站已回应'
+  return probeAdvice(result.error_code) || '未收到网站响应'
+}
 
 export function probeAdvice(code: string, status = 0): string {
   switch (code) {

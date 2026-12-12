@@ -41,6 +41,60 @@ async function diagnose(browser, width) {
   await page.close()
 }
 
+async function compareNodes(browser, width) {
+  const tests = []
+  const switches = []
+  let current = 'direct'
+  const page = await fixture(browser, 'agent-ui', width, (url, request) => {
+    if (url.pathname === '/api/proxies/probe') {
+      const body = request.postDataJSON()
+      assert.equal(body.url, 'https://test.invalid/path')
+      assert.equal(body.group, 'Proxy')
+      tests.push(body.name)
+      return body.name === 'A' ? {status:403,elapsed_ms:5} : {status:200,elapsed_ms:260}
+    }
+    if (url.pathname === '/api/proxies') {
+      if (request.method() === 'PUT') {
+        current = request.postDataJSON().name
+        switches.push(current)
+        return {live:true}
+      }
+      return {proxies:{ Proxy:{type:'Selector',all:['A','B','direct'],now:current},
+        A:{type:'VMess'}, B:{type:'SOCKS'}, direct:{type:'Direct'} }}
+    }
+    if (url.pathname === '/api/route-test') {
+      assert.equal(request.postDataJSON().url,'https://test.invalid/path')
+      return {outbound:current,site:{status:200,elapsed_ms:260}}
+    }
+    return {running:true}
+  })
+  await page.goto('https://fixture.test/')
+  await page.locator('nav button').filter({hasText:'网络诊断'}).click()
+  await page.getByLabel('目标网址').fill('test.invalid/path?token=private#secret')
+  const click = name => page.getByRole('button',{name}).click()
+  await click('选择分组')
+  await click(/开始对比/)
+  await page.getByText('本页推荐').waitFor()
+  assert.deepEqual(tests.sort(), ['A','B'])
+  assert.match(await page.locator('.score').first().innerText(), /^B/)
+  assert.equal(await page.getByText('选用',{exact:true}).count(),1)
+  await click(/再次测试/)
+  await page.getByText('成功 2/2').waitFor()
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await click('选用')
+  await page.getByText(/确认将/).waitFor()
+  assert.deepEqual(switches,[])
+  await click('确认切换')
+  await page.getByText(/已确认实际出口为 B/).waitFor()
+  await click(/恢复原节点/)
+  await click('确认切换')
+  await page.getByText(/已确认实际出口为 direct/).waitFor()
+  assert.deepEqual(switches,['B','direct'])
+  await page.getByLabel('目标网址').fill('another.example')
+  assert.equal(await page.locator('.score').count(),0)
+  await page.close()
+}
+
 async function alerts(browser) {
   let rows = []
   const page = await fixture(browser, 'frontend', 1280, url =>
@@ -83,8 +137,10 @@ async function main() {
   try {
     await diagnose(browser, 390)
     await diagnose(browser, 1366)
+    await compareNodes(browser, 390)
+    await compareNodes(browser, 1366)
     await alerts(browser)
-    console.log('PASS mobile & desktop network diagnosis, privacy and alert/recovery notifications')
+    console.log('PASS mobile & desktop network diagnosis, candidate comparison, restore, privacy and alert/recovery notifications')
   } finally { await browser.close() }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

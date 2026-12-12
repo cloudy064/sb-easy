@@ -50,7 +50,7 @@ struct sb_agent_ui {
     sb_agent_ui_callbacks callbacks;
     pthread_mutex_t mutex; /* guards sessions */
     /* Drogon ran every handler on its single IO thread (setThreadNum(1));
-     * civetweb reads requests on several workers but handlers stay serial. */
+     * keep stateful handlers serial. Independent site probes are bounded by the core. */
     pthread_mutex_t handler_mutex;
     session *sessions;
     size_t session_len, session_cap;
@@ -538,7 +538,12 @@ static void handle_select_proxy(sb_agent_ui *ui, const request *req, response *r
     response_from_result(resp, result, &err);
 }
 
-static void handle_route_test(sb_agent_ui *ui, const request *req, response *resp) {
+static bool valid_candidate_field(const sbj *value) {
+    return sbj_is_string(value) && value->v.str.len && value->v.str.len <= 512 &&
+           strlen(value->v.str.ptr) == value->v.str.len;
+}
+
+static void handle_route_test(sb_agent_ui *ui, const request *req, response *resp, bool candidate) {
     if (req->body_len > MAXIMUM_SMALL_BODY_SIZE) {
         response_error(resp, 413, "路由测试请求过大");
         return;
@@ -555,8 +560,23 @@ static void handle_route_test(sb_agent_ui *ui, const request *req, response *res
         response_error(resp, 400, "请输入要测试的 URL");
         return;
     }
-    bool probe = sbj_get_bool(value, "probe_site", false);
-    sbj *result = ui->callbacks.test_route(found->v.str.ptr, probe, ui->callbacks.user, &err);
+    sbj *result = NULL;
+    if (candidate) {
+        const sbj *group = sbj_get(value, "group"), *name = sbj_get(value, "name");
+        if (!valid_candidate_field(group) || !valid_candidate_field(name)) {
+            sb_fail(&err, SB_ERR_VALIDATION, "请选择有效的策略组和节点");
+        } else if (!ui->callbacks.probe_candidate) {
+            sbj_free(value);
+            response_error(resp, 501, "当前版本不支持独立节点测试，请升级内嵌核心");
+            return;
+        } else {
+            result = ui->callbacks.probe_candidate(found->v.str.ptr, group->v.str.ptr,
+                                                   name->v.str.ptr, ui->callbacks.user, &err);
+        }
+    } else {
+        bool probe = sbj_get_bool(value, "probe_site", false);
+        result = ui->callbacks.test_route(found->v.str.ptr, probe, ui->callbacks.user, &err);
+    }
     sbj_free(value);
     response_from_result(resp, result, &err);
 }
@@ -604,6 +624,7 @@ typedef enum {
     R_CONFIG,
     R_CONFIG_STATE,
     R_PROXIES,
+    R_CANDIDATE,
     R_ROUTE_TEST,
     R_ACTION_REFRESH,
     R_ACTION_RELOAD,
@@ -623,6 +644,7 @@ static const struct {
     {"/api/config", R_CONFIG, M_GET},
     {"/api/config-state", R_CONFIG_STATE, M_GET | M_PUT},
     {"/api/proxies", R_PROXIES, M_GET | M_PUT},
+    {"/api/proxies/probe", R_CANDIDATE, M_POST},
     {"/api/route-test", R_ROUTE_TEST, M_POST},
     {"/api/actions/refresh", R_ACTION_REFRESH, M_POST},
     {"/api/actions/reload", R_ACTION_RELOAD, M_POST},
@@ -780,8 +802,9 @@ static void route_request(sb_agent_ui *ui, const request *req, response *resp) {
             if (method == M_GET) response_from_result(resp, cb->proxies(cb->user, &err), &err);
             else handle_select_proxy(ui, req, resp);
             return;
+        case R_CANDIDATE:
         case R_ROUTE_TEST:
-            handle_route_test(ui, req, resp);
+            handle_route_test(ui, req, resp, exact_routes[i].route == R_CANDIDATE);
             return;
         case R_ACTION_REFRESH:
             handle_action(ui, "refresh", resp);
@@ -861,9 +884,10 @@ static int begin_request(struct mg_connection *conn) {
         req.lower[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
     }
 
-    pthread_mutex_lock(&ui->handler_mutex);
+    const bool probe = method_bit(req.method) == M_POST && path_equals(&req, "/api/proxies/probe");
+    if (!probe) pthread_mutex_lock(&ui->handler_mutex);
     route_request(ui, &req, &resp);
-    pthread_mutex_unlock(&ui->handler_mutex);
+    if (!probe) pthread_mutex_unlock(&ui->handler_mutex);
     send_response(conn, &resp, req.head);
     int status = resp.status;
     free(resp.body);

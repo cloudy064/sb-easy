@@ -5,6 +5,7 @@
 static void test_notifications(void) {
     sbw_tray_input modern = {0}, legacy = {0};
     modern.version4 = true;
+    CHECK(sbw_tray_notification(&modern, MAKELPARAM(NIN_BALLOONUSERCLICK, 1), 0, 500) == SBW_TRAY_OPEN);
     const LPARAM select_icon = MAKELPARAM(NIN_SELECT, 1);
     CHECK(sbw_tray_notification(&modern, MAKELPARAM(WM_LBUTTONUP, 1), 0, 500) == SBW_TRAY_IGNORE);
     CHECK(sbw_tray_notification(&modern, select_icon, 0, 500) == SBW_TRAY_OPEN);
@@ -46,8 +47,7 @@ static char *fixture_rpc(const char *body, size_t length, void *user) {
         sbj_set_str(result, "mode", service->independent ? "independent" : "managed");
         sbj_set_str(result, "phase", service->running ? "RUNNING" : "STOPPED");
     } else if (!strcmp(method, "config.summary")) {
-        CHECK(service->running);
-        sbj_set_bool(result, "routing_live", true);
+        sbj_set_bool(result, "routing_live", service->running);
         sbj_set_str(result, "active_etag", service->etag);
         sbj *group = sbj_object(), *groups = sbj_array();
         sbj_set_str(group, "id", "default");
@@ -180,7 +180,25 @@ static void test_catalog_refresh(void) {
     CHECK(view.editable && view.count == 2 && !service.changes);
 }
 
+static void test_reminders(void) {
+    const int64_t now = 1800000000;
+    sbj *subs = sbj_parse_cstr("[{\"metadata\":{\"available\":false,\"expires_at\":1}},"
+                               "{\"metadata\":{\"available\":true,\"total_bytes\":100}}]");
+    sbj *m = sbj_get(sbj_arr_at(subs, 1), "metadata");
+    CHECK(!sbw_tray_subscription_warning(subs, now));
+    sbj_set_int(m, "remaining_bytes", 11);
+    sbj_set_int(m, "expires_at", now + 3 * 86400 + 1);
+    CHECK(!sbw_tray_subscription_warning(subs, now));
+    CHECK(sbw_tray_subscription_warning(subs, now + 1));
+    sbj_set_int(m, "expires_at", 0);
+    sbj_set_int(m, "remaining_bytes", 10);
+    CHECK(sbw_tray_subscription_warning(subs, now));
+    CHECK(sbw_tray_reminder_due(0, now) && !sbw_tray_reminder_due(now - 86399, now));
+    CHECK(sbw_tray_reminder_due(now - 86400, now));
+    sbj_free(subs);
+}
 int main(void) {
+    test_reminders();
     test_notifications();
     test_controls();
     test_catalog_refresh();

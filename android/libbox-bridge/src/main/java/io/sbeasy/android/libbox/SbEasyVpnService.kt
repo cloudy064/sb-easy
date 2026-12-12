@@ -462,6 +462,9 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
     override suspend fun probeOutbound(tag: String, url: String, timeoutMillis: Int): NodeHealthResult =
         requireNotNull(healthApi) { "VPN 核心尚未就绪" }.probe(tag, url, timeoutMillis)
 
+    override suspend fun probeSite(group: String, tag: String, url: String, timeoutMillis: Int): NodeHealthResult =
+        requireNotNull(healthApi) { "VPN 核心尚未就绪" }.probe(tag, url, timeoutMillis, group)
+
     private fun startCaptureUploadLoop() {
         if (captureUploadJob?.isActive == true) return
         captureUploadJob = serviceScope.launch {

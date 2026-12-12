@@ -11,10 +11,12 @@ The sb-easy Android client links the sing-box `libbox` library into the APK.
 
 The libbox build is reproducible through [`scripts/build-libbox.sh`](scripts/build-libbox.sh).
 The script fetches the exact corresponding source, verifies its revision, and
-applies the GPL capture extension in `libbox-overlay/` with
+applies the GPL extensions in `libbox-overlay/` with
 `scripts/apply-capture-overlay.py`, and builds the AAR with the pinned gomobile
-and Android NDK versions. The extension preserves the upstream networking stack
-and adds opt-in raw TUN packet capture and connection attribution.
+and Android NDK versions. The extensions add opt-in raw TUN packet capture,
+connection attribution and an authenticated local endpoint for per-node HTTPS
+comparisons. The comparison sends a HEAD request through one candidate without
+writing to the core's URLTest history.
 
 The capture extension statically links libpcap 1.10.6 for standard BPF capture
 filter compilation and user-space packet evaluation (BSD-style licenses).
@@ -34,12 +36,13 @@ is also reproduced in `third_party/libpcap-LICENSE`.
 
 An Android release must also carry the corresponding
 `sing-box-1.14.3-sb-capture-source.tar.gz`, containing the pinned upstream
-source plus the capture extension and routing hooks used in the embedded build, so
+source plus the capture extension, routing hooks and site probe used in that build, so
 APK recipients can obtain the corresponding source without relying on a moving
 branch or tag. The previously published Android 1.3.4 uses 1.13.12 and its
 matching `sing-box-1.13.12-sb-capture-source.tar.gz`. The 1.4.0 development preview
-provides the matching 1.14.3 source archive with its test-signed APKs; this does not
-represent native-device acceptance or a stable release.
+provides its own 1.14.3 source archive with its test-signed APKs. For version
+1.6.0 use the source archive paired with that release, which also includes the
+site probe changes.
 
 The GPL grants recipients the right to obtain, study, modify, and redistribute
 the corresponding source under its terms. The full license text is available

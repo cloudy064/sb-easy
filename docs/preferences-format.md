@@ -36,15 +36,59 @@ rules, VPN enablement, capture/MITM state and CA material are excluded. Subscrip
 URLs and cached proxy credentials remain inside the encrypted payload. An import
 must preview changes and preserve the destination's device-specific state.
 
-Currently each platform imports its own payload. An archive from another platform
-is rejected explicitly; an interoperable encryption envelope does not by itself
-promise equivalent routing schemas.
+Each platform imports its own full payload. Windows and Android also accept an
+explicit cross-platform file using the common subset described below. The web
+payload and the platform-specific cloud slots keep their existing formats.
 
 Administrative full backups use the same algorithm with `format: "sb-easy.backup"`
 and AAD `sb-easy/backup/v1`. Their plaintext is the existing backup JSON and may
 contain server credentials. They are separate from preference roaming, require an
 administrator, and are never stored in the preference-sync table. The web UI
 performs encryption and decryption locally and previews restoration before apply.
+
+## Transfer between Windows and Android
+
+1. On the source, open encrypted preferences and enter an archive password.
+   Choose **跨端加密导出**. Windows places it under **与 Android 互传**.
+   Clear **包含固定域名组和首次导入的默认节点** to transfer subscriptions only.
+2. Transfer `sb-easy-portable-preferences.json` privately and send the password
+   separately. The archive includes subscription URLs and cached proxy credentials.
+3. On the destination, use independent mode. Stop the Android VPN before importing.
+   Choose **选择加密文件** and **解密并预览**. Check the proposed additions and
+   select **确认新增**. Import only files from a trusted device. Check routing before
+   connecting. A running Windows connection may restart when the settings apply.
+
+This is a one-time additive import. There is no automatic cross-device overwrite.
+It preserves existing subscriptions, defaults, health policies, registration,
+managed settings, local process and app rules. Reimporting the same subscription
+or colliding with a domain group fails before any write. To resolve a domain
+conflict, export only subscriptions from the source. Changes on the destination
+after preview require a fresh preview.
+
+### Common payload
+
+The encrypted envelope uses the version 1 parameters above. The plaintext has
+`platform` set to `portable` and these three fields in `preferences`.
+
+| Field | Scope |
+| --- | --- |
+| `local_subscriptions` | 1–16 local snapshots or HTTPS subscriptions. Entries contain `id` (lowercase UUID), `name`, `url` (empty for snapshots), `nodes` and `refresh_interval_minutes`. Each subscription contains 1–256 cached nodes. |
+| `default_node` | Fixed local node for an empty destination, or an empty string. An empty destination without a fixed choice starts with the first node. Existing default choices stay in place. |
+| `groups` | Up to 32 local groups. Each carries only `id`, `label`, `domains` and `node`. Only domain rules assigned to a fixed subscription node travel. Automatic, inherited, direct, managed and application-only groups are excluded. Mixed groups transfer their domains only. |
+
+The portable reference is `local-<full subscription UUID>/<original node tag>`.
+Only nodes in the same archive qualify. Android maps references to its internal
+short prefix after checking the first 12 UUID characters for collisions. Group
+IDs use `custom-` followed by 1–41 lowercase letters, digits or hyphens. Android
+adds this prefix to its own exported group IDs when needed. Imported groups do
+not enable implicit app rules. Both clients validate the combined configuration
+before confirming. Destination limits on names, supported node options, domain
+overlap and total node counts still apply. The common plaintext limit is 640 KiB.
+
+The [shared encrypted test vector](../testdata/preferences-portable-v1.json) is
+read by Android's `PreferencesTest` and the native Windows
+`windows_preferences_transfer` test. The password, salt and nonce in the vector
+are public and only for tests.
 
 ## HTTP contract
 
@@ -76,7 +120,7 @@ session is distinct from managed enrollment tokens. Remote native sync requires
 HTTPS with normal certificate verification. Logout revokes that session on the
 server. Passphrases are not saved for automatic synchronization.
 
-## Windows payload and import behavior
+## Windows full payload and import behavior
 
 Windows uses `platform: "windows"` and exactly three preference fields:
 `local_subscriptions` (stable ID, name, URL, cached nodes, refresh interval),

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import SiteComparison from './SiteComparison.svelte'
+  import { targetUrl } from './lib/siteComparison'
   import Icon from './Icon.svelte'
   import { api, ApiError } from './lib/api'
   import { diagnosis, type SiteCheck } from './lib/diagnosis'
@@ -24,22 +26,19 @@
   onDestroy(() => controller.abort())
   let url = 'https://www.example.com/'
   let busy = false
+  let switching = false
   let error = ''
   let status: AgentStatus | null = null
   let result: RouteResult | null = null
 
   async function test() {
-    if (busy) return
+    if (busy || switching) return
     busy = true
     result = null
     status = null
     error = ''
     try {
-      const value = url.trim()
-      const target = new URL(value.includes('://') ? value : 'https://' + value)
-      if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password)
-        throw new Error('请输入不含账号和密码的 HTTP 或 HTTPS 网址。')
-      target.search = target.hash = ''
+      const target = targetUrl(url)
       status = await api<AgentStatus>('/api/status', { signal })
       if (status.running === false) return
       result = await api<RouteResult>('/api/route-test', {
@@ -58,8 +57,8 @@
     <h2><Icon name="route"/>网络诊断</h2>
     <p>检查本机服务和实际路由，再通过本机代理单独发送 HEAD 请求，查看网站是否回应。不会携带登录信息或查询参数，也不会跟随跳转。</p>
     <form class="query" on:submit|preventDefault={test}>
-      <label class="field"><Icon name="globe"/><input aria-label="目标网址" bind:value={url} placeholder="https://www.example.com/" disabled={busy} /></label>
-      <button class="primary" disabled={busy || !url.trim()}>{busy ? '检查中…' : '一键诊断'}<Icon name="arrow" size={17}/></button>
+      <label class="field"><Icon name="globe"/><input aria-label="目标网址" bind:value={url} placeholder="https://www.example.com/" disabled={busy || switching} on:input={() => {status=null;result=null;error=""}} /></label>
+      <button class="primary" disabled={busy || switching || !url.trim()}>{busy ? '检查中…' : '一键诊断'}<Icon name="arrow" size={17}/></button>
     </form>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </article>
@@ -88,6 +87,9 @@
     {#if busy}<div class="loading"><div class="spinner"></div>正在检查服务、路由和网站响应…</div>
     {:else if !status}<div class="empty"><Icon name="route" size={30}/><p>输入你遇到问题的网址，查看连接结果。</p></div>{/if}
   </article>
+  {#key url}
+    <SiteComparison input={url} diagnosing={busy} {onSessionExpired} bind:locked={switching} onChange={() => { status=null; result=null }} />
+  {/key}
 </section>
 
 <style>

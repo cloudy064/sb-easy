@@ -830,7 +830,7 @@ onBeforeUnmount(() => {
         <section class="panel settings-panel"><div class="section-heading"><h2>关于 sb-easy</h2><span class="preview-badge">Windows 开发预览</span></div><div class="environment-row"><span>本机服务</span><code>{{ hello?.service_version ?? '尚未读取' }}</code></div><div class="environment-row"><span>sing-box</span><code>{{ config?.validation?.core_version ?? '尚未读取' }}</code></div><div class="environment-row"><span>设备名称</span><strong>{{ deviceMetadata?.host_name ?? '尚未注册' }}</strong></div><div class="environment-row"><span>管理服务</span><code>{{ deviceMetadata?.server_origin ?? '尚未注册' }}</code></div><button class="text-button" @click="selectPage('diagnostics')">查看连接诊断 →</button><button class="text-button manage-device" @click="selectPage('profiles')">管理设备授权 →</button></section>
       </template>
       <template v-else>
-        <RoutingDiagnostics :bridge="bridge" :connected="status?.core_running === true" :disabled="locked" :can-probe="supports('routing.probe')" :can-delay="supports('routing.delay')" :nodes="routingNodes" @busy="probeBusy" />
+        <RoutingDiagnostics :groups="routingGroups" :compare="hello?.features?.candidate_probe === true && config?.routing_live === true" :can-fix="canAct('routing.set')" @fix="(id, tag) => setServiceRouting(id, 'node', tag)" :bridge="bridge" :connected="status?.core_running === true" :disabled="locked" :can-probe="supports('routing.probe')" :can-delay="supports('routing.delay')" :nodes="routingNodes" @busy="probeBusy" />
         <section class="diagnostics-card" aria-labelledby="diagnostics-title">
           <div class="section-heading"><h2 id="diagnostics-title">连接状态</h2><span>最近检查 {{ checkedTime }}</span></div>
           <dl class="diagnostic-list">

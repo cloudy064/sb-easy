@@ -1,0 +1,46 @@
+{
+  "passphrase": "sb-easy-互通-fixture-only",
+  "envelope": {
+    "format": "sb-easy.preferences",
+    "version": 1,
+    "kdf": "pbkdf2-sha256",
+    "iterations": 600000,
+    "salt": "ICEiIyQlJicoKSorLC0uLw==",
+    "nonce": "MDEyMzQ1Njc4OTo7",
+    "ciphertext": "g2L32a8XaPtrV0cmQDpMe6cuJsizWpkMjWJcvsg6zPUNijQmvRXg0cj2mCT2IO6p4lJRUjd6GWpvAhBgQUbzNP1SUk5KaBxtyiYA/v/OcZEu86ySD+vE0HvGwQBKO8bjwUFRkwI7+vQEU/zbKELVnBwBQv4g6fiaBXSemKHW7SnxUIH3CQaUj94ik1zZTH9aXqO2oUqFtQTQWOCeMdPCtLKSJp0jq0N4zEIOXX4ZMVNc8T+PUV4GBhhhu7iFUSY98+93OngxlUEW8sIPGGt20bG8J1kNwzz3S19v1gAGvwbLtjFiOLqp03yfdE1bCQs72dCjc0RuWhzGupydOFC5PV2dlrhvcmWJOHuec6IVwnEmi07XyS0guzlhNbM5vcuOZoIBepp0lecJpCzrZqcSnyFUiCCC61zIiJp0PwLq3meBTqPcSSfEA/QgBBAeQU5bZ10RzEQGyK8JadxAhoAN8/xDgLIu7BNs88krICv/Emd98ay/K0O5neIk9C5sQgo4Lj4VW2TdNh4IULnbxGu9rhee5V9cThH4r005Sv1oTv3iz23tchYM8l6spp6HLp9BrP/Ex8HDvqnyz1njTvHcWdIBK69iLy3yLXluB+ziBKrN1S7yxsVDMpoacTusX8S5VLCW0flvh9/1EeOsHCoOVzanx8poXqR3Fa77rrds8F5Ym0TE3PEki5XR8xcXOysZeRHjzr9KGXHXOaoE0Ho="
+  },
+  "payload": {
+    "format": "sb-easy.preferences.payload",
+    "version": 1,
+    "platform": "portable",
+    "preferences": {
+      "local_subscriptions": [
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "Shared",
+          "url": "https://sub.test/fixture",
+          "refresh_interval_minutes": 360,
+          "nodes": [
+            {
+              "tag": "Office",
+              "type": "http",
+              "server": "proxy.test",
+              "server_port": 8080
+            }
+          ]
+        }
+      ],
+      "default_node": "local-11111111-1111-1111-1111-111111111111/Office",
+      "groups": [
+        {
+          "id": "custom-example",
+          "label": "示例",
+          "domains": [
+            "example.org"
+          ],
+          "node": "local-11111111-1111-1111-1111-111111111111/Office"
+        }
+      ]
+    }
+  }
+}

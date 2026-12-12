@@ -29,6 +29,7 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var encrypted by remember { mutableStateOf<String?>(null) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
+    var includeRoutes by remember { mutableStateOf(true) }
     var preview by remember { mutableStateOf<PreferencesPreview?>(null) }
     var server by remember { mutableStateOf(repo.state.value.enrollment?.server.orEmpty()) }
     var username by remember { mutableStateOf("") }
@@ -55,10 +56,10 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
             finally { busy = false; loggedIn = session?.authenticated == true }
         }
     }
-    suspend fun encrypt(): String {
+    suspend fun encrypt(crossPlatform: Boolean = false): String {
         val secret = password.toCharArray(); password = ""
         try {
-            val payload = repo.exportPreferences()
+            val payload = if (crossPlatform) repo.exportCrossPlatformPreferences(includeRoutes) else repo.exportPreferences()
             return withContext(Dispatchers.Default) { PreferencesEnvelope.encrypt(payload, secret) }
         } finally { secret.fill('\u0000') }
     }
@@ -103,12 +104,21 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
         Text("保存订阅、缓存节点及一般域名/出口/健康偏好。设备凭据、应用包规则、内网身份密钥、采集授权和 CA 不会导出。导入前请停止 VPN。")
         OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("恢复口令（至少 12 个 UTF-8 字节）") },
             visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
-        Text("此口令只用于本机加密，不发送给中心、不保存。忘记口令无法恢复。文件上限 1 MiB，目前只支持 Android 偏好内容。", style = MaterialTheme.typography.bodySmall)
+        Text("此口令只用于本机加密，不发送给中心、不保存。忘记口令无法恢复。支持 Android 存档和跨端文件，文件上限 1 MiB。", style = MaterialTheme.typography.bodySmall)
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("本地文件", style = MaterialTheme.typography.titleMedium)
             Button(enabled = !busy && password.isNotEmpty(), onClick = { perform {
                 pendingExport = encrypt(); exportFile.launch("sb-easy-android-preferences.sbp")
-            } }) { Text("加密并导出") }
+            } }) { Text("导出 Android 加密存档") }
+            Text("跨端文件可在 Windows 或 Android 独立模式中合并。仅迁移本机 HTTPS 与离线订阅、缓存节点。域名组只包含固定使用本机订阅节点的规则。自动组、直连和设备设置不迁移。", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Checkbox(checked = includeRoutes, onCheckedChange = { includeRoutes = it }, enabled = !busy)
+                Text("包含固定域名组和首次导入的默认节点")
+            }
+            OutlinedButton(enabled = !busy && password.isNotEmpty(), onClick = { perform {
+                pendingExport = encrypt(crossPlatform = true)
+                exportFile.launch("sb-easy-portable-preferences.json")
+            } }) { Text("跨端加密导出") }
             OutlinedButton(enabled = !busy, onClick = { encrypted = null; importFile.launch(arrayOf("*/*")) }) { Text("选择加密文件") }
             OutlinedButton(enabled = !busy && encrypted != null && password.isNotEmpty(), onClick = { perform { prepareImport(requireNotNull(encrypted)) } }) { Text("解密并预览导入") }
         } }
@@ -157,10 +167,10 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
         if (message.isNotBlank()) Text(message)
     }
     preview?.let { candidate -> AlertDialog(onDismissRequest = { if (!busy) preview = null }, title = { Text("确认导入偏好") },
-        text = { Text(candidate.description) }, confirmButton = { TextButton(enabled = !busy, onClick = { perform {
+        text = { Text(candidate.description, modifier = Modifier.verticalScroll(rememberScrollState())) }, confirmButton = { TextButton(enabled = !busy, onClick = { perform {
             repo.importPreferences(candidate); preview = null; encrypted = null; SubscriptionRefreshService.schedule(context)
             message = "已导入偏好，可在代理和订阅页检查后连接。"
-        } }) { Text("确认替换一般偏好") } }, dismissButton = { TextButton(enabled = !busy, onClick = { preview = null }) { Text("取消") } }) }
+        } }) { Text(if (candidate.preferences.crossPlatform) "确认新增" else "确认替换一般偏好") } }, dismissButton = { TextButton(enabled = !busy, onClick = { preview = null }) { Text("取消") } }) }
     upload?.let { candidate -> AlertDialog(onDismissRequest = { if (!busy) upload = null }, title = { Text("确认同步到中心") },
         text = { Text("将用本机加密偏好替换槽位 $slot 的版本 ${candidate.first}。其他设备已更新时会拒绝覆盖。恢复口令不会上传。") },
         confirmButton = { TextButton(enabled = !busy, onClick = { perform {

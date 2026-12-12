@@ -99,6 +99,18 @@ int main(void) {
     proxy.tls_fail=true;sbj_set_str(params,"url","https://probe.invalid/");
     result=sbw_route_probe(&config,NULL,GetCurrentProcessId(),NULL,params,&error);CHECK(result && !sbj_get_bool(result,"success",true));
     CHECK(sbj_get_int(result,"http_status",0)==0 && strlen(sbj_get_str(result,"error_code",""))>0);sbj_free(result);
+    sbj_set_str(params,"group","default");sbj_set_str(params,"target","leaf");
+    CHECK(!sbw_route_probe(&config,NULL,GetCurrentProcessId(),NULL,params,&error));
+    CHECK(!strcmp(error.code,"ROUTING_NODE_UNAVAILABLE"));
+    config.probe_users=sbj_parse_cstr("{\"default\":{\"leaf\":\"sb-easy-check-1\"}}");
+    sbj_set_str(params,"url","https://probe.invalid/?token=private");
+    CHECK(!sbw_route_probe(&config,NULL,GetCurrentProcessId(),NULL,params,&error));CHECK(!strcmp(error.code,"INVALID_REQUEST"));
+    sbj_set_str(params,"url","https://probe.invalid/");
+    LONG requests=api.requests;
+    result=sbw_route_probe(&config,NULL,GetCurrentProcessId(),NULL,params,&error);
+    CHECK(result && !sbj_get_bool(result,"success",true) && sbj_string_is(sbj_get(result,"target"),"leaf"));
+    CHECK(api.requests==requests && !sbj_arr_len(sbj_get(sbj_get(result,"evidence"),"logs")));
+    sbj_free(result);sbj_del(params,"group");sbj_del(params,"target");
     proxy.tls_fail=false;proxy.hang=true;sbj_set_str(params,"url","http://probe.invalid/");sbj_set_int(params,"timeout_ms",1000);
     ULONGLONG start=GetTickCount64();result=sbw_route_probe(&config,NULL,GetCurrentProcessId(),NULL,params,&error);
     CHECK(result && !sbj_get_bool(result,"success",true) && GetTickCount64()-start<3500);sbj_free(result);

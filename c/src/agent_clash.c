@@ -1078,7 +1078,8 @@ static sbj *observe_route(sb_agent_clash *clash, const url_target *destination, 
     if (send_all(descriptor, request, err) != 0) goto out;
 
     sb_clash_target target = borrow_target(&owned);
-    for (int attempt = 0; attempt < 50; ++attempt) {
+    const int64_t deadline = sb_monotonic_ms() + 3000;
+    for (int attempt = 0; attempt < 50 && sb_monotonic_ms() < deadline; ++attempt) {
         sb_clash_response response = {0};
         if (sb_clash_get(client, &target, "/connections", &response, err) != 0) goto out;
         if (!successful(&response)) {

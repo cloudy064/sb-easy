@@ -26,11 +26,11 @@ static int probe(void *context, const char *target, const char *url, DWORD timeo
         (f->fail_verify && !strcmp(f->current, "b"))) {
         sbw_fail(error, "PROBE_FAILED", "Failed"); return -1;
     }
-    *delay = !strcmp(target, "b") ? 100 : 1; return 0;
+    *delay = !strcmp(target, "b") ? 100 : 350; return 0;
 }
 static int select_node(void *context, const char *selector, const char *target, sbw_error *error) {
     fixture *f = context; ++f->selections;
-    CHECK(!strcmp(selector, "group") && !strcmp(target, "b"));
+    CHECK(!strcmp(selector, "group") && (!strcmp(target, "b") || (f->recover && !strcmp(target, "a"))));
     if (f->fail_select) { sbw_fail(error, "CORE_ERROR", "Failed"); return -1; }
     strcpy_s(f->current, sizeof f->current, target); return 0;
 }
@@ -79,7 +79,13 @@ int main(void) {
     cycle(health, groups, policy, &f, 1, 6100);
     CHECK(f.probes == 7 && f.selections == 1 && !strcmp(f.current, "b")); /* includes post-switch check */
     snapshot = sbw_health_snapshot(health);
-    CHECK(sbj_get_bool(sbj_arr_at(sbj_get(snapshot, "groups"), 0), "verified", false)); sbj_free(snapshot);
+    CHECK(sbj_get_bool(sbj_arr_at(sbj_get(snapshot, "groups"), 0), "verified", false));
+    const sbj *entry = sbj_arr_at(sbj_get(snapshot, "switches"), 0);
+    CHECK(sbj_string_is(sbj_get(entry, "reason"), "failed") && sbj_string_is(sbj_get(entry, "outcome"), "verified"));
+    CHECK(sbj_string_is(sbj_get(entry, "from"), "a") && sbj_string_is(sbj_get(entry, "to"), "b"));
+    const sbj *samples = sbj_get(sbj_arr_at(sbj_get(snapshot, "results"), 1), "samples");
+    CHECK(sbj_arr_len(samples) == 3 && sbj_as_int(sbj_arr_at(samples, 2), 0) == 100);
+    sbj_free(snapshot);
     f.fail_all = true; cycle(health, groups, policy, &f, 2, 3000); CHECK(f.selections == 1 && !strcmp(f.current, "b"));
     snapshot = sbw_health_snapshot(health);
     CHECK(sbj_string_is(sbj_get(sbj_arr_at(sbj_get(snapshot, "groups"), 0), "error_code"), "AUTOMATIC_ALL_FAILED")); sbj_free(snapshot);
@@ -113,6 +119,39 @@ int main(void) {
     const sbj *automatic = sbj_arr_at(sbj_get(snapshot, "groups"), 0);
     CHECK(!sbj_get_bool(automatic, "verified", true));
     CHECK(sbj_string_is(sbj_get(automatic, "error_code"), "HEALTH_VERIFY_FAILED"));
+    sbj_free(snapshot);
+    /* Failed verification never returns to an unhealthy old node. */
+    snapshot = sbw_health_snapshot(health);
+    CHECK(sbj_string_is(sbj_get(sbj_arr_at(sbj_get(snapshot, "switches"), 0), "outcome"), "verify_failed"));
+    sbj_free(snapshot);
+
+    /* A faster node fails only after switching. Verify the old node too,
+     * keeping only the last 20 outcomes and last 10 completed probes. */
+    sbj_set_str(policy, "selection", "fastest");
+    strcpy_s(f.current, sizeof f.current, "a"); f.recover = true;
+    int switches = f.selections;
+    for (unsigned i = 0; i < 22; ++i) {
+        sbw_health_request(health); cycle(health, groups, policy, &f, 5, 20000 + 100 * i);
+        CHECK(!strcmp(f.current, "a"));
+    }
+    CHECK(f.selections == switches + 44);
+    snapshot = sbw_health_snapshot(health);
+    CHECK(sbj_arr_len(sbj_get(snapshot, "switches")) == 20);
+    entry = sbj_arr_at(sbj_get(snapshot, "switches"), 0);
+    CHECK(sbj_string_is(sbj_get(entry, "reason"), "faster") && sbj_string_is(sbj_get(entry, "outcome"), "restored"));
+    samples = sbj_get(sbj_arr_at(sbj_get(snapshot, "results"), 1), "samples");
+    CHECK(sbj_arr_len(samples) == 10 && sbj_is_null(sbj_arr_at(samples, 9)));
+    text = sbj_dump(snapshot, -1); CHECK(!strstr(text, "example.org")); free(text);
+    sbj_free(snapshot);
+    /* A concurrent external selection must win over rollback. */
+    sbw_health_request(health);
+    for (unsigned i = 0; i < 7; ++i) sbw_health_step(health, groups, policy, 100, 5, 23000 + i, &io);
+    CHECK(!strcmp(f.current, "b"));
+    strcpy_s(f.current, sizeof f.current, "manual");
+    cycle(health, groups, policy, &f, 5, 24000);
+    CHECK(!strcmp(f.current, "manual"));
+    snapshot = sbw_health_snapshot(health);
+    CHECK(sbj_string_is(sbj_get(sbj_arr_at(sbj_get(snapshot, "switches"), 0), "outcome"), "unconfirmed"));
     sbj_free(snapshot);
     sbw_health_free(health); sbj_free(groups); sbj_free(policy); sbj_free(identity);
     puts("Health policy: explicit candidates, failover, tolerance, fixed failures, cancellation and generation safety passed."); return 0;

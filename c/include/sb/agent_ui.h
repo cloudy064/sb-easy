@@ -32,6 +32,8 @@ typedef struct {
     /* Optional versioned configuration synchronization callbacks. */
     sbj *(*config_state)(void *user, sb_err *err);
     sbj *(*update_config_state)(const sbj *value, void *user, sb_err *err);
+    /* Optional concurrent, isolated probe of a member of a running outbound group. */
+    sbj *(*probe_candidate)(const char *url, const char *group, const char *name, void *user, sb_err *err);
 } sb_agent_ui_callbacks;
 
 /* C++ AgentLocalUiOptions. Strings are borrowed for the duration of

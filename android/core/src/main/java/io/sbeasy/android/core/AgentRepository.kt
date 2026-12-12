@@ -353,8 +353,14 @@ class AgentRepository internal constructor(
         }
     }
 
-    suspend fun selectOutbound(groupTag: String, outboundTag: String) = syncMutex.withLock {
+    suspend fun selectOutbound(groupTag: String, outboundTag: String, comparison: SiteComparison? = null) = syncMutex.withLock {
         val snapshot = mutableRouting.value
+        if (comparison != null) {
+            val runtimeGroup = RuntimeObservability.groups.value.find { it.tag == groupTag }
+            check(comparison.group == groupTag && comparison.matches(snapshot) &&
+                comparison.results.any { it.tag == outboundTag && it.healthy } &&
+                outboundTag in snapshot.siteCandidates(groupTag, runtimeGroup)) { "测试结果已失效，请重新测试" }
+        }
         val policy = snapshot.policy
         val id = snapshot.groupTags.entries.firstOrNull { it.value == groupTag }?.key
         if (policy != null && (id != null || groupTag == snapshot.defaultTag)) {
@@ -494,7 +500,8 @@ class AgentRepository internal constructor(
         try {
             val measured = runtime.measureGroups(snapshot, targets, current).toMutableMap()
             val selected = linkedMapOf<String, String>()
-            val changed = linkedMapOf<String, String>()
+            val changed = linkedMapOf<String, AutoSwitch>()
+            val events = mutableListOf<AutoSwitch>()
             val warnings = mutableListOf<String>()
             suspend fun switch(group: String, node: String) {
                 runtime.selectOutbound(group, node)
@@ -520,12 +527,24 @@ class AgentRepository internal constructor(
                         warnings += "$name：全部候选节点探测失败，保留当前出口，不回退直连"
                         continue
                     }
+                    val attempt = if (previous == chosen) null else AutoSwitch(
+                        System.currentTimeMillis(), name, network.transport, previous, chosen,
+                        when {
+                            chosen == preference -> SwitchReason.NETWORK_PREFERENCE
+                            results.none { it.tag == previous && it.healthy } -> SwitchReason.UNREACHABLE
+                            else -> SwitchReason.FASTER
+                        },
+                        SwitchOutcome.SWITCH_FAILED,
+                    )
                     // A restarted core can reset its selector before the first observation arrives.
                     try {
                         switch(group, chosen)
-                        if (chosen != previous) changed[group] = previous
+                        if (attempt != null) changed[group] = attempt
                     } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { warnings += "$name：切换失败，保留当前出口" }
+                    catch (_: Exception) {
+                        if (attempt != null) events += attempt
+                        warnings += "$name：切换失败，保留当前出口"
+                    }
                 }
             }
             if (!stillCurrent()) return@withLock false
@@ -533,22 +552,31 @@ class AgentRepository internal constructor(
             val verified = runtime.measureGroups(snapshot, changed.keys.associateWith { listOf(it) })
             syncMutex.withLock applyHealth@ {
                 if (!stillCurrent()) return@applyHealth false
-                for ((group, previous) in changed) {
+                for ((group, attempt) in changed) {
                     if (!stillCurrent()) return@applyHealth false
                     val chosen = selected.getValue(group)
                     val check = verified.getValue(group).single().copy(tag = chosen)
                     measured[group] = measured.getValue(group).map { if (it.tag == chosen) check else it }
-                    if (check.healthy) continue
+                    if (check.healthy) {
+                        events += attempt.copy(outcome = SwitchOutcome.VERIFIED)
+                        continue
+                    }
                     val name = groupName(snapshot, group)
                     try {
                         // Only roll back to a member of this group's explicit candidate pool.
-                        switch(group, previous)
+                        switch(group, attempt.from)
+                        events += attempt.copy(outcome = SwitchOutcome.RESTORED)
                         warnings += "$name：切换后复测失败，已恢复原出口"
                     } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { warnings += "$name：切换后复测失败，恢复原出口失败" }
+                    catch (_: Exception) {
+                        events += attempt.copy(outcome = SwitchOutcome.RESTORE_FAILED)
+                        warnings += "$name：切换后复测失败，恢复原出口失败"
+                    }
                 }
                 RuntimeObservability.recordHealthResults(measured)
-                mutableHealth.value = HealthSnapshot(false, System.currentTimeMillis(), measured, selected, warnings + snapshot.warnings, network.transport)
+                mutableHealth.value = mutableHealth.value.withMeasurements(measured, network, generation, replace = true, events = events)
+                    .copy(checkedAtMillis = System.currentTimeMillis(), selected = selected, warnings = warnings + snapshot.warnings,
+                        transport = network.transport)
                 lastHealthNetwork = network
                 lastHealthPolicy = policy
                 lastHealthGeneration = generation
@@ -580,7 +608,7 @@ class AgentRepository internal constructor(
                 "测速期间配置已变化，请重试"
             }
             RuntimeObservability.recordHealthResults(measured)
-            mutableHealth.value = mutableHealth.value.copy(checking = false, byGroup = mutableHealth.value.byGroup + measured)
+            mutableHealth.value = mutableHealth.value.withMeasurements(measured, network, generation)
             if (routing.probeUrl(groupTag) == routing.probeUrl(routing.defaultTag)) mutableState.value.enrollment?.let { enrollment ->
                 withContext(Dispatchers.IO) { runCatching { client.reportLatencies(enrollment, results.associate { it.tag to it.latencyMillis }) } }
             }
@@ -825,9 +853,32 @@ class AgentRepository internal constructor(
             standaloneRoutingStore.load(), managedRoutingStore.load()))
     }
 
+    suspend fun exportCrossPlatformPreferences(includeRoutes: Boolean): String = syncMutex.withLock {
+        withContext(Dispatchers.Default) {
+            CrossPlatformPreferences.encode(mutableSubscriptions.value, standaloneRoutingStore.load(), includeRoutes)
+        }
+    }
+
     suspend fun previewPreferences(payload: String): PreferencesPreview = syncMutex.withLock {
         requirePreferencesStopped()
         val imported = withContext(Dispatchers.Default) { PreferencesPayload.decode(payload) }
+        if (imported.crossPlatform) {
+            require(mode == ClientMode.STANDALONE) { "跨端偏好只导入独立模式，请先切换模式" }
+            val current = PortablePreferences(mutableSubscriptions.value, standaloneRoutingStore.load(), managedRoutingStore.load())
+            val combined = CrossPlatformPreferences.merge(imported, current)
+            validatePreferences(combined)
+            val routes = requireNotNull(imported.standaloneRouting)
+            return@withLock PreferencesPreview(combined, preferencesBaseline(), buildString {
+                append("仅向独立模式新增 ${imported.subscriptions.size} 个订阅，含 ${imported.subscriptions.sumOf { it.nodes.size }} 个节点。")
+                append("\n订阅名称：" + imported.subscriptions.joinToString("、") { it.name })
+                if (routes.groups.isNotEmpty()) append("\n新增固定出口域名组：" + routes.groups.joinToString("、") { it.name })
+                if (current.subscriptions.isEmpty() && current.standaloneRouting == null) {
+                    val sub = imported.subscriptions.first { routes.defaultOutbound.startsWith(it.nodeTagPrefix) }
+                    append("\n首次导入的默认出口：" + routes.defaultOutbound.removePrefix(sub.nodeTagPrefix))
+                }
+                append("\n保留本机已有规则、设备身份和受管设置。请只导入可信来源。")
+            })
+        }
         val merged = imported.copy(
             standaloneRouting = PreferencesPayload.retainDeviceRules(imported.standaloneRouting, standaloneRoutingStore.load()),
             managedRouting = PreferencesPayload.retainDeviceRules(imported.managedRouting, managedRoutingStore.load()),
@@ -859,17 +910,19 @@ class AgentRepository internal constructor(
             try {
                 subscriptionStore.save(next.subscriptions)
                 if (nextStandalone == null) standaloneRoutingStore.clear() else standaloneRoutingStore.save(nextStandalone)
-                if (next.managedRouting == null) managedRoutingStore.clear() else managedRoutingStore.save(next.managedRouting)
+                if (!next.crossPlatform) {
+                    if (next.managedRouting == null) managedRoutingStore.clear() else managedRoutingStore.save(next.managedRouting)
+                }
                 if (nextBase == null) standaloneConfigStore.clear()
                 else { standaloneConfigStore.saveCandidate(nextBase); standaloneConfigStore.promoteCandidate() }
                 val managedBase = managedConfigStore.active()
                 val enrolled = secureStore.load()
-                if (managedBase != null && enrolled != null) managedSync?.queue(enrolled,
+                if (!next.crossPlatform && managedBase != null && enrolled != null) managedSync?.queue(enrolled,
                     next.managedRouting ?: LocalRouting.defaults(managedBase.content), managedBase.content)
             } catch (failure: Throwable) {
                 runCatching { subscriptionStore.save(oldSubscriptions) }
                 runCatching { if (oldStandalone == null) standaloneRoutingStore.clear() else standaloneRoutingStore.save(oldStandalone) }
-                runCatching { if (oldManaged == null) managedRoutingStore.clear() else managedRoutingStore.save(oldManaged) }
+                if (!next.crossPlatform) runCatching { if (oldManaged == null) managedRoutingStore.clear() else managedRoutingStore.save(oldManaged) }
                 runCatching {
                     if (oldBase == null) standaloneConfigStore.clear()
                     else { standaloneConfigStore.saveCandidate(oldBase); standaloneConfigStore.promoteCandidate() }
@@ -923,7 +976,7 @@ class AgentRepository internal constructor(
             val base = SubscriptionParser.baseConfig(value.subscriptions)
             validate(base, value.standaloneRouting ?: LocalRouting.defaults(base.content), false)
         }
-        value.managedRouting?.let { policy -> managedConfigStore.active()?.let { validate(it, policy, true) } }
+        if (!value.crossPlatform) value.managedRouting?.let { policy -> managedConfigStore.active()?.let { validate(it, policy, true) } }
     }
 
     fun activeConfig(): ManagedConfig? = mutableState.value.config

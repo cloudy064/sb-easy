@@ -21,6 +21,7 @@ enum { SBW_TRAY_NODES = 24, SBW_TRAY_TAG = 513 };
 typedef struct sbw_tray_view {
     const wchar_t *phase;
     bool running, stopped, can_start, can_stop, automatic, inherited, editable, more;
+    bool subscription_warning, degraded;
     char outbound[SBW_TRAY_TAG], etag[SBW_TRAY_TAG];
     size_t count;
     char nodes[SBW_TRAY_NODES][SBW_TRAY_TAG];
@@ -37,6 +38,8 @@ typedef struct sbw_tray_job {
 
 /* Called on the worker only. A non-NULL return is a fixed, user-safe failure. */
 const wchar_t *sbw_tray_run(sbw_tray_view *view, const sbw_tray_job *job, sbw_local_web_rpc rpc, void *user);
+bool sbw_tray_subscription_warning(const sbj *sources, int64_t now);
+bool sbw_tray_reminder_due(int64_t last, int64_t now);
 void sbw_tray_label(wchar_t *text, size_t capacity, const char *tag, bool menu);
 
 /* Parse only the versioned browser RPC contract and explicit operation list.

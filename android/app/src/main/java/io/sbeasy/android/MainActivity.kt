@@ -107,6 +107,7 @@ import io.sbeasy.android.core.AccessTransport
 import io.sbeasy.android.core.LocalRoutingGroup
 import io.sbeasy.android.core.LocalRoutingPolicy
 import io.sbeasy.android.core.LocalRoutingSnapshot
+import io.sbeasy.android.core.siteCandidates
 import io.sbeasy.android.core.ProxyGroupSnapshot
 import io.sbeasy.android.core.RouteDecision
 import io.sbeasy.android.core.RouteTestResult
@@ -493,6 +494,7 @@ private fun ProxiesScreen(
     var editor by remember { mutableStateOf<LocalRoutingGroup?>(null) }
     var deleting by remember { mutableStateOf<LocalRoutingGroup?>(null) }
     var showHealth by remember { mutableStateOf(false) }
+    var comparingTag by remember(mode) { mutableStateOf<String?>(null) }
     var editingNetwork by remember { mutableStateOf(false) }
     var editingPool by remember { mutableStateOf<String?>(null) }
     val health by CoreGraph.repository.health.collectAsStateWithLifecycle()
@@ -582,11 +584,7 @@ private fun ProxiesScreen(
                 if (!blocked && selected != "direct") {
                     val latest = health.byGroup[tag]?.find { it.tag == selected }
                     val target = group?.probeUrl?.toUri()?.host ?: "默认网址"
-                    val status = when {
-                        latest == null -> "未检测"
-                        latest.healthy -> "${latest.latencyMillis} ms"
-                        else -> "不可用"
-                    }
+                    val status = latest?.summary() ?: "未检测"
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("$target · $status", color = if (latest?.healthy == false) Warn else Muted,
                             fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -596,8 +594,14 @@ private fun ProxiesScreen(
                         }
                     }
                 }
-                if (automatic) TextButton(onClick = { editingPool = group?.id ?: "default"; error = null }, enabled = canEdit) {
-                    Text("编辑候选池（${(group?.automaticCandidates ?: policy.defaultAutomaticCandidates).size} 个节点）")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!blocked) TextButton(onClick = { comparingTag = tag; error = null },
+                        enabled = canEdit && phase == VpnPhase.CONNECTED && runtimeGroups[tag] != null) {
+                        Text("按网站选节点")
+                    }
+                    if (automatic) TextButton(onClick = { editingPool = group?.id ?: "default"; error = null }, enabled = canEdit) {
+                        Text("编辑候选池（${(group?.automaticCandidates ?: policy.defaultAutomaticCandidates).size} 个节点）")
+                    }
                 }
                 if (group == null) {
                     if (automatic) {
@@ -666,6 +670,7 @@ private fun ProxiesScreen(
                 Text(if (policy.health.enabled) "每 ${policy.health.intervalSeconds} 秒检测 · 超时 ${policy.health.timeoutMillis} ms" else "后台探测已关闭",
                     color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
                 TextButton(onClick = { showHealth = true; error = null }, enabled = canEdit) { Text("健康探测与自动切换设置") }
+                SwitchHistory(health.switches, nodeLabel)
                 health.warnings.forEach { Text(it, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
                 TextButton(onClick = { scope.launch { runCatching { CoreGraph.repository.runHealthCycle(force = true) }.onFailure { error = it.message } } },
                     enabled = phase == VpnPhase.CONNECTED && !health.checking && canEdit) { Text("立即检测已用节点 / 候选池") }
@@ -679,6 +684,16 @@ private fun ProxiesScreen(
                 Text("每个应用只能属于一个分组。应用与域名为“或”匹配；应用命中时其 DNS 和数据连接使用相同出口。",
                     color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
             }
+        }
+    }
+    rows.find { it.first == comparingTag }?.let { (tag, name, group) ->
+        val runtime = runtimeGroups[tag]
+        SiteComparisonSheet(tag, name, routing.siteCandidates(tag, runtime),
+            runtime?.selected ?: routing.selections[tag].orEmpty(),
+            (group?.outbound ?: policy.defaultOutbound) == LocalRouting.AUTOMATIC,
+            nodeLabel, onDismiss = { comparingTag = null }) { node ->
+            message = "$name 已使用 ${nodeLabel(node)}"
+            comparingTag = null
         }
     }
     if (showHealth) HealthPolicyEditor(policy.health, busy, error, onDismiss = { if (!busy) showHealth = false }) { updated ->

@@ -6,6 +6,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -51,6 +52,8 @@ static void remove_directory(const char *path) {
 
 typedef struct {
     pthread_mutex_t mutex;
+    pthread_cond_t probed;
+    unsigned probing;
     sbj *settings;
     sbj *config;
     char *requested_action;
@@ -154,6 +157,30 @@ static sbj *cb_test_route(const char *url, bool probe_site, void *user, sb_err *
     return result;
 }
 
+static sbj *cb_probe_candidate(const char *url, const char *group, const char *name,
+                               void *user, sb_err *err) {
+    (void)user;
+    (void)err;
+    if (strcmp(name, "barrier") == 0) {
+        fixture_state *state = user;
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 4;
+        pthread_mutex_lock(&state->mutex);
+        ++state->probing;
+        pthread_cond_broadcast(&state->probed);
+        while (state->probing < 2)
+            if (pthread_cond_timedwait(&state->probed, &state->mutex, &deadline) != 0) break;
+        bool concurrent = state->probing >= 2;
+        pthread_mutex_unlock(&state->mutex);
+        return sbj_bool(concurrent);
+    }
+    CHECK_STR(url, "https://example.com/path");
+    CHECK_STR(group, "Proxy");
+    CHECK_STR(name, "node-a");
+    return sbj_parse_cstr("{\"status\":403,\"elapsed_ms\":123}");
+}
+
 static int cb_request_action(const char *action, void *user, sb_err *err) {
     (void)err;
     fixture_state *state = user;
@@ -174,6 +201,7 @@ static sb_agent_ui_callbacks fixture_callbacks(fixture_state *state) {
         .proxies = cb_proxies,
         .select_proxy = cb_select_proxy,
         .test_route = cb_test_route,
+        .probe_candidate = cb_probe_candidate,
         .request_action = cb_request_action,
         .user = state,
     };
@@ -183,6 +211,7 @@ static sb_agent_ui_callbacks fixture_callbacks(fixture_state *state) {
 static void fixture_state_init(fixture_state *state) {
     memset(state, 0, sizeof *state);
     pthread_mutex_init(&state->mutex, NULL);
+    pthread_cond_init(&state->probed, NULL);
     sb_agent_config_options defaults;
     sb_agent_config_options_init(&defaults);
     state->settings = sb_agent_config_options_to_json(&defaults);
@@ -200,6 +229,7 @@ static void fixture_state_free(fixture_state *state) {
     free(state->tested_url);
     free(state->selected_group);
     free(state->selected_proxy);
+    pthread_cond_destroy(&state->probed);
     pthread_mutex_destroy(&state->mutex);
 }
 
@@ -297,6 +327,14 @@ static ui_response request(client *c, const char *method, const char *path, cons
 
 /* Sends a literal request (no client-side normalisation) and returns the
  * whole raw response. */
+static void *parallel_probe(void *arg) {
+    ui_response r = request(arg, "POST", "/api/proxies/probe",
+        "{\"url\":\"https://example.com/path\",\"group\":\"Proxy\",\"name\":\"barrier\"}");
+    bool passed = r.status == 200 && sbj_as_bool(r.json, false);
+    ui_response_free(&r);
+    return passed ? arg : NULL;
+}
+
 static char *raw_request(uint16_t port, const char *text) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return NULL;
@@ -530,6 +568,33 @@ TEST(agent_ui_contract) {
     CHECK_EQ_INT(route_test.status, 200);
     CHECK(sbj_get_bool(route_test.json, "probe_site", false));
     ui_response_free(&route_test);
+
+    /* Both callbacks must enter before either returns, without blocking
+     * the serial handler lock or sharing a mutable client cookie. */
+    client second = {.port = c.port, .cookie = sb_strdup(c.cookie)};
+    pthread_t thread;
+    REQUIRE(pthread_create(&thread, NULL, parallel_probe, &second) == 0);
+    void *other = NULL;
+    CHECK(parallel_probe(&c) == &c);
+    REQUIRE(pthread_join(thread, &other) == 0);
+    CHECK(other == &second);
+    free(second.cookie);
+
+    ui_response probe = request(&c, "POST", "/api/proxies/probe",
+        "{\"url\":\"https://example.com/path\",\"group\":\"Proxy\",\"name\":\"node-a\"}");
+    CHECK_EQ_INT(probe.status, 200);
+    CHECK_EQ_INT(sbj_get_int(probe.json, "status", 0), 403);
+    ui_response_free(&probe);
+    const char *malformed[] = {
+        "{}", "{\"url\":\"https://example.com\",\"name\":\"node\"}",
+        "{\"url\":\"https://example.com\",\"group\":\"a\\u0000b\",\"name\":\"node\"}",
+        "{\"url\":\"https://example.com\",\"group\":\"a\",\"name\":\"\"}"
+    };
+    for (size_t i = 0; i < sizeof malformed / sizeof *malformed; ++i) {
+        probe = request(&c, "POST", "/api/proxies/probe", malformed[i]);
+        CHECK_EQ_INT(probe.status, 400);
+        ui_response_free(&probe);
+    }
 
     /* Agent UI should reject a route test without a URL. */
     ui_response invalid_route_test = request(&c, "POST", "/api/route-test", "{}");

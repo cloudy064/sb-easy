@@ -202,6 +202,8 @@ class StandaloneRepositoryTest {
         assertEquals(listOf(snapshot.defaultTag to nodes[1]), runtime.selections)
         assertEquals(fixedChoices, repo.routing.value.policy!!.groups.map { it.outbound })
         assertTrue(repo.health.value.warnings.any { it.contains("固定节点") })
+        assertEquals(SwitchOutcome.VERIFIED, repo.health.value.switches.single().outcome)
+        assertEquals(SwitchReason.UNREACHABLE, repo.health.value.switches.single().reason)
         assertFalse(repo.runHealthCycle())
         // Initial A/B, one retry for failed A (shared with the fixed groups), and a selector-level verification.
         assertEquals(4, runtime.probes.size)
@@ -257,6 +259,57 @@ class StandaloneRepositoryTest {
         assertEquals(policy.groups, repository().routing.value.policy!!.groups)
     }
 
+    @Test fun independentSiteComparisonRanksOnlyAllowedCandidatesAndRejectsStaleChoices() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "Local", first + "\n" + second.replace("#Stable", "#Other"), false, 0, false)
+        val initial = repo.routing.value
+        val nodes = initial.availableNodes.filter { it.type == "trojan" }.map { it.tag }
+        val policy = initial.policy!!.withDefaultCandidates(nodes)
+        repo.updateLocalRouting(policy)
+        val group = initial.defaultTag
+        val appliedPolicy = repo.routing.value.policy
+        val runtime = HealthRuntime()
+        runtime.probe = { tag, _ -> if (tag == nodes.first()) 5 else 97 }
+        runtime.siteStatus = { tag -> if (tag == nodes.first()) 403 else 204 }
+        RuntimeBridge.control = runtime
+        VpnRuntimeState.connected(repo.activeConfig())
+        val liveGroup = ProxyGroupSnapshot(group, "selector", true, nodes.first(),
+            (nodes + listOf("direct", "extra")).map { ProxyItemSnapshot(it, "trojan", 0, 0) })
+        RuntimeObservability.updateGroups(listOf(liveGroup))
+        val start = repo.health.value
+        val target = "https://test.example/path"
+        for (invalid in listOf("extra", "direct", LocalRouting.AUTOMATIC)) {
+            assertTrue(runCatching { repo.compareSite(group, target, nodes + invalid) }.isFailure)
+        }
+        assertTrue(runtime.probes.isEmpty())
+        val firstRun = repo.compareSite(group, "$target?token=secret#private", nodes)
+        assertEquals(nodes.last(), firstRun.results.first().tag)
+        assertEquals(403, firstRun.results.last().httpStatus)
+        assertEquals(0, firstRun.results.last().quality!!.score)
+        assertTrue(runtime.probes.all { it.second == target })
+        val secondRun = repo.compareSite(group, target, nodes, firstRun)
+        assertEquals(2, secondRun.results.first().quality!!.samples)
+        val other = repo.compareSite(group, "https://other.example", nodes, secondRun)
+        assertEquals(1, other.results.first().quality!!.samples)
+        assertEquals(6, runtime.siteCalls)
+        assertEquals(start, repo.health.value)
+        assertEquals(listOf(liveGroup), RuntimeObservability.groups.value)
+        assertEquals(appliedPolicy, repo.routing.value.policy)
+        assertTrue(runCatching { repo.selectOutbound(group, nodes.first(), secondRun) }.isFailure)
+        runtime.healthNetwork = HealthNetwork(AccessTransport.WIFI, 2)
+        assertTrue(runCatching { repo.selectOutbound(group, nodes.last(), secondRun) }.isFailure)
+        runtime.incrementGeneration = true
+        assertTrue(runCatching { repo.compareSite(group, target, nodes) }.isFailure)
+        assertTrue(runtime.selections.isEmpty())
+        runtime.incrementGeneration = false
+        val fresh = repo.compareSite(group, target, nodes, secondRun)
+        assertEquals(1, fresh.results.first().quality!!.samples)
+        repo.selectOutbound(group, nodes.last(), fresh)
+        assertEquals(nodes.last(), repo.routing.value.policy!!.defaultOutbound)
+        assertEquals(0, centerCalls)
+    }
+
     @Test fun transientFailureIsRetriedAndFailedVerificationRestoresThePreviousCandidate() = runBlocking {
         val repo = repository()
         repo.switchMode(ClientMode.STANDALONE)
@@ -280,6 +333,8 @@ class StandaloneRepositoryTest {
         assertTrue(repo.runHealthCycle(force = true))
         assertEquals(listOf(group to nodes.last(), group to nodes.first()), runtime.selections)
         assertTrue(repo.health.value.warnings.any { it.contains("已恢复原出口") })
+        assertEquals(SwitchOutcome.RESTORED, repo.health.value.switches.single().outcome)
+        assertEquals(nodes.last(), repo.health.value.switches.single().to)
         assertEquals(nodes.first(), repo.health.value.selected[group])
     }
 
@@ -300,6 +355,7 @@ class StandaloneRepositoryTest {
         VpnRuntimeState.connected(repo.activeConfig())
         assertTrue(repo.runHealthCycle())
         assertEquals(listOf(initial.defaultTag to nodes.last()), runtime.selections)
+        assertEquals(SwitchReason.NETWORK_PREFERENCE, repo.health.value.switches.single().reason)
         assertFalse(repo.runHealthCycle())
         runtime.healthNetwork = null
         assertFalse(repo.runHealthCycle(force = true))
@@ -440,6 +496,12 @@ class StandaloneRepositoryTest {
         var results = emptyMap<String, Int?>()
         var probe: ((String, String) -> Int?)? = null
         var incrementGeneration = false
+        var siteStatus: (String) -> Int = { 204 }
+        var siteCalls = 0
+        override suspend fun probeSite(group: String, tag: String, url: String, timeoutMillis: Int): NodeHealthResult {
+            siteCalls++
+            return probeOutbound(tag, url, timeoutMillis).copy(httpStatus = siteStatus(tag))
+        }
         var generation = 0L
         var failNextApply = false
         var applyCount = 0

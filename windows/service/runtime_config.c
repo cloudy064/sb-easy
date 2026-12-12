@@ -299,7 +299,51 @@ static int adapt_routes(sbj *candidate, const char *host, sbw_error *error) {
     return 0;
 }
 
-static int diagnostic_inbound(sbj *candidate,sbw_runtime_config *out,sbw_error *error) {
+/* A separate username routes only the private probe request. Match BOTH
+ * ingress and username so no system connection or existing proxy user can
+ * hit these rules. Never PUT a selector during a comparison. */
+static void bind_candidate_probes(sbj *candidate, const sbj *groups, sbj *users, sbw_runtime_config *out) {
+    const sbj *nodes = sbj_get(candidate, "outbounds");
+    sbj *rules = sbj_get(sbj_get(candidate, "route"), "rules");
+    unsigned count = 0;
+    for (size_t i = 0; i < sbj_arr_len(groups); ++i) {
+        const sbj *group = sbj_arr_at(groups, i);
+        if (!sbj_get_bool(group, "editable", false) || !sbj_string_is(sbj_get(group, "mode"), "automatic")) continue;
+        const char *id = sbj_get_str(group, "id", "");
+        const char *selector = sbj_get_str(group, "selector", "");
+        const sbj *members = NULL;
+        for (size_t k = 0; k < sbj_arr_len(nodes); ++k) {
+            const sbj *node = sbj_arr_at(nodes, k);
+            if (sbj_string_is(sbj_get(node, "tag"), selector) && sbj_string_is(sbj_get(node, "type"), "selector"))
+                members = sbj_get(node, "outbounds");
+        }
+        /* routing_apply built this selector from the active leaf-node
+         * allowlist. A removed subscription may leave unavailable tags. */
+        const sbj *allowed = sbj_get(group, "automatic_candidates");
+        for (size_t j = 0; j < sbj_arr_len(members) && count < 128; ++j) {
+            const char *tag = sbj_as_str(sbj_arr_at(members, j), "");
+            bool included = false;
+            for (size_t k = 0; k < sbj_arr_len(allowed); ++k)
+                if (sbj_string_is(sbj_arr_at(allowed, k), tag)) included = true;
+            if (!included || !*tag) continue;
+            char username[32];
+            sprintf_s(username, sizeof username, "sb-easy-check-%u", ++count);
+            sbj *user = sbj_object(), *rule = sbj_object();
+            sbj_set_str(user, "username", username);
+            sbj_set_str(user, "password", out->probe_secret);
+            sbj_arr_push(users, user);
+            sbj_set_str(rule, "inbound", SBW_PROBE_INBOUND);
+            sbj_set_str(rule, "auth_user", username);
+            sbj_set_str(rule, "action", "route");
+            sbj_set_str(rule, "outbound", tag);
+            sbj_arr_insert(rules, 0, rule);
+            if (!out->probe_users) out->probe_users = sbj_object();
+            sbj_set_str(sbj_get_or_object(out->probe_users, id), tag, username);
+        }
+    }
+}
+
+static int diagnostic_inbound(sbj *candidate,const sbj *groups,sbw_runtime_config *out,sbw_error *error) {
     sbj *inbounds=sbj_get(candidate,"inbounds");
     if(!inbounds){inbounds=sbj_array();sbj_set(candidate,"inbounds",inbounds);}
     for(size_t i=0;i<sbj_arr_len(inbounds);++i)
@@ -316,7 +360,9 @@ static int diagnostic_inbound(sbj *candidate,sbw_runtime_config *out,sbw_error *
     sbj_set_str(in,"type","http");sbj_set_str(in,"tag",SBW_PROBE_INBOUND);
     sbj_set_str(in,"listen","127.0.0.1");sbj_set_int(in,"listen_port",out->probe_port);
     sbj_set_str(user,"username","sb-easy-probe");sbj_set_str(user,"password",out->probe_secret);
-    sbj_arr_push(users,user);sbj_set(in,"users",users);sbj_arr_push(inbounds,in);return 0;
+    sbj_arr_push(users,user);
+    bind_candidate_probes(candidate, groups, users, out);
+    sbj_set(in,"users",users);sbj_arr_push(inbounds,in);return 0;
 }
 
 static int tailscale_api(sbj *candidate, sbw_runtime_config *out, sbw_error *error) {
@@ -347,6 +393,11 @@ static int tailscale_api(sbj *candidate, sbw_runtime_config *out, sbw_error *err
 
 int sbw_runtime_config_prepare(const char *json, size_t length, const char *server,
                                sbw_runtime_config *out, sbw_error *error) {
+    return sbw_runtime_config_prepare_groups(json, length, server, NULL, out, error);
+}
+
+int sbw_runtime_config_prepare_groups(const char *json, size_t length, const char *server,
+                                      const sbj *groups, sbw_runtime_config *out, sbw_error *error) {
     if (!out || !json || !length || length > 8U * 1024U * 1024U || !server) return fail(error, "RUNTIME_CONFIG_INVALID");
     memset(out, 0, sizeof(*out));
     sbj *candidate = sbw_json_parse(json, length, 40, NULL);
@@ -368,7 +419,7 @@ int sbw_runtime_config_prepare(const char *json, size_t length, const char *serv
     /* Capture stderr through the service's bounded, redacting collector. */
     sbj *log = sbj_object(); sbj_set_str(log, "level", "debug"); sbj_set_bool(log, "timestamp", true); sbj_set(candidate, "log", log);
     if (adapt_endpoints(candidate, error) != 0 || adapt_inbounds(candidate, out, error) != 0 || adapt_routes(candidate, host, error) != 0 ||
-        choose_local_api(out, error) != 0 || diagnostic_inbound(candidate,out,error) != 0 ||
+        choose_local_api(out, error) != 0 || diagnostic_inbound(candidate,groups,out,error) != 0 ||
         tailscale_api(candidate, out, error) != 0) goto done;
     char controller[32];
     (void)sprintf_s(controller, sizeof(controller), "127.0.0.1:%u", out->port);
@@ -401,6 +452,7 @@ done:
 void sbw_runtime_config_free(sbw_runtime_config *config) {
     if (!config) return;
     sbw_secret_free(config->json); sbw_secret_free(config->secret); sbw_secret_free(config->probe_secret);
+    sbj_free(config->probe_users);
     sbw_secret_free(config->tailscale_secret); free(config->interface_name);
     memset(config, 0, sizeof(*config));
 }

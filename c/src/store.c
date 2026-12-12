@@ -858,10 +858,8 @@ static int type_error(sb_err *err, const char *want, const sbj *got) {
 /* value(key, default) for strings; *out is borrowed. */
 static int jv_str(const sbj *obj, const char *key, const char *def, const char **out, sb_err *err) {
     const sbj *v = sbj_get(obj, key);
-    if (!v) {
-        *out = def;
-        return 0;
-    }
+    *out = def;
+    if (!v) return 0;
     if (!sbj_is_string(v)) return type_error(err, "string", v);
     *out = v->v.str.ptr;
     return 0;

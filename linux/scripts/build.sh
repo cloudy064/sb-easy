@@ -9,6 +9,5 @@ cmake -S "$repo_dir/linux" -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDe
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DSB_EASY_SINGBOX_BRIDGE_LIBRARY="$core_dir/libsb_easy_singbox.a" \
     -DSB_EASY_SINGBOX_BRIDGE_INCLUDE_DIR="$core_dir" "${@:3}"
-cmake --build "$build_dir" --parallel "${SBL_BUILD_JOBS:-4}" --target \
-    sb-easy-desktop sb-easy-tunnel linux_core_test linux_service_test linux_keyring_test \
-    linux_system_proxy_test linux_controller_test linux_tun_test linux_ui_smoke
+# CMake includes desktop tests by default and excludes unrelated core targets.
+cmake --build "$build_dir" --parallel "${SBL_BUILD_JOBS:-4}"

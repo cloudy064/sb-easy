@@ -115,7 +115,9 @@ try {
     foreach ($folder in @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('CommonPrograms'))) {
         if (Test-Path -LiteralPath (Join-Path $folder 'sb-easy.lnk')) { throw 'Uninstall left a shortcut behind.' }
     }
-    if (Get-ItemPropertyValue -LiteralPath 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'sb-easy' -ErrorAction SilentlyContinue) {
+    # A successful uninstall removes the value. Reading it by name can throw
+    # when absent, and a leftover empty value must also fail this check.
+    if ((Get-Item -LiteralPath 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run').GetValueNames() -contains 'sb-easy') {
         throw 'Uninstall left the tray logon entry behind.'
     }
     if (-not (Test-Path -LiteralPath $marker)) { throw 'Uninstall deleted retained device data.' }

@@ -137,6 +137,9 @@
           "embed": false
         },
         {
+          "sdk": "UIKit.framework"
+        },
+        {
           "sdk": "Network.framework"
         },
         {
@@ -349,6 +352,9 @@
         {
           "framework": "Vendor/Libbox.xcframework",
           "embed": false
+        },
+        {
+          "sdk": "UIKit.framework"
         },
         {
           "sdk": "Network.framework"

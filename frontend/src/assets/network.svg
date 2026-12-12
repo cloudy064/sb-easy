@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 400 320" fill="none">
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2=".8">
+      <stop stop-color="white"/><stop offset="1" stop-color="#b7d8ff"/>
+    </linearGradient>
+    <linearGradient id="face">
+      <stop stop-color="#c1dcff"/><stop offset=".48" stop-color="#85b5ff"/><stop offset=".52" stop-color="#618aff"/><stop offset="1" stop-color="#3159dc"/>
+    </linearGradient>
+    <linearGradient id="base">
+      <stop stop-color="#6c9bff"/><stop offset=".5" stop-color="#445de7"/><stop offset="1" stop-color="#1737bd"/>
+    </linearGradient>
+    <radialGradient id="shine"><stop stop-color="#82f4ff" stop-opacity=".85"/><stop offset="1" stop-color="#71cfff" stop-opacity="0"/></radialGradient>
+    <pattern id="mesh" width="64" height="32" patternUnits="userSpaceOnUse">
+      <path d="M0 0 64 32M0 32 64 0" stroke="#e2f2ff" stroke-width=".8" opacity=".24"/>
+      <circle r="1.6" cx="32" cy="16" fill="#deebff" opacity=".45"/>
+    </pattern>
+    <g id="layer">
+      <path d="M-98 0v24q0 6 9 11l75 38q14 6 28 0l75-38q9-5 9-11V0" fill="url(#face)" stroke="#b6d9ff" stroke-width="1.6"/>
+      <path d="M-89-10-14-48q14-7 28 0l75 38q18 10 0 20L14 48q-14 7-28 0l-75-38q-18-10 0-20Z" fill="url(#top)" stroke="white" stroke-width="2.2"/>
+      <path d="m-72 34 42 21" stroke="#3d61d8" stroke-width="7" stroke-linecap="round"/>
+      <path d="m-71 33.5 23 11.5" stroke="#89ffff" stroke-width="3.5" stroke-linecap="round"/>
+      <path d="m39 51 .1 0M50 45.5h.1M61 40h.1" stroke="#dbf7ff" stroke-width="5.5" stroke-linecap="round"/>
+    </g>
+    <g id="point">
+      <circle r="26" fill="url(#shine)"/><circle r="11" fill="#94e7ff" fill-opacity=".42" stroke="white" stroke-opacity=".65"/><circle r="5" fill="white"/>
+    </g>
+  </defs>
+  <rect width="400" height="320" fill="url(#mesh)"/>
+  <ellipse cx="206" cy="207" rx="178" ry="115" fill="url(#shine)"/>
+  <g stroke="#b1e9ff" stroke-width="2.8" stroke-linejoin="round">
+    <path d="m197 181-70 35H78l-78 39m216-47 78 39h46l60 30M218 160l87-44V92l95-47M183 160 61 99V64L0 34"/>
+    <path d="M0 194l65-32 115 57m220-19-49-25-99 50M82 320l103-52v-39" stroke-dasharray="5 6" opacity=".7"/>
+  </g>
+  <use xlink:href="#point" x="78" y="216"/><use xlink:href="#point" x="305" y="92"/><use xlink:href="#point" x="340" y="247"/>
+  <use xlink:href="#point" x="61" y="64"/>
+  <path d="M104 215v9q0 6 9 11l82 42q13 6 26 0l82-42q10-5 10-11v-9" fill="url(#base)"/>
+  <path d="M113 205l82-41q13-7 26 0l82 41q19 10 0 20l-82 41q-13 7-26 0l-82-41q-19-10 0-20Z" fill="#527bf0" stroke="#8ae8ff" stroke-width="2"/>
+  <use xlink:href="#layer" x="208" y="171"/>
+  <use xlink:href="#layer" x="208" y="129"/>
+  <use xlink:href="#layer" x="208" y="87"/>
+  <g transform="matrix(1 .5 -1 .5 208 87)">
+    <rect x="-31" y="-31" width="62" height="62" rx="16" fill="#3463ee"/>
+    <path d="M14-15H-7a8 8 0 0 0 0 17h3M-14 15H7A8 8 0 0 0 7-2H4" stroke="white" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <path d="M124 39v12m-6-6h12M350 128v16m-8-8h16M269 269v14m-7-7h14" stroke="white" stroke-width="2" opacity=".75"/>
+</svg>

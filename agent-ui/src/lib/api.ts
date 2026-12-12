@@ -31,3 +31,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   return body as T
 }
+
+export function parseObject(text: string) {
+  const value = JSON.parse(text)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请输入 JSON 对象')
+  return value
+}

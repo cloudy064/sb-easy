@@ -11,12 +11,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ManagedTransportPolicyTest {
-    @Test fun onlyExplicitLiteralLocalHttpIsAllowedAndEnrollmentResponseCannotMoveCredentials() {
-        for (server in listOf("http://127.0.0.1:80", "http://10.2.3.4", "http://172.16.0.1", "http://192.168.1.1", "http://[::1]", "http://[fd01::1234]")) {
+    @Test fun onlyExplicitHttpIsAllowedAndEnrollmentResponseCannotMoveCredentials() {
+        for (server in listOf("http://127.0.0.1:80", "http://10.2.3.4", "http://172.16.0.1", "http://192.168.1.1", "http://[::1]", "http://[fd01::1234]", "http://panel.example:8080", "http://203.0.113.1")) {
             assertThrows(IllegalArgumentException::class.java) { ManagedTransportPolicy.normalizeServer(server) }
             assertTrue(server, ManagedTransportPolicy.canAllowLocalHttp(server))
         }
-        for (server in listOf("http://localhost", "http://local.test", "http://8.8.8.8", "http://169.254.169.254", "http://172.32.0.1", "http://[fe80::1]", "http://[2001:db8::1]", "http://127.1", "http://2130706433", "http://0177.0.0.1")) {
+        for (server in listOf("ftp://panel.example", "http://user@panel.example", "http://panel.example?key=test")) {
             assertFalse(server, ManagedTransportPolicy.canAllowLocalHttp(server))
         }
         for (server in listOf("https://user@panel.example", "https://@panel.example", "https://panel.example?token=secret", "https://panel.example#secret", "https://panel.example\\@other.example", "https://panel.example/a\nb")) {

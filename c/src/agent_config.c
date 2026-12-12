@@ -1,10 +1,7 @@
 #include "sb/agent_config.h"
 
-#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "sb/atomic_file.h"
 
 void sb_agent_config_redact(sbj *config) {
     if (sbj_is_array(config)) {
@@ -493,18 +490,4 @@ int sb_agent_config_options_load(const char *path, const sb_agent_config_options
         return sb_fail(err, SB_ERR_VALIDATION, "invalid agent settings %s: %s", path,
                        inner.msg);
     return 0;
-}
-
-int sb_agent_config_options_save(const char *path, const sb_agent_config_options *options,
-                                 sb_err *err) {
-    sbj *value = sb_agent_config_options_to_json(options);
-    char *text = sbj_dump(value, 2);
-    sbj_free(value);
-    sb_buf buf = {0};
-    sb_buf_puts(&buf, text);
-    sb_buf_putc(&buf, '\n');
-    free(text);
-    int rc = sb_atomic_replace_file(path, buf.p, buf.len, NULL, NULL, err);
-    sb_buf_free(&buf);
-    return rc;
 }

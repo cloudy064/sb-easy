@@ -44,7 +44,7 @@ class StandaloneRepositoryTest {
     }
     @After fun cleanup() { RuntimeBridge.validator = null; RuntimeBridge.control = null; VpnRuntimeState.disconnected() }
 
-    @Test fun managedHttpAuthorizationIsExplicitLocalAndStoredOnlyWithEnrollment() = runBlocking {
+    @Test fun managedHttpAuthorizationIsExplicitAndStoredOnlyWithEnrollment() = runBlocking {
         credentialStore.value = enrollment.copy(server = "http://192.168.20.1:51821")
         val repo = repository()
         assertFalse(repo.state.value.enrollment!!.allowInsecureLocalHttp)
@@ -53,7 +53,8 @@ class StandaloneRepositoryTest {
         repo.allowManagedLocalHttp(false)
         assertFalse(credentialStore.value!!.allowInsecureLocalHttp)
         credentialStore.value = enrollment.copy(server = "http://public.example")
-        assertTrue(runCatching { repository().allowManagedLocalHttp(true) }.isFailure)
+        repository().allowManagedLocalHttp(true)
+        assertTrue(credentialStore.value!!.allowInsecureLocalHttp)
         credentialStore.value = enrollment.copy(server = "http://192.168.20.1:51821")
         val independent = repository(); independent.switchMode(ClientMode.STANDALONE)
         assertTrue(runCatching { independent.allowManagedLocalHttp(true) }.isFailure)

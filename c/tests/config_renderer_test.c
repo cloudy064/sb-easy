@@ -104,6 +104,7 @@ TEST(duplicate_proxy_tags_receive_deterministic_suffixes) {
     REQUIRE(outbounds != NULL);
     CHECK_STR(at_str(outbounds, "0.tag"), "hk");
     CHECK_STR(at_str(outbounds, "1.tag"), "hk #2");
+    CHECK(at_json(outbounds, "2.outbounds", "[\"hk\",\"hk #2\"]"));
     sbj_free(outbounds);
     sb_proxy_node_free(&nodes[0]);
     sb_proxy_node_free(&nodes[1]);

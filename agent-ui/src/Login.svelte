@@ -1,14 +1,19 @@
 <script lang="ts">
+  import Brand from './Brand.svelte'
+  import Icon from './Icon.svelte'
+  import Relay from './Relay.svelte'
   import { api } from './lib/api'
 
   export let onAuthenticated: () => void
 
   let username = 'admin'
   let password = ''
+  let reveal = false
   let busy = false
   let error = ''
 
   async function submit() {
+    if (busy) return
     busy = true
     error = ''
     try {
@@ -29,20 +34,32 @@
 <main class="login-page">
   <section class="login-shell">
     <div class="login-intro">
-      <div class="brand"><span class="brand-mark">SB</span><div><b>sb-easy</b><small>Agent Console</small></div></div>
+      <Brand/>
+      <Relay/>
       <div>
-        <p class="eyebrow">LOCAL CONTROL</p>
-        <h1>管理这台设备的代理服务</h1>
-        <p>UI 是独立静态应用；凭据和运行数据只与当前 Agent 通信。</p>
+        <h2>本地控制台</h2>
+        <p>查看实时流量，切换代理节点，管理当前设备的网络配置。</p>
       </div>
-      <span class="local-state"><i></i>本地服务已连接</span>
     </div>
     <form class="login-form" on:submit|preventDefault={submit}>
-      <div><p class="eyebrow">WELCOME BACK</p><h2>登录控制台</h2><p>输入本地管理凭据继续。</p></div>
-      <label>用户名<input bind:value={username} autocomplete="username" required /></label>
-      <label>密码<input bind:value={password} type="password" autocomplete="current-password" required /></label>
-      <button class="primary wide" class:busy disabled={busy}>{busy ? '正在验证…' : '登录'}</button>
-      <div class="form-error" role="alert">{error}</div>
+      <div class="mobile-brand"><Brand/></div>
+      <div class="login-heading">
+        <h1>登录控制台</h1>
+        <p>请使用这台设备的本地管理账号。</p>
+      </div>
+      <label>用户名
+        <span class="field"><Icon name="user"/><input bind:value={username} autocomplete="username" required /></span>
+      </label>
+      <label>密码
+        <span class="field">
+          <Icon name="lock"/>
+          <input value={password} on:input={(event) => password = event.currentTarget.value}
+            type={reveal ? 'text' : 'password'} autocomplete="current-password" placeholder="输入管理密码" required />
+          <button type="button" class="icon" aria-label={reveal ? '隐藏密码' : '显示密码'} on:click={() => reveal = !reveal}><Icon name={reveal ? 'hidden' : 'eye'}/></button>
+        </span>
+      </label>
+      {#if error}<div class="error" role="alert">{error}</div>{/if}
+      <button class="primary" disabled={busy}>{busy ? '正在验证…' : '登录'} <Icon name="arrow" size={17}/></button>
     </form>
   </section>
 </main>

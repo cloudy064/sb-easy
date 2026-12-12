@@ -64,11 +64,17 @@ static int64_t next_version(int64_t previous) {
     int64_t ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
     return ms > previous ? ms : previous + 1;
 }
-static int valid_object(const sbj *value, const char *name, sb_err *err) {
-    if (!sbj_is_object(value)) return sb_fail(err, SB_ERR_VALIDATION, "%s must be a JSON object", name);
-    if (sbj_validate_utf8(value, err) != 0) return -1;
-    char *text = sbj_dump(value, -1); bool bounded = strlen(text) <= CONFIG_SYNC_LIMIT; free(text);
-    return bounded ? 0 : sb_fail(err, SB_ERR_VALIDATION, "%s exceeds 1 MiB", name);
+static char *serialize_object(const sbj *value, const char *name, sb_err *err) {
+    if (!sbj_is_object(value)) {
+        sb_fail(err, SB_ERR_VALIDATION, "%s must be a JSON object", name);
+        return NULL;
+    }
+    if (sbj_validate_utf8(value, err) != 0) return NULL;
+    char *text = sbj_dump(value, -1);
+    if (strlen(text) <= CONFIG_SYNC_LIMIT) return text;
+    free(text);
+    sb_fail(err, SB_ERR_VALIDATION, "%s exceeds 1 MiB", name);
+    return NULL;
 }
 static sbj *state_locked(sqlite3 *db, const char *host_id, const sbj *base,
                           int64_t source_version, sb_err *err) {
@@ -96,44 +102,54 @@ static int snapshot_locked(sqlite3 *db, int64_t version, sb_err *err) {
 
 sbj *sb_config_sync_get(sb_database *database, const char *host_id, const sbj *base,
                         const sbj *legacy, int64_t source_version, sb_err *err) {
-    if (valid_object(base, "Base configuration", err) != 0) return NULL;
-    sbj *patch = legacy ? sb_config_merge_diff(base, legacy) : sbj_object();
-    sbj *roundtrip = sb_config_merge_patch(base, patch);
-    if (legacy && !sbj_equal(roundtrip, legacy)) {
-        sbj_free(roundtrip); sbj_free(patch);
-        sb_fail(err, SB_ERR_CONFLICT, "Legacy configuration contains literal null members that cannot be migrated losslessly"); return NULL;
+    char *base_text = serialize_object(base, "Base configuration", err);
+    if (!base_text) return NULL;
+    char *fingerprint = sb_config_etag("", base_text, ""); free(base_text);
+    if (!fingerprint) { sb_fail(err, SB_ERR_GENERIC, "Base configuration hash failed"); return NULL; }
+    char *text = NULL;
+    if (legacy && !sbj_equal(base, legacy)) {
+        sbj *patch = sb_config_merge_diff(base, legacy);
+        sbj *roundtrip = sb_config_merge_patch(base, patch);
+        if (!sbj_equal(roundtrip, legacy)) {
+            sbj_free(roundtrip); sbj_free(patch); free(fingerprint);
+            sb_fail(err, SB_ERR_CONFLICT, "Legacy configuration contains literal null members that cannot be migrated losslessly"); return NULL;
+        }
+        sbj_free(roundtrip);
+        text = sbj_dump(patch, -1); sbj_free(patch);
     }
-    sbj_free(roundtrip);
-    char *text = sbj_dump(patch, -1); bool changed = sbj_obj_len(patch) > 0; sbj_free(patch);
-    char *base_text = sbj_dump(base, -1), *fingerprint = sb_config_etag("", base_text, ""); free(base_text);
-    if (!fingerprint) { free(text); sb_fail(err, SB_ERR_GENERIC, "Base configuration hash failed"); return NULL; }
     sbj *result = NULL; sqlite3 *db = sb_database_handle(database); sb_database_lock(database);
     if (sbq_begin(db, err) != 0) goto done;
     if (snapshot_locked(db, source_version, err) != 0) goto rollback;
-    sqlite3_stmt *st = sbq_prepare(db, "INSERT OR IGNORE INTO device_config_sync(host_id,patch_version,patch) VALUES(?,?,?)", err);
-    if (!st) goto rollback;
-    sbq_bind_text(st, 1, host_id); sbq_bind_int(st, 2, changed ? next_version(source_version) : 0); sbq_bind_text(st, 3, text);
-    int rc = sbq_step_done(st, err); sqlite3_finalize(st); if (rc != 0) goto rollback;
-    /* Runtime/platform inputs (for example an expiring WireGuard peer) can
+    /* Runtime/platform inputs and renderer upgrades can
      * change rendered content without a SQL update. Advance the clock once
      * when this device observes such a change. SQL-triggered fanout already
      * advanced it and must not be advanced again for each device. */
-    st = sbq_prepare(db, "SELECT base_fingerprint,base_seen_version FROM device_config_sync WHERE host_id=?", err);
+    sqlite3_stmt *st = sbq_prepare(db, "SELECT base_fingerprint,base_seen_version FROM device_config_sync WHERE host_id=?", err);
     if (!st) goto rollback;
     sbq_bind_text(st, 1, host_id); int row = sbq_step_row(st, err);
     const char *previous = row == 1 ? (const char *)sqlite3_column_text(st, 0) : "";
-    bool untracked_change = row == 1 && *previous && strcmp(previous, fingerprint) != 0 && sbq_int(st, 1) == source_version;
+    bool same_version = row == 1 && sbq_int(st, 1) == source_version;
+    bool same_base = strcmp(previous, fingerprint) == 0;
+    bool untracked_change = same_version && *previous && !same_base;
     sqlite3_finalize(st); if (row < 0) goto rollback;
     if (untracked_change) {
         source_version = next_version(source_version);
         st = sbq_prepare(db, "UPDATE config_sync_clock SET version=? WHERE id=1", err);
         if (!st) goto rollback;
-        sbq_bind_int(st, 1, source_version); rc = sbq_step_done(st, err); sqlite3_finalize(st); if (rc != 0) goto rollback;
+        sbq_bind_int(st, 1, source_version); int rc = sbq_step_done(st, err); sqlite3_finalize(st); if (rc != 0) goto rollback;
     }
-    st = sbq_prepare(db, "UPDATE device_config_sync SET base_fingerprint=?,base_seen_version=? WHERE host_id=?", err);
-    if (!st) goto rollback;
-    sbq_bind_text(st, 1, fingerprint); sbq_bind_int(st, 2, source_version); sbq_bind_text(st, 3, host_id);
-    rc = sbq_step_done(st, err); sqlite3_finalize(st); if (rc != 0) goto rollback;
+    if (!same_version || !same_base) {
+        st = sbq_prepare(db, row ?
+            "UPDATE device_config_sync SET base_fingerprint=?,base_seen_version=? WHERE host_id=?" :
+            "INSERT INTO device_config_sync(base_fingerprint,base_seen_version,host_id,patch_version,patch) VALUES(?,?,?,?,?)", err);
+        if (!st) goto rollback;
+        sbq_bind_text(st, 1, fingerprint); sbq_bind_int(st, 2, source_version); sbq_bind_text(st, 3, host_id);
+        if (!row) {
+            sbq_bind_int(st, 4, text ? next_version(source_version) : 0);
+            sbq_bind_text(st, 5, text ? text : "{}");
+        }
+        int rc = sbq_step_done(st, err); sqlite3_finalize(st); if (rc != 0) goto rollback;
+    }
     result = state_locked(db, host_id, base, source_version, err);
     if (!result || sbq_commit(db, err) != 0) { sbj_free(result); result = NULL; goto rollback; }
     goto done;
@@ -145,11 +161,14 @@ sbj *sb_config_sync_put(sb_database *database, const char *host_id, const sbj *b
                         int64_t source_version, int64_t expected_base_version,
                         int64_t expected_patch_version, const sbj *patch,
                         const sbj *agent_settings, sb_err *err) {
-    if (valid_object(patch, "Patch", err) != 0 || valid_object(agent_settings, "Agent settings", err) != 0) return NULL;
+    char *patch_text = serialize_object(patch, "Patch", err);
+    if (!patch_text) return NULL;
+    char *settings_text = serialize_object(agent_settings, "Agent settings", err);
+    if (!settings_text) { free(patch_text); return NULL; }
     if (source_version != expected_base_version || expected_patch_version < 0 || expected_patch_version == INT64_MAX) {
+        free(patch_text); free(settings_text);
         sb_fail(err, SB_ERR_CONFLICT, "Configuration version changed; fetch before saving"); return NULL;
     }
-    char *patch_text = sbj_dump(patch, -1), *settings_text = sbj_dump(agent_settings, -1);
     sbj *result = NULL; sqlite3 *db = sb_database_handle(database); sb_database_lock(database);
     if (sbq_begin(db, err) != 0) goto done;
     if (snapshot_locked(db, source_version, err) != 0) goto rollback;

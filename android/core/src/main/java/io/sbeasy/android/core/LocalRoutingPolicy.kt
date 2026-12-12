@@ -406,7 +406,7 @@ object LocalRouting {
             dnsRules.put(JSONObject().put("domain", JSONArray(listOf(controlHost)))
                 .put("action", "route").put("server", directDns))
         }
-        // Preserve centrally provisioned DNS routing to WireGuard/private-network DNS servers.
+        // Preserve centrally provisioned DNS routing to private-network DNS servers.
         val endpointDns = objects(servers).filter { it.optString("detour") in endpointTags }.map { it.optString("tag") }.toSet()
         objects(dns.optJSONArray("rules")).filter { it.optString("server") in endpointDns }.forEach(dnsRules::put)
         policy.groups.forEach { group ->

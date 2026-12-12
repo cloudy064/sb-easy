@@ -87,6 +87,9 @@ void sb_http_route(sb_http_server *srv, const char *methods, const char *pattern
 
 /* Response helpers (take ownership of `body`). */
 void sb_resp_json(sb_http_resp *resp, int status, sbj *body);
+void sb_resp_success(sb_http_resp *resp);
+/* Map legacy renderer JSON errors to a bad request. Always returns -1. */
+int sb_http_json_failure(sb_err *err);
 void sb_resp_error(sb_http_resp *resp, int status, const char *message);
 void sb_resp_text(sb_http_resp *resp, int status, const char *content_type, char *body, size_t len);
 void sb_resp_header(sb_http_resp *resp, const char *name, const char *value);
@@ -203,10 +206,8 @@ sbj *sb_http_normalize_diagnostic_report(const sbj *body, sb_err *err);
 void sb_http_telemetry_put(sb_http_server *srv, const char *host_id, sbj *telemetry);
 sbj *sb_http_telemetry_get(sb_http_server *srv, const char *host_id); /* clone */
 sbj *sb_http_log_lines(sb_http_server *srv); /* JSON array of strings (clone) */
-/* Canonical base + device patch state, also used by the self supervisor and
- * full-config download so their rendered output agrees with device preview. */
-sbj *sb_http_host_config_state(sb_http_server *srv, sb_host *host, bool provision,
-                                const sbj *write, sb_err *err);
+/* Owned effective configuration for the center's self host. */
+sbj *sb_http_self_config(sb_http_server *srv, sb_host *host, sb_err *err);
 
 /* Route group registration (each implemented in its own file). */
 void sb_http_register_admin_routes(sb_http_server *srv);

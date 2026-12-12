@@ -11,7 +11,6 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,7 +20,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,26 +41,18 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -73,8 +64,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -118,7 +111,6 @@ import io.sbeasy.android.core.RouteTestResult
 import io.sbeasy.android.core.RuntimeLog
 import io.sbeasy.android.core.RuntimeObservability
 import io.sbeasy.android.core.SyncPhase
-import io.sbeasy.android.core.TrafficSnapshot
 import io.sbeasy.android.core.VpnPhase
 import io.sbeasy.android.core.VpnRuntimeState
 import io.sbeasy.android.libbox.SbEasyVpnService
@@ -157,10 +149,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ClientDiagnostics.info("MainActivity", "activity created app=${BuildConfig.VERSION_NAME}")
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
+        enableEdgeToEdge()
         acceptEnrollmentIntent(intent)
         setContent {
             SbEasyApp(
@@ -298,19 +287,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val Background = Color(0xFF090E13)
-private val SurfaceColor = Color(0xFF111920)
-private val SurfaceRaised = Color(0xFF172129)
-private val Ink = Color(0xFFEAF4F0)
-private val Muted = Color(0xFF8FA39B)
-private val Line = Color(0xFF26343A)
-private val Accent = Color(0xFF43D7A3)
-private val AccentDark = Color(0xFF83E9C5)
-private val AccentSoft = Color(0xFF16362E)
-private val Danger = Color(0xFFFF7D83)
-private val Warn = Color(0xFFFFC875)
-private val CodeBackground = Color(0xFF060A0E)
-
 @Composable
 private fun SbEasyApp(
     initialEnrollmentUri: String?,
@@ -322,19 +298,12 @@ private fun SbEasyApp(
 ) {
     val control by CoreGraph.repository.state.collectAsStateWithLifecycle()
     val vpn by VpnRuntimeState.state.collectAsStateWithLifecycle()
-    val traffic by RuntimeObservability.traffic.collectAsStateWithLifecycle()
-    val groups by RuntimeObservability.groups.collectAsStateWithLifecycle()
-    val connections by RuntimeObservability.connections.collectAsStateWithLifecycle()
-    val domainRoutes by RuntimeObservability.domainRoutes.collectAsStateWithLifecycle()
-    val logs by RuntimeObservability.logs.collectAsStateWithLifecycle()
-    val diagnosticLogs by ClientDiagnostics.entries.collectAsStateWithLifecycle()
-    val routing by CoreGraph.repository.routing.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableStateOf(Destination.Home) }
     var actionError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(control.mode) {
-        if (control.mode == ClientMode.STANDALONE && control.config == null) selectedTab = 2
+        if (control.mode == ClientMode.STANDALONE && control.config == null) selectedTab = Destination.Feeds
     }
     LaunchedEffect(control.enrollment?.hostId) {
         if (control.enrollment != null && vpn.phase != VpnPhase.CONNECTED) {
@@ -342,21 +311,10 @@ private fun SbEasyApp(
         }
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Accent,
-            secondary = Accent,
-            background = Background,
-            surface = SurfaceColor,
-            error = Danger,
-            onPrimary = Color.White,
-            onBackground = Ink,
-            onSurface = Ink,
-        ),
-    ) {
+    ClientTheme {
         Surface(
             color = Background,
-            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
+            modifier = Modifier.fillMaxSize().background(Background).windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
         ) {
             if (control.mode == ClientMode.MANAGED && control.enrollment == null) {
                 EnrollmentScreen(
@@ -382,120 +340,21 @@ private fun SbEasyApp(
                 return@Surface
             }
 
-            AppShell(
-                selectedTab = selectedTab,
-                onSelectTab = { selectedTab = it },
-                header = { AppHeader(control, vpn.phase) },
-            ) {
+            val navigate: (Destination) -> Unit = { selectedTab = it }
+            AppShell(selectedTab, navigate, control, vpn.phase) {
                 when (selectedTab) {
-                    0 -> HomeScreen(control, vpn.phase, vpn.detail, vpn.error, traffic, groups, routing, onConnect, onDisconnect)
-                    1 -> ProxiesScreen(groups, routing, vpn.phase)
-                    2 -> SubscriptionsScreen(control.mode, vpn.phase)
-                    3 -> ToolsScreen(control.config, connections.size, domainRoutes, logs, diagnosticLogs, vpn.phase, vpn.coreVersion)
-                    else -> SettingsScreen(control, vpn.coreVersion, vpn.phase, onDisconnect)
-                }
-            }
-        }
-    }
-}
-
-private val destinations = listOf("总览", "代理", "订阅", "诊断", "设置")
-
-@Composable
-private fun AppShell(
-    selectedTab: Int,
-    onSelectTab: (Int) -> Unit,
-    header: @Composable () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth >= 720.dp) {
-            Row(Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier.width(190.dp).fillMaxHeight().background(SurfaceColor).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("SB / EASY", color = AccentDark, fontWeight = FontWeight.Black, fontSize = 15.sp, modifier = Modifier.padding(12.dp))
-                    destinations.forEachIndexed { index, label ->
-                        Text(
-                            label,
-                            color = if (selectedTab == index) AccentDark else Muted,
-                            fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selectedTab == index) AccentSoft else Color.Transparent)
-                                .clickable { onSelectTab(index) }
-                                .padding(horizontal = 14.dp, vertical = 13.dp),
-                        )
+                    Destination.Home -> ConnectionHome(control, vpn, navigate, onConnect, onDisconnect)
+                    Destination.Proxies -> {
+                        val groups by RuntimeObservability.groups.collectAsStateWithLifecycle()
+                        val routing by CoreGraph.repository.routing.collectAsStateWithLifecycle()
+                        ProxiesScreen(groups, routing, vpn.phase, control.mode)
                     }
-                }
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    header()
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                        Box(Modifier.widthIn(max = 960.dp).fillMaxWidth().fillMaxHeight()) { content() }
-                    }
-                }
-            }
-        } else {
-            Scaffold(
-                containerColor = Background,
-                topBar = header,
-                bottomBar = { CompactNavigation(selectedTab, onSelectTab) },
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            ) { padding ->
-                Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.widthIn(max = 960.dp).fillMaxWidth().fillMaxHeight()) { content() }
+                    Destination.Feeds -> SubscriptionsScreen(control.mode, vpn.phase)
+                    Destination.Tools -> ToolsScreen(control.config, vpn.phase, vpn.coreVersion)
+                    Destination.Settings -> SettingsScreen(control, vpn.coreVersion, vpn.phase, onDisconnect)
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun CompactNavigation(selectedTab: Int, onSelectTab: (Int) -> Unit) {
-    NavigationBar(containerColor = SurfaceColor, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
-        destinations.forEachIndexed { index, label ->
-            NavigationBarItem(
-                selected = selectedTab == index,
-                onClick = { onSelectTab(index) },
-                icon = {
-                    Box(
-                        Modifier
-                            .size(if (selectedTab == index) 7.dp else 5.dp)
-                            .clip(CircleShape)
-                            .background(if (selectedTab == index) Accent else Muted),
-                    )
-                },
-                label = { Text(label, fontSize = 11.sp) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = Accent,
-                    selectedTextColor = AccentDark,
-                    indicatorColor = AccentSoft,
-                    unselectedIconColor = Muted,
-                    unselectedTextColor = Muted,
-                ),
-            )
-        }
-    }
-}
-
-@Composable
-private fun AppHeader(control: ControlPlaneSnapshot, vpnPhase: VpnPhase) {
-    Row(
-        modifier = Modifier.fillMaxWidth().background(SurfaceColor).padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Accent),
-            contentAlignment = Alignment.Center,
-        ) { Text("S", color = Color.White, fontWeight = FontWeight.Black, fontSize = 18.sp) }
-        Column(Modifier.padding(start = 10.dp)) {
-            Text("sb-easy", color = Ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text(if (control.mode == ClientMode.STANDALONE) "独立模式 · 本机订阅" else control.enrollment?.hostName.orEmpty(), color = Muted, fontSize = 11.sp)
-        }
-        Spacer(Modifier.weight(1f))
-        StatusChip(vpnPhase == VpnPhase.CONNECTED, if (vpnPhase == VpnPhase.CONNECTED) "已连接" else "未连接")
     }
 }
 
@@ -512,8 +371,7 @@ private fun EnrollmentScreen(
     error: String?,
 ) {
     var value by remember { mutableStateOf("") }
-    var allowLocalHttp by remember(value) { mutableStateOf(false) }
-    val localHttp = remember(value) { runCatching { EnrollmentUriParser.inspect(value).first.startsWith("http://") }.getOrDefault(false) }
+    val httpServer = remember(value) { runCatching { EnrollmentUriParser.inspect(value).first }.getOrNull()?.takeIf { it.startsWith("http://") } }
     var scanError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(initialUri) {
         if (!initialUri.isNullOrBlank()) {
@@ -521,158 +379,83 @@ private fun EnrollmentScreen(
             onConsumed()
         }
     }
+    val accept: (String) -> Unit = { value = it; scanError = null }
+    val report: (String) -> Unit = { scanError = it }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().fillMaxHeight().verticalScroll(rememberScrollState()).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.widthIn(max = 540.dp).fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Spacer(Modifier.height(38.dp))
-            Box(Modifier.size(68.dp).clip(RoundedCornerShape(22.dp)).background(Accent), contentAlignment = Alignment.Center) {
-                Text("S", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Black)
+            Wordmark()
+            Column(Modifier.padding(top = 12.dp)) {
+                Text("添加这台设备", color = Ink, fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold)
+                Text("扫描管理中心的一次性二维码，或导入自己的订阅。", color = Muted,
+                    fontSize = 14.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 6.dp))
             }
-            Text("连接到 sb-easy", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 22.dp))
-            Text("扫描管理端生成的一次性二维码，把这台手机加入你的代理网络。", color = Muted, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 8.dp))
-            Spacer(Modifier.height(28.dp))
             AppCard {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("连接管理中心", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        onClick = { onScan({ value = it; scanError = null }, { scanError = it }) },
-                        modifier = Modifier.weight(1f).height(52.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
+                        onClick = { onScan(accept, report) }, enabled = !syncing,
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                         shape = RoundedCornerShape(14.dp),
-                    ) { Text("相机扫码", fontWeight = FontWeight.SemiBold) }
+                    ) {
+                        Symbol(Glyph.Scan, MaterialTheme.colorScheme.onPrimary, 19.dp)
+                        Spacer(Modifier.width(7.dp))
+                        Text("相机扫码")
+                    }
                     OutlinedButton(
-                        onClick = { onPickImage({ value = it; scanError = null }, { scanError = it }) },
-                        modifier = Modifier.weight(1f).height(52.dp),
+                        onClick = { onPickImage(accept, report) }, enabled = !syncing,
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                         shape = RoundedCornerShape(14.dp),
-                    ) { Text("从相册选择", fontWeight = FontWeight.SemiBold) }
+                    ) {
+                        Symbol(Glyph.Picture, Accent, 19.dp)
+                        Spacer(Modifier.width(7.dp))
+                        Text("从相册选择")
+                    }
                 }
-                Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     HorizontalDivider(Modifier.weight(1f), color = Line)
-                    Text("或手动粘贴", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 10.dp))
+                    Text("或粘贴注册链接", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp))
                     HorizontalDivider(Modifier.weight(1f), color = Line)
                 }
                 OutlinedTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("sbeasy:// 注册链接") },
-                    minLines = 3,
-                    shape = RoundedCornerShape(14.dp),
+                    value = value, enabled = !syncing, onValueChange = accept,
+                    modifier = Modifier.fillMaxWidth(), placeholder = { Text("sbeasy://…") },
+                    minLines = 2, maxLines = 4, shape = RoundedCornerShape(14.dp),
                 )
-                if (localHttp) {
-                    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("允许此局域网 HTTP 测试中心", color = Warn, fontSize = 13.sp)
-                            Text("注册码、设备令牌和配置会明文传输。仅允许内网或回环 IP；授权只绑定此次注册，可在设置中关闭。", color = Warn, fontSize = 11.sp, lineHeight = 16.sp)
-                        }
-                        Switch(checked = allowLocalHttp, onCheckedChange = { allowLocalHttp = it }, enabled = !syncing)
-                    }
-                } else Text("中心连接默认要求 HTTPS，不接受重定向或服务端更换地址。", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
+                if (httpServer != null) {
+                    Text("中心地址  $httpServer\nHTTP 会明文传输注册码、设备令牌和配置。仅在可信网络上继续。",
+                        color = Warn, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 10.dp))
+                }
                 Button(
-                    onClick = { onEnroll(value, allowLocalHttp) },
-                    enabled = value.isNotBlank() && !syncing && (!localHttp || allowLocalHttp),
-                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                    onClick = { onEnroll(value, httpServer != null) },
+                    enabled = value.isNotBlank() && !syncing,
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    if (syncing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                    else Text("注册并同步配置")
+                    if (syncing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Muted)
+                    else Text(if (httpServer != null) "使用 HTTP 注册并同步" else "注册并同步配置")
                 }
                 (scanError ?: error)?.let { ErrorText(it) }
             }
-            OutlinedButton(onClick = onStandalone, enabled = !syncing, modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
-                Text("无需中心，使用本机订阅")
-            }
-            Text("凭据由 Android Keystore 加密 · sing-box $coreVersion", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 18.dp))
-        }
-    }
-}
-
-@Composable
-private fun HomeScreen(
-    control: ControlPlaneSnapshot,
-    phase: VpnPhase,
-    detail: String,
-    runtimeError: String?,
-    traffic: TrafficSnapshot,
-    groups: List<ProxyGroupSnapshot>,
-    routing: LocalRoutingSnapshot,
-    onConnect: () -> Unit,
-    onDisconnect: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val connected = phase == VpnPhase.CONNECTED
-    val runtimeActive = io.sbeasy.android.core.RuntimeBridge.control != null
-    val busy = phase == VpnPhase.STARTING || phase == VpnPhase.STOPPING
-    val selectedProxy = groups.firstOrNull { it.tag == routing.defaultTag && it.selected.isNotBlank() }?.selected
-        ?: routing.selections[routing.defaultTag]
-        ?: "等待代理组数据"
-    LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceRaised),
-                shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(1.dp, if (connected) Color(0xFF2C745F) else Line),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(20.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(if (connected) "网络已受保护" else detail, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            Text(selectedProxy, color = if (connected) AccentDark else Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
-                        }
-                        StatusChip(connected, if (connected) "运行中" else if (runtimeActive) "恢复中" else "已停止")
+            AppCard(Modifier.clip(RoundedCornerShape(18.dp)).clickable(enabled = !syncing, role = Role.Button, onClick = onStandalone)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(40.dp).background(AccentSoft, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                        Symbol(Glyph.Feeds)
                     }
-                    Button(
-                        onClick = if (connected || runtimeActive) onDisconnect else onConnect,
-                        enabled = !busy && (runtimeActive || control.config != null),
-                        modifier = Modifier.padding(top = 14.dp).fillMaxWidth().height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (connected) Color(0xFF26343A) else Accent,
-                            contentColor = if (connected) Ink else Color(0xFF052018),
-                        ),
-                    ) { Text(if (busy) "正在处理…" else if (connected || runtimeActive) "停止 VPN" else "启动 VPN", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
-                    if (control.config == null) Text("先同步配置后才能连接", color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
-                }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("↑ 上传", formatRate(traffic.uplink), Modifier.weight(1f))
-                StatCard("↓ 下载", formatRate(traffic.downlink), Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("活动连接", (traffic.connectionsIn + traffic.connectionsOut).toString(), Modifier.weight(1f))
-                StatCard("累计流量", formatBytes(traffic.uplinkTotal + traffic.downlinkTotal), Modifier.weight(1f))
-            }
-        }
-        item {
-            AppCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("运行配置", color = Ink, fontWeight = FontWeight.SemiBold)
-                        Text(control.config?.profileName ?: "尚未同步", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
+                        Text("使用本机订阅", color = Ink, fontWeight = FontWeight.SemiBold)
+                        Text("无需管理中心，独立导入节点", color = Muted, fontSize = 12.sp)
                     }
-                    SourceBadge(control.config?.ruleSource)
+                    Symbol(Glyph.Arrow, Muted, 18.dp)
                 }
-                HorizontalDivider(Modifier.padding(vertical = 14.dp), color = Line)
-                InfoRow("配置版本", shortEtag(control.config?.etag))
-                InfoRow("最后同步", formatTime(control.config?.syncedAtMillis))
-                TextButton(onClick = { scope.launch { runCatching { CoreGraph.repository.syncConfiguration(force = true) } } }) {
-                    Text(if (control.syncPhase == SyncPhase.SYNCING) "正在同步…" else "立即同步", color = AccentDark)
-                }
-                control.lastError?.let { ErrorText(it) }
-                if (control.lastError?.contains("本机待同步修改已保留") == true) {
-                    Row {
-                        TextButton(onClick = { scope.launch { runCatching { CoreGraph.repository.resolveConfigurationConflict(false) } } }) { Text("采用服务器配置") }
-                        TextButton(onClick = { scope.launch { runCatching { CoreGraph.repository.resolveConfigurationConflict(true) } } }) { Text("保留本机修改") }
-                    }
-                }
-                runtimeError?.let { ErrorText(it) }
             }
+            Text("凭据由 Android Keystore 加密  ·  sing-box $coreVersion", color = Muted,
+                fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
     }
 }
@@ -682,11 +465,12 @@ private fun ProxiesScreen(
     groups: List<ProxyGroupSnapshot>,
     routing: LocalRoutingSnapshot,
     phase: VpnPhase,
+    mode: ClientMode,
 ) {
+    val nodeLabel = rememberNodeLabels(mode == ClientMode.STANDALONE)
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
     var expandedTag by remember { mutableStateOf<String?>(null) }
     var editor by remember { mutableStateOf<LocalRoutingGroup?>(null) }
     var deleting by remember { mutableStateOf<LocalRoutingGroup?>(null) }
@@ -703,24 +487,27 @@ private fun ProxiesScreen(
     val changingVpn = phase == VpnPhase.STARTING || phase == VpnPhase.STOPPING
     val canEdit = !busy && !changingVpn
     val latencyGroup = groups.firstOrNull { it.type.equals("urltest", ignoreCase = true) } ?: groups.firstOrNull { it.tag == routing.defaultTag }
-    val latencyByTag = latencyGroup?.items?.associateBy { it.tag }.orEmpty()
+    val runtimeGroups = remember(groups) { groups.associateBy { it.tag } }
     val rows = listOf(Triple(routing.defaultTag, "默认代理", null)) + policy.groups.map {
         Triple(routing.groupTags.getValue(it.id), it.name, it)
     }
     LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             AppCard {
-                Text("服务分组", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Text("每组可使用固定节点或明确候选池内的自动出口，其余流量使用默认代理。",
-                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
-                Text("设置保存在本机，重启和服务器同步后继续生效。",
-                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Symbol(Glyph.Route)
+                    Text("服务分组", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${routing.availableNodes.count { it.type != "automatic" && it.type != "direct" }} 个节点",
+                        color = AccentDark, style = MaterialTheme.typography.labelLarge)
+                }
+                Text("每组可固定节点或设置自动候选池。选择会保存在本机。", color = Muted,
+                    fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                     Button(onClick = {
                         error = null
                         editor = LocalRoutingGroup(java.util.UUID.randomUUID().toString(), "", emptyList(),
                             routing.selections[routing.defaultTag] ?: policy.defaultOutbound)
-                    }, enabled = canEdit && policy.groups.size < 32) { Text("创建分组") }
+                    }, modifier = Modifier.weight(1f), enabled = canEdit && policy.groups.size < 32) { Text("创建分组") }
                     OutlinedButton(onClick = {
                         scope.launch {
                             val target = latencyGroup ?: return@launch
@@ -732,11 +519,10 @@ private fun ProxiesScreen(
                                 .onFailure { error = it.message }
                             testing = false
                         }
-                    }, enabled = canEdit && !testing && phase == VpnPhase.CONNECTED && latencyGroup != null) {
+                    }, modifier = Modifier.weight(1f), enabled = canEdit && !testing && phase == VpnPhase.CONNECTED && latencyGroup != null) {
                         Text(if (testing) "测速中…" else "节点测速")
                     }
                 }
-                TextButton(onClick = { showHealth = true; error = null }, enabled = canEdit) { Text("健康探测与自动切换设置") }
                 if (phase != VpnPhase.CONNECTED) {
                     Text("可在未连接时设置，启动 VPN 后生效。", color = AccentDark, fontSize = 12.sp,
                         modifier = Modifier.padding(top = 9.dp))
@@ -750,34 +536,26 @@ private fun ProxiesScreen(
                 error?.let { ErrorText(it) }
             }
         }
-        item {
-            AppCard {
-                Text("节点健康", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text(if (health.checking) "正在探测已用节点和自动候选池…" else if (health.checkedAtMillis > 0)
-                    "最近检测 ${java.text.DateFormat.getTimeInstance().format(java.util.Date(health.checkedAtMillis))} · ${health.results.count { it.healthy }}/${health.results.size} 可用"
-                    else "尚未检测", color = Muted, fontSize = 12.sp)
-                Text(if (policy.health.enabled) "每 ${policy.health.intervalSeconds} 秒检测 · 超时 ${policy.health.timeoutMillis} ms" else "后台探测已关闭",
-                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
-                health.warnings.forEach { Text(it, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
-                TextButton(onClick = { scope.launch { runCatching { CoreGraph.repository.runHealthCycle(force = true) }.onFailure { error = it.message } } },
-                    enabled = phase == VpnPhase.CONNECTED && !health.checking && canEdit) { Text("立即检测已用节点 / 候选池") }
-            }
-        }
         items(rows, key = { it.first }) { (tag, name, group) ->
-            val selected = groups.firstOrNull { it.tag == tag }?.selected
-                ?: routing.selections[tag].orEmpty()
+            val selected = runtimeGroups[tag]?.selected?.takeIf { it.isNotBlank() } ?: routing.selections[tag].orEmpty()
             val automatic = (group?.outbound ?: policy.defaultOutbound) == LocalRouting.AUTOMATIC
             val blocked = tag in routing.blockedGroups
+            val label = when {
+                blocked -> "出口不可用 · 已阻断"
+                automatic -> "自动 · ${nodeLabel(selected).ifBlank { "等待检测" }}"
+                selected == "direct" -> "直接连接"
+                else -> nodeLabel(selected).ifBlank { "尚未选择" }
+            }
             val expanded = expandedTag == tag
             AppCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(name, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text(if (blocked) "出口不可用 · 已阻断" else if (automatic) "自动 · ${selected.ifBlank { "等待检测" }}" else selected.ifBlank { "尚未选择" }, color = if (blocked) Warn else AccentDark, fontSize = 13.sp,
+                        Text(label, color = if (blocked) Warn else AccentDark, fontSize = 13.sp,
                             modifier = Modifier.padding(top = 5.dp))
                     }
-                    TextButton(onClick = { expandedTag = if (expanded) null else tag; query = "" }, enabled = canEdit) {
-                        Text(if (expanded) "收起" else "选择节点")
+                    TextButton(onClick = { expandedTag = tag; error = null }, enabled = canEdit) {
+                        Text("选择节点")
                     }
                 }
                 if (automatic) TextButton(onClick = { editingPool = group?.id ?: "default"; error = null }, enabled = canEdit) {
@@ -801,53 +579,44 @@ private fun ProxiesScreen(
                         TextButton(onClick = { deleting = group }, enabled = canEdit) { Text("删除分组", color = Danger) }
                     }
                 }
-                if (expanded) {
-                    OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("搜索节点") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
-                    val visible = routing.availableNodes.filter { query.isBlank() || it.tag.contains(query.trim(), ignoreCase = true) || (it.type == "automatic" && "自动".contains(query.trim())) }
-                    visible.forEach { proxy ->
-                        val isSelected = if (proxy.tag == LocalRouting.AUTOMATIC) automatic else !automatic && selected == proxy.tag && !blocked
-                        val latency = latencyByTag[proxy.tag] ?: proxy
-                        val measured = health.results.firstOrNull { it.tag == proxy.tag }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(13.dp))
-                                .background(if (isSelected) AccentSoft else Color.Transparent)
-                                .clickable(enabled = canEdit) {
-                                    if (proxy.tag == LocalRouting.AUTOMATIC) {
-                                        editingPool = group?.id ?: "default"
-                                        expandedTag = null
-                                        error = null
-                                    } else scope.launch {
-                                        busy = true
-                                        error = null
-                                        message = null
-                                        runCatching { CoreGraph.repository.selectOutbound(tag, proxy.tag) }
-                                            .onSuccess { message = "$name 已使用 ${proxy.tag}"; expandedTag = null }
-                                            .onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                }.padding(horizontal = 5.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = isSelected, onClick = null, enabled = canEdit)
-                            Column(Modifier.weight(1f)) {
-                                Text(if (proxy.tag == LocalRouting.AUTOMATIC) "自动（仅所选候选池）" else proxy.tag, color = if (isSelected) AccentDark else Ink, fontSize = 14.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(if (proxy.tag == "direct") "直接连接" else if (proxy.tag == LocalRouting.AUTOMATIC) "故障切换 / 容差择优" else "固定节点 · ${proxy.type}",
-                                    color = Muted, fontSize = 11.sp)
-                            }
-                            if (proxy.tag != "direct" && proxy.type != "automatic") DelayBadge(measured?.latencyMillis ?: latency.urlTestDelay)
-                        }
+            }
+            if (expanded) {
+                val choice = if (automatic) LocalRouting.AUTOMATIC else selected.takeUnless { blocked }
+                NodePicker(name, routing.availableNodes, choice, nodeLabel, health.results, latencyGroup?.items.orEmpty(),
+                    canEdit, error, onDismiss = { expandedTag = null }) { node ->
+                    error = null
+                    if (node == LocalRouting.AUTOMATIC) {
+                        editingPool = group?.id ?: "default"
+                        expandedTag = null
+                    } else scope.launch {
+                        busy = true
+                        message = null
+                        runCatching { CoreGraph.repository.selectOutbound(tag, node) }
+                            .onSuccess { message = "$name 已使用 ${nodeLabel(node)}"; expandedTag = null }
+                            .onFailure { error = it.message }
+                        busy = false
                     }
-                    if (visible.isEmpty()) Text("没有匹配的节点", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
                 }
             }
         }
         item {
             AppCard {
+                Text("节点健康", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(if (health.checking) "正在探测已用节点和自动候选池…" else if (health.checkedAtMillis > 0)
+                    "最近检测 ${java.text.DateFormat.getTimeInstance().format(java.util.Date(health.checkedAtMillis))} · ${health.results.count { it.healthy }}/${health.results.size} 可用"
+                    else "尚未检测", color = Muted, fontSize = 12.sp)
+                Text(if (policy.health.enabled) "每 ${policy.health.intervalSeconds} 秒检测 · 超时 ${policy.health.timeoutMillis} ms" else "后台探测已关闭",
+                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+                TextButton(onClick = { showHealth = true; error = null }, enabled = canEdit) { Text("健康探测与自动切换设置") }
+                health.warnings.forEach { Text(it, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
+                TextButton(onClick = { scope.launch { runCatching { CoreGraph.repository.runHealthCycle(force = true) }.onFailure { error = it.message } } },
+                    enabled = phase == VpnPhase.CONNECTED && !health.checking && canEdit) { Text("立即检测已用节点 / 候选池") }
+            }
+        }
+        item {
+            AppCard {
                 Text("直连", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text("中心地址和受管 WireGuard 网络优先；其余流量依次匹配应用、私网和域名规则。", color = Muted, fontSize = 12.sp,
+                Text("优先匹配中心地址和已配置的 Tailscale 内网，其余流量依次匹配应用、私网和域名规则。", color = Muted, fontSize = 12.sp,
                     modifier = Modifier.padding(top = 7.dp))
                 Text("每个应用只能属于一个分组。应用与域名为“或”匹配；应用命中时其 DNS 和数据连接使用相同出口。",
                     color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
@@ -869,7 +638,7 @@ private fun ProxiesScreen(
             listOf(currentFixed).filter { tag -> routing.availableNodes.any { it.tag == tag && it.type !in setOf("direct", "automatic") } }
         }
         AutomaticPoolEditor(target?.name ?: "默认代理", initialCandidates,
-            routing.availableNodes, busy, error, onDismiss = { if (!busy) editingPool = null }) { candidates ->
+            routing.availableNodes, nodeLabel, busy, error, onDismiss = { if (!busy) editingPool = null }) { candidates ->
             scope.launch {
                 busy = true; error = null
                 val fresh = CoreGraph.repository.routing.value.policy ?: policy
@@ -953,7 +722,7 @@ private fun RoutingGroupEditor(
                         Text("代理官方 $appName Android App 的全部流量", color = Ink, fontSize = 12.sp, modifier = Modifier.weight(1f))
                         Switch(checked = includeApp, onCheckedChange = { includeApp = it }, enabled = !busy)
                     }
-                    Text("启用后，App 的连接和 DNS 使用本组规则，不限于域名列表；中心地址和受管 WireGuard 网络保持优先。外部浏览器仍按域名匹配。",
+                    Text("启用后，App 的连接和 DNS 都使用本组规则。中心地址和已配置的 Tailscale 内网保持优先。外部浏览器仍按域名匹配。",
                         color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                 }
                 (error ?: saveError)?.let { ErrorText(it) }
@@ -978,10 +747,6 @@ private fun RoutingGroupEditor(
 @Composable
 private fun ToolsScreen(
     config: ManagedConfig?,
-    connectionCount: Int,
-    domainRoutes: List<DomainRouteStat>,
-    logs: List<RuntimeLog>,
-    diagnosticLogs: List<RuntimeLog>,
     phase: VpnPhase,
     coreVersion: String?,
 ) {
@@ -996,10 +761,14 @@ private fun ToolsScreen(
         }
         when (section) {
             0 -> AppTrafficScreen()
-            1 -> RouteTestScreen(connectionCount, phase)
-            2 -> DomainRouteStatsScreen(domainRoutes)
+            1 -> RouteTestScreen(RuntimeObservability.connections.collectAsStateWithLifecycle().value.size, phase)
+            2 -> DomainRouteStatsScreen(RuntimeObservability.domainRoutes.collectAsStateWithLifecycle().value)
             3 -> ConfigurationScreen(config)
-            4 -> LogsScreen(logs, diagnosticLogs, coreVersion)
+            4 -> LogsScreen(
+                RuntimeObservability.logs.collectAsStateWithLifecycle().value,
+                ClientDiagnostics.entries.collectAsStateWithLifecycle().value,
+                coreVersion,
+            )
             5 -> CaptureToolsScreen()
         }
     }
@@ -1318,9 +1087,10 @@ private fun trafficExitTitle(exit: TrafficExit): String = when {
     else -> "出口未知" + if (exit.outbound.isNotBlank()) " · ${exit.outbound}" else ""
 }
 
+@Composable
 private fun trafficExitColor(exit: TrafficExit): Color = when (exit.route) {
     TrafficRoute.DIRECT -> AccentDark
-    TrafficRoute.PROXY -> Color(0xFF8FB9FF)
+    TrafficRoute.PROXY -> MaterialTheme.colorScheme.secondary
     else -> Muted
 }
 
@@ -1457,10 +1227,10 @@ private fun DomainRouteBadge(stat: DomainRouteStat) {
     val route = listOf(stat.outbound, stat.outboundType).plus(stat.chain)
         .joinToString(" ").lowercase()
     val (label, foreground, background) = when {
-        "direct" in route -> Triple("直连", Color(0xFF78B7FF), Color(0xFF172D43))
-        "block" in route || "reject" in route -> Triple("阻止", Danger, Color(0xFF3A2024))
+        "direct" in route -> Triple("直连", MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer)
+        "block" in route || "reject" in route -> Triple("阻止", Danger, MaterialTheme.colorScheme.errorContainer)
         route.isNotBlank() -> Triple("代理", AccentDark, AccentSoft)
-        else -> Triple("未知", Warn, Color(0xFF382F1E))
+        else -> Triple("未知", Warn, Warn.copy(alpha = .1f))
     }
     Text(
         label,
@@ -1513,7 +1283,7 @@ private fun RouteTestScreen(connectionCount: Int, phase: VpnPhase) {
 private fun RouteResultCard(result: RouteTestResult) {
     val color = when (result.decision) {
         RouteDecision.PROXY -> AccentDark
-        RouteDecision.DIRECT -> Color(0xFF78B7FF)
+        RouteDecision.DIRECT -> MaterialTheme.colorScheme.secondary
         RouteDecision.BLOCK -> Danger
         RouteDecision.UNKNOWN -> Warn
     }
@@ -1664,10 +1434,10 @@ private fun SettingsScreen(control: ControlPlaneSnapshot, coreVersion: String?, 
                 InfoRow("App / Core", "${BuildConfig.VERSION_NAME} / ${coreVersion.orEmpty()}")
                 control.enrollment?.takeIf { it.server.startsWith("http://", ignoreCase = true) }?.let { enrollment ->
                     val eligible = ManagedTransportPolicy.canAllowLocalHttp(enrollment.server)
-                    Text(if (eligible) "局域网 HTTP 会明文传输设备令牌与配置。旧注册不会自动授权；正式使用请迁移至 HTTPS。"
-                        else "此 HTTP 中心不符合局域网 IP 例外，联网管理已阻止。请用 HTTPS 地址生成新的注册链接。", color = Warn, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp))
+                    Text(if (eligible) "HTTP 会明文传输设备令牌与配置。旧注册不会自动授权；正式使用请迁移至 HTTPS。"
+                        else "此中心地址无效，请重新生成注册链接。", color = Warn, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp))
                     if (eligible) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("允许此局域网 HTTP 中心", color = Warn, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text("允许此 HTTP 中心", color = Warn, fontSize = 12.sp, modifier = Modifier.weight(1f))
                         Switch(checked = enrollment.allowInsecureLocalHttp, onCheckedChange = { allowed -> scope.launch {
                             runCatching { CoreGraph.repository.allowManagedLocalHttp(allowed) }.onFailure { message = it.message }
                         } }, enabled = io.sbeasy.android.core.RuntimeBridge.control == null && phase in setOf(VpnPhase.DISCONNECTED, VpnPhase.ERROR))
@@ -1752,7 +1522,7 @@ private fun SegmentTabs(labels: List<String>, selected: Int, onSelect: (Int) -> 
 }
 
 @Composable
-private fun AppCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun AppCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceColor),
         shape = RoundedCornerShape(18.dp),
@@ -1774,7 +1544,7 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun InfoRow(label: String, value: String) {
+internal fun InfoRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
         Text(label, color = Muted, fontSize = 12.sp, modifier = Modifier.width(92.dp))
         Text(value, color = Ink, fontSize = 12.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
@@ -1794,15 +1564,7 @@ private fun SourceBadge(source: String?) {
 }
 
 @Composable
-private fun StatusChip(active: Boolean, label: String) {
-    Row(Modifier.clip(RoundedCornerShape(999.dp)).background(if (active) AccentSoft else Background).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(if (active) Accent else Muted))
-        Text(label, color = if (active) AccentDark else Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
-    }
-}
-
-@Composable
-private fun DelayBadge(delay: Int) {
+internal fun DelayBadge(delay: Int) {
     val color = when {
         delay <= 0 -> Muted
         delay < 200 -> AccentDark
@@ -1813,8 +1575,8 @@ private fun DelayBadge(delay: Int) {
 }
 
 @Composable
-private fun ErrorText(message: String) {
-    Text(message, color = Danger, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF351C22)).padding(10.dp))
+internal fun ErrorText(message: String) {
+    Text(message, color = Danger, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.errorContainer).padding(10.dp))
 }
 
 @Composable
@@ -1822,10 +1584,9 @@ private fun EmptyPanel(message: String) {
     Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) { Text(message, color = Muted, fontSize = 14.sp) }
 }
 
-private fun shortEtag(etag: String?): String = etag?.trim('"')?.take(12)?.ifBlank { "—" } ?: "—"
-private fun formatTime(value: Long?): String = value?.takeIf { it > 0 }?.let { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) } ?: "尚未同步"
-private fun formatRate(value: Long): String = "${formatBytes(value)}/s"
-private fun formatBytes(value: Long): String = when {
+internal fun shortEtag(etag: String?): String = etag?.trim('"')?.take(12)?.ifBlank { "—" } ?: "—"
+internal fun formatTime(value: Long?): String = value?.takeIf { it > 0 }?.let { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) } ?: "尚未同步"
+internal fun formatBytes(value: Long): String = when {
     value < 1_024 -> "$value B"
     value < 1_048_576 -> "%.1f KB".format(value / 1_024.0)
     value < 1_073_741_824 -> "%.1f MB".format(value / 1_048_576.0)

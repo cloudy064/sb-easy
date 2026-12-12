@@ -1,4 +1,5 @@
 #include "sb/auth_security.h"
+#include "sb/store.h"
 #include "../src/auth_security_internal.h"
 #include <pthread.h>
 #include "test.h"
@@ -251,6 +252,63 @@ TEST(device_scope_defaults_deny_and_enforces_role_grant_and_group_membership) {
     CHECK(sb_auth_device_allowed(f.auth, "o", "h3", true, &err));
     CHECK(!sb_auth_device_allowed(f.auth, "o", "unknown", false, &err));
     CHECK(!sb_auth_device_allowed(f.auth, "unknown", "h1", false, &err)); fixture_free(&f);
+}
+
+static int count_statement(unsigned event, void *data, void *stmt, void *sql) {
+    ++*(int *)data;
+    return 0;
+}
+
+TEST(device_list_applies_the_strongest_grant_once_and_preserves_creation_order) {
+    sb_err err = {0};
+    sb_store *store = sb_store_open(":memory:", sb_getenv_or("SB_EASY_MIGRATIONS", "migrations"), &err);
+    REQUIRE(store);
+    sb_database *db = sb_store_database(store);
+    REQUIRE(!sb_database_execute(db,
+        "INSERT INTO users(id,username,password_hash,role) VALUES "
+        "('a','admin','unused','admin'),('v','viewer','unused','viewer'),('o','operator','unused','operator');"
+        "INSERT INTO hosts(id,name,enabled,created_at) VALUES "
+        "('h1','later',1,'2020-02-01'),('h2','earlier',0,'2020-01-01'),('h3','hidden',1,'2020-01-02');"
+        "INSERT INTO auth_device_groups VALUES ('g1','first'),('g2','second');"
+        "INSERT INTO auth_device_group_hosts VALUES ('g1','h1'),('g1','h2'),('g2','h2');"
+        "INSERT INTO auth_device_grants VALUES ('o','g1','view'),('o','g2','operate');"
+        "INSERT INTO auth_user_scope VALUES ('v','all'),('o','groups');", &err));
+
+    sb_host_vec rows = {0};
+    int statements = 0;
+    sqlite3 *handle = sb_database_handle(db);
+    sqlite3_trace_v2(handle, SQLITE_TRACE_STMT, count_statement, &statements);
+    int rc = sb_store_list_hosts_for_user(store, "o", &rows, &err);
+    sqlite3_trace_v2(handle, 0, NULL, NULL);
+    CHECK_EQ_INT(statements, 1);
+    REQUIRE(!rc && rows.len == 2);
+    CHECK_STR(rows.items[0].id, "h2");
+    CHECK(!rows.items[0].enabled && rows.items[0].can_operate);
+    CHECK_STR(rows.items[1].id, "h1");
+    CHECK(!rows.items[1].can_operate);
+    sb_host_vec_free(&rows);
+
+    sb_host_vec all = {0};
+    REQUIRE(!sb_store_list_hosts(store, &all, &err));
+    REQUIRE(!sb_store_list_hosts_for_user(store, "a", &rows, &err) && rows.len == all.len);
+    for (size_t i = 0; i < all.len; ++i) {
+        CHECK_STR(rows.items[i].id, all.items[i].id);
+        CHECK(rows.items[i].can_operate);
+    }
+    sb_host_vec_free(&rows);
+    REQUIRE(!sb_store_list_hosts_for_user(store, "v", &rows, &err) && rows.len == all.len);
+    for (size_t i = 0; i < rows.len; ++i) CHECK(!rows.items[i].can_operate);
+    sb_host_vec_free(&rows);
+    sb_host_vec_free(&all);
+
+    REQUIRE(!sb_database_execute(db, "DELETE FROM auth_user_scope WHERE user_id='o'", &err));
+    CHECK(!sb_store_list_hosts_for_user(store, "o", &rows, &err) && !rows.len);
+    CHECK(!sb_store_list_hosts_for_user(store, "unknown", &rows, &err) && !rows.len);
+    CHECK(sb_store_list_hosts_for_user(store, NULL, &rows, &err) == -1 && !rows.len);
+    REQUIRE(!sb_database_execute(db, "DROP TABLE auth_device_grants", &err));
+    CHECK(sb_store_list_hosts_for_user(store, "o", &rows, &err) == -1 && !rows.len);
+    sb_host_vec_free(&rows);
+    sb_store_free(store);
 }
 
 TEST(device_policy_rejects_ambiguous_strings_and_duplicate_grants) {

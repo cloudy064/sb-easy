@@ -57,15 +57,19 @@ int main(void) {
     CHECK(sbj_string_is(sbj_get(sbj_arr_at(dr,0),"server"),"sb-easy-local-custom-work-dns"));
     CHECK(sbj_string_is(sbj_arr_at(sbj_get(sbj_arr_at(dr,1),"process_name"),0),"editor.exe"));
     sbj_free(cfg);sbj_free(runtime);
-    /* Preserve protected WireGuard management and DNS rules ahead of overrides. */
-    cfg=sbj_parse_cstr(fixture);sbj_set(cfg,"endpoints",sbj_parse_cstr("[{\"type\":\"wireguard\",\"tag\":\"management\"}]"));
-    sbj_arr_push(sbj_get(sbj_get(cfg,"route"),"rules"),sbj_parse_cstr("{\"ip_cidr\":[\"10.42.0.0/16\"],\"outbound\":\"management\"}"));
+    /* Return tailnet ingress to local services before sending tailnet destinations out. */
+    cfg=sbj_parse_cstr(fixture);
+    sbj_set(cfg,"endpoints",sbj_parse_cstr("[{\"type\":\"tailscale\",\"tag\":\"office-tailnet\"}]"));
+    rr=sbj_get(sbj_get(cfg,"route"),"rules");
+    sbj_arr_push(rr,sbj_parse_cstr("{\"inbound\":\"office-tailnet\",\"outbound\":\"direct\"}"));
+    sbj_arr_push(rr,sbj_parse_cstr("{\"ip_cidr\":[\"100.64.0.0/10\"],\"outbound\":\"office-tailnet\"}"));
     sbj_arr_push(sbj_get(sbj_get(cfg,"dns"),"rules"),sbj_parse_cstr("{\"domain\":[\"panel.test\"],\"server\":\"shared\"}"));
     sbj_set(source,"content",sbj_str_take(sbj_dump(cfg,-1)));sbj_free(cfg);
     runtime=sbw_routing_apply(source,identity,true,&error);CHECK(runtime);
     cfg=sbj_parse_cstr(sbj_get_str(runtime,"content",""));rr=sbj_get(sbj_get(cfg,"route"),"rules");dr=sbj_get(sbj_get(cfg,"dns"),"rules");
-    CHECK(sbj_string_is(sbj_get(sbj_arr_at(rr,0),"outbound"),"management"));
-    CHECK(sbj_string_is(sbj_get(sbj_arr_at(rr,1),"outbound"),"sb-easy-local-custom-work"));
+    CHECK(sbj_string_is(sbj_get(sbj_arr_at(rr,0),"inbound"),"office-tailnet"));
+    CHECK(sbj_string_is(sbj_get(sbj_arr_at(rr,1),"outbound"),"office-tailnet"));
+    CHECK(sbj_string_is(sbj_get(sbj_arr_at(rr,2),"outbound"),"sb-easy-local-custom-work"));
     CHECK(sbj_string_is(sbj_arr_at(sbj_get(sbj_arr_at(dr,0),"domain"),0),"panel.test"));
     sbj_free(cfg);sbj_free(runtime);
     sbj_set_str(params,"id","custom-two");sbj_set_str(params,"label","Other");

@@ -66,12 +66,16 @@ internal fun HealthPolicyEditor(initial: HealthPolicy, busy: Boolean, saveError:
 }
 
 @Composable
-internal fun AutomaticPoolEditor(name: String, initial: List<String>, nodes: List<ProxyItemSnapshot>, busy: Boolean,
+internal fun AutomaticPoolEditor(name: String, initial: List<String>, nodes: List<ProxyItemSnapshot>, label: NodeLabels, busy: Boolean,
     error: String?, onDismiss: () -> Unit, onSave: (List<String>) -> Unit) {
     var selected by remember { mutableStateOf(initial.toSet()) }
     var query by remember { mutableStateOf("") }
-    val eligible = nodes.filter { it.tag != "direct" && it.type != "automatic" }
-    val visible = eligible.filter { query.isBlank() || it.tag.contains(query.trim(), true) }
+    val eligible = remember(nodes) { nodes.filter { it.tag != "direct" && it.type != "automatic" } }
+    val availableTags = remember(eligible) { eligible.mapTo(hashSetOf()) { it.tag } }
+    val visible = remember(eligible, label, query) {
+        val q = query.trim()
+        if (q.isBlank()) eligible else eligible.filter { it.tag.contains(q, true) || label(it.tag).contains(q, true) }
+    }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("$name · 候选池 ${selected.size}/32") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("仅在所选节点之间自动切换。对地区或固定 IP 有要求时请缩小候选池，或直接选用固定节点。", style = MaterialTheme.typography.bodySmall)
@@ -83,11 +87,11 @@ internal fun AutomaticPoolEditor(name: String, initial: List<String>, nodes: Lis
                         if (checked) selected = selected - node.tag else if (selected.size < 32) selected = selected + node.tag
                     }.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked, onCheckedChange = null, enabled = !busy)
-                        Text(node.tag, modifier = Modifier.weight(1f))
+                        Text(label(node.tag), modifier = Modifier.weight(1f))
                     }
                 }
             }
-            val removed = selected - eligible.map { it.tag }.toSet()
+            val removed = selected - availableTags
             if (removed.isNotEmpty()) {
                 Text("${removed.size} 个候选节点已不在订阅中，继续保留不会切换到其他节点。", style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = { selected = selected - removed }, enabled = !busy) { Text("移除失效候选") }

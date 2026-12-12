@@ -25,8 +25,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import client from '../api/client'
 import { formatBytes, formatRate } from '../api/realtime'
 import { useI18n } from '../composables/i18n'
-const props = defineProps<{ hostId: string }>(), { locale } = useI18n()
-const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
+const props = defineProps<{ hostId: string }>(), { text } = useI18n()
 interface Sample { at: number; samples: number; up_average: number; down_average: number; up_bytes: number; down_bytes: number; connections_max: number; counter_resets: number }
 const days = ref(1), rows = ref<Sample[]>([]), from = ref(0), to = ref(0), step = ref(300), busy = ref(false), error = ref('')
 let controller: AbortController | undefined, generation = 0

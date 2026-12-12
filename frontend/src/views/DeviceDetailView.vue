@@ -9,7 +9,7 @@
           <span v-if="isSelf" class="kind-badge kind-self">SELF</span>
           <span v-if="host?.tailscale?.enabled" class="kind-badge kind-tailscale">TAILSCALE</span>
         </h2>
-        <p class="text-sm text-muted" style="margin-top:0.25rem">{{ host?.wg_address || '' }} · {{ statusText }}</p>
+        <p class="text-sm text-muted" style="margin-top:0.25rem">{{ statusText }}</p>
       </div>
       <div class="flex-center gap-2" v-if="host">
         <button v-if="auth.isAdmin" class="btn-ghost btn-sm" @click="showManage = true">{{ t('hosts.edit') }}</button>
@@ -174,15 +174,16 @@
       </template>
     </div>
 
-    <HostManageModal v-if="showManage" :host="host" @close="showManage = false" @saved="onManageSaved" />
+    <HostManageModal v-if="showManage && host" :host="host" @close="showManage = false" @saved="onManageSaved" />
     <div v-if="toast" class="toast"><div class="toast-item toast-success">{{ toast }}</div></div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from '../composables/i18n'
+import { usePolling } from '../composables/polling'
 import { useAuthStore } from '../stores/auth'
 import { useHostsStore } from '../stores/hosts'
 import HostManageModal from '../components/HostManageModal.vue'
@@ -191,7 +192,7 @@ import DeviceConfigPanel from '../components/DeviceConfigPanel.vue'
 import client from '../api/client'
 import { formatRate, formatBytes } from '../api/realtime'
 import { serverTimestampAgeMs } from '../api/time'
-import type { Host } from '../types'
+import { hostOnline } from '../lib/hostStatus'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -210,7 +211,7 @@ const tabs = computed(() => [
   { key: 'diagnostics' as const, label: t('device.tab.diagnostics') },
 ].filter(item => auth.isAdmin || !['config', 'captures'].includes(item.key)))
 
-const host = ref<Host | null>(null)
+const host = computed(() => hostsStore.hosts.find(h => h.id === id.value))
 const isSelf = computed(() => !!host.value?.capabilities?.is_self)
 const config = ref<any>(null)
 const configPretty = computed(() => (config.value ? JSON.stringify(config.value, null, 2) : ''))
@@ -268,32 +269,22 @@ const selectedDiagnosticId = ref('')
 const selectedDiagnostic = computed(() =>
   diagnosticReports.value.find((report) => report.report_id === selectedDiagnosticId.value) || diagnosticReports.value[0] || null,
 )
-let poll: ReturnType<typeof setInterval> | null = null
-
 onMounted(async () => {
   if (!hostsStore.hosts.length) await hostsStore.fetchHosts()
-  host.value = hostsStore.hosts.find((h) => h.id === id.value) || null
-  if (auth.isAdmin) await loadConfig()
-  startPoll()
 })
-onBeforeUnmount(() => { if (poll) clearInterval(poll) })
 
 watch(tab, (value) => {
-  if (value === 'monitor' || value === 'domains' || value === 'logs') refreshTel()
   if (value === 'captures') loadCaptures()
   if (value === 'diagnostics') loadDiagnostics()
 })
 
-async function loadConfig() {
-  try { const { data } = await client.get(`/hosts/${id.value}/config`); config.value = data } catch { config.value = { error: 'failed to render config' } }
-}
-function startPoll() {
-  refreshTel()
-  poll = setInterval(() => { if (tab.value === 'monitor' || tab.value === 'domains' || tab.value === 'logs') refreshTel() }, 3000)
-}
-async function refreshTel() {
-  try { const { data } = await client.get(`/hosts/${id.value}/telemetry`); tel.value = data || {} } catch { /* keep last */ }
-}
+usePolling(3000, async (_, signal) => {
+  try {
+    const { data } = await client.get(`/hosts/${id.value}/telemetry`, { signal })
+    tel.value = data || {}
+  } catch { /* keep last */ }
+}, () => ['monitor', 'domains', 'logs'].includes(tab.value))
+
 async function loadDiagnostics() {
   try {
     const { data } = await client.get(`/hosts/${id.value}/diagnostics`)
@@ -335,12 +326,7 @@ function ago(iso: string) {
   const s = Math.round(age / 1000)
   return s < 60 ? `${s}s ago` : `${Math.round(s / 60)}m ago`
 }
-const online = computed(() => {
-  if (isSelf.value) return true
-  if (!host.value?.last_seen) return false
-  const age = serverTimestampAgeMs(host.value.last_seen)
-  return age !== null && age < 60_000
-})
+const online = computed(() => host.value ? hostOnline(host.value) : isSelf.value)
 const statusText = computed(() => {
   if (isSelf.value) return t('hosts.status.local')
   return online.value ? t('hosts.status.online') : t('hosts.status.offline')
@@ -355,7 +341,7 @@ function downloadConfig() {
 async function cmd(command: 'reload' | 'restart') {
   try { await hostsStore.enqueueCommand(id.value, command); notify(t('hosts.cmd.queued')) } catch { notify(t('hosts.cmd.failed')) }
 }
-async function onManageSaved() { showManage.value = false; await hostsStore.fetchHosts(); host.value = hostsStore.hosts.find((h) => h.id === id.value) || null }
+async function onManageSaved() { showManage.value = false; await hostsStore.fetchHosts() }
 function notify(m: string) { toast.value = m; setTimeout(() => (toast.value = ''), 2200) }
 </script>
 
@@ -369,7 +355,7 @@ function notify(m: string) { toast.value = m; setTimeout(() => (toast.value = ''
 .kind-self { background: var(--paper-border); color: var(--ink-secondary); }
 .kind-tailscale { background: var(--accent-subtle); color: var(--accent); }
 
-.tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--paper-border); margin: 0.5rem 0 1.25rem; }
+.tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; border-bottom: 1px solid var(--paper-border); margin: 0.5rem 0 1.25rem; }
 .tab { background: none; border: none; padding: 0.5rem 0.9rem; font-size: 0.85rem; color: var(--ink-secondary); border-bottom: 2px solid transparent; cursor: pointer; }
 .tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 
@@ -416,6 +402,10 @@ function notify(m: string) { toast.value = m; setTimeout(() => (toast.value = ''
 .diag-json { max-height: 260px; overflow: auto; padding: 0.8rem 1rem; border-radius: var(--radius-sm); background: #1c1a17; color: #d8d0c4; font: 0.72rem/1.55 var(--font-mono); white-space: pre-wrap; }
 .diag-log-box { height: 52vh; }
 @media (max-width: 680px) {
+  .tabs { border: none; }
+  .tab { min-height: 42px; padding-inline: 0.72rem; background: var(--paper-surface); border-bottom: none; }
+  .tab.active { background: var(--accent-subtle); }
+  .page-header h2 { overflow-wrap: anywhere; }
   .diag-summary, .domain-summary { grid-template-columns: 1fr; }
   .domain-note, .domain-toolbar { align-items: stretch; flex-direction: column; }
 }

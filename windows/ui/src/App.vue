@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import AppIcon from './components/AppIcon.vue'
 import SubscriptionsPanel from './components/SubscriptionsPanel.vue'
 import ServiceRouting from './components/ServiceRouting.vue'
@@ -16,19 +16,35 @@ import ExtensionsPanel from './components/ExtensionsPanel.vue'
 import NetworkToolsView from './components/NetworkToolsView.vue'
 import LogsView from './components/LogsView.vue'
 import type { ExtensionId, ExtensionInfo } from './lib/protocol'
-import { bytes, rates, shortVersion, nodeKind } from './lib/dashboard'
-import brandMark from '../../../assets/branding/sb-easy-mark-v2.svg'
+import { rates, shortVersion, nodeKind, telemetryMethod } from './lib/dashboard'
+import brandMark from './mark.svg'
+import TrafficSummary from './components/TrafficSummary.vue'
 import { BridgeError, findLocalTransport, NativeBridge } from './lib/bridge'
 import { previewEnrollment } from './lib/enrollment'
 import { configStage } from './lib/config'
 import { connectionActions, runtimeDetail } from './lib/connection'
-import type { HealthPolicy, SubscriptionImport, ManagementSettings, LocalRoutingGroup, ConfigSummary, EnrollmentResult, HelloResult, Method, StatusResult, ConfigInspection, RuntimeSnapshot } from './lib/protocol'
+import type { HealthPolicy, SubscriptionImport, ManagementSettings, LocalRoutingGroup, ConfigSummary, EnrollmentResult, HelloResult, Method, StatusResult, ConfigInspection, RuntimeSummary, ProxyNode } from './lib/protocol'
 
 type ConnectionState = 'checking' | 'online' | 'offline' | 'host_missing'
 const bridge = new NativeBridge(findLocalTransport())
 type Page = 'connections' | 'logs' | 'rules' | 'extensions' | 'http-debug' | 'capture' | 'statistics' | 'network-tools' | 'overview' | 'proxies' | 'profiles' | 'activity' | 'settings' | 'diagnostics'
 const page = ref<Page>('overview')
-const toolsOpen = ref(false)
+const toolsOpen = ref(true)
+const menuOpen = ref(false)
+const modeOpen = ref(false)
+const menuToggle = ref<HTMLButtonElement>()
+const menuClose = ref<HTMLButtonElement>()
+const compactLayout = window.matchMedia('(max-width: 760px)')
+function closeMenu() { menuOpen.value = false }
+watch(menuOpen, open => {
+  if (compactLayout.matches) (open ? menuClose : menuToggle).value?.focus()
+}, { flush: 'post' })
+
+const theme = ref<'system' | 'light' | 'dark'>('system')
+const colorScheme = window.matchMedia('(prefers-color-scheme: dark)')
+const systemDark = ref(colorScheme.matches)
+const dark = computed(() => theme.value === 'dark' || (theme.value === 'system' && systemDark.value))
+function updateSystemTheme() { systemDark.value = colorScheme.matches }
 const extensions = ref<ExtensionInfo[]>([])
 const enabledExtensions = computed(() => extensions.value.filter(e => e.installed && e.enabled && e.id !== 'network-tools'))
 const extensionPage = computed(() => enabledExtensions.value.find(e => e.id === page.value))
@@ -37,7 +53,7 @@ function openExtension(id: ExtensionId){selectPage(id === 'network-tools' ? 'con
 watch(extensions, () => { if (['capture','statistics','network-tools','http-debug'].includes(page.value) && !extensionPage.value) page.value = 'extensions' })
 const navigation: { id: Page; label: string; description: string }[] = [
   { id: 'extensions', label: '扩展商店', description: '按需安装高级功能，让基础代理保持简单。' },
-  { id: 'overview', label: '连接', description: '连接网络，为每项服务选择出口。' },
+  { id: 'overview', label: '连接概览', description: '查看本机代理状态和实时流量。' },
   { id: 'proxies', label: '节点与订阅', description: '按来源管理节点，添加只在本机使用的订阅。' },
   { id: 'connections', label: '活动连接', description: '查看当前连接、应用和实际出口。' },
   { id: 'logs', label: '运行日志', description: '查看内核运行日志，排查连接问题。' },
@@ -49,10 +65,13 @@ const navigation: { id: Page; label: string; description: string }[] = [
   { id: 'activity', label: '活动记录', description: '查看本次打开界面后的连接与操作记录。' },
 ]
 const currentPage = computed(() => navigation.find(item => item.id === page.value) ??
-  { label: page.value === 'settings' ? '设置' : '连接诊断', description: '管理外观、状态刷新和设备信息。' })
+  (page.value === 'settings'
+    ? { label: '设置', description: '管理外观、状态刷新和设备信息。' }
+    : { label: '连接诊断', description: '查看节点延迟和路由测试结果。' }))
 const inspection = ref<ConfigInspection | null>(null)
 const catalogIssue = ref('')
-const runtime = ref<RuntimeSnapshot | null>(null)
+const runtime = shallowRef<RuntimeSummary | null>(null)
+const liveNodes = shallowRef<ProxyNode[] | null>(null)
 const runtimeIssue = ref('')
 const telemetryBusy = ref(false)
 const catalogSource = ref<'active' | 'candidate'>('active')
@@ -73,7 +92,6 @@ const sourceMap = computed(() => {
 })
 function nodeLabel(tag: string): string { return tag.replace(/^local-[a-f0-9-]{36}\//, '') }
 const nodeFilter = ref('all')
-const theme = ref<'system' | 'light' | 'dark'>('system')
 const autoRefresh = ref(true)
 const ipv6Network = computed(() => {
   const v = status.value?.ipv6
@@ -86,13 +104,12 @@ const ipv6Tunnel = computed(() => {
   if (!status.value.core_running) return '连接未启动'
   return status.value.ipv6.tun_route ? '已检测到 IPv6 接管路由' : '未检测到 IPv6 接管路由'
 })
-const speed = ref<{ up: number; down: number } | null>(null)
+const history = shallowRef<{ up: number; down: number }[]>([])
 const activities = ref<{ id: number; time: string; title: string; detail: string; failed: boolean }[]>([])
 let activityId = 0
 let telemetryTimer: ReturnType<typeof setTimeout> | undefined
-let previousSample: RuntimeSnapshot | null = null
 const catalog = computed(() => catalogSource.value === 'active' ? inspection.value?.active : inspection.value?.candidate)
-const displayNodes = computed(() => (catalogSource.value === 'active' && runtime.value ? runtime.value.nodes : catalog.value?.nodes ?? []).filter(node => !node.tag.startsWith('sb-easy-local-')))
+const displayNodes = computed(() => (catalogSource.value === 'active' && liveNodes.value?.length ? liveNodes.value : catalog.value?.nodes ?? []).filter(node => !node.tag.startsWith('sb-easy-local-')))
 const groups = computed(() => displayNodes.value.filter(item => item.member_count > 0))
 const filteredNodes = computed(() => displayNodes.value.filter(item =>
   (!sourceFilter.value || (sourceMap.value.get(item.tag)?.key ?? 'unknown') === sourceFilter.value) &&
@@ -100,10 +117,11 @@ const filteredNodes = computed(() => displayNodes.value.filter(item =>
   `${item.tag} ${item.type} ${item.selected}`.toLowerCase().includes(search.value.toLowerCase())))
 const runningCatalog = computed(() => inspection.value?.active ?? inspection.value?.candidate)
 const proxyEndpoint = computed(() => runningCatalog.value?.inbounds.find(item => ['mixed', 'socks', 'http'].includes(item.type)))
-const trafficReady = computed(() => status.value?.core_running && runtime.value?.running && !runtimeIssue.value)
 const sourceLabel = computed(() => catalogSource.value === 'active' ? '当前运行配置' : '已下载候选配置')
 function selectPage(value: Page): void {
+  if (page.value !== value && !operation.value && !actionFailed.value) actionNotice.value = ''
   page.value = value
+  menuOpen.value = false
   if (['profiles', 'rules', 'activity'].includes(value)) toolsOpen.value = true
   search.value = ''
   window.scrollTo({ top: 0 })
@@ -112,24 +130,53 @@ function record(title: string, detail: string, failed = false): void {
   activities.value.unshift({ id: ++activityId, time: new Date().toLocaleTimeString('zh-CN', { hour12: false }), title, detail, failed })
   activities.value = activities.value.slice(0, 100)
 }
+watch(dark, value => {
+  document.documentElement.dataset.theme = value ? 'dark' : 'light'
+}, { immediate: true })
 watch([theme, autoRefresh], () => {
-  document.documentElement.dataset.theme = theme.value
   try { localStorage.setItem('sb-easy-display', JSON.stringify({ theme: theme.value, autoRefresh: autoRefresh.value })) } catch { /* Settings still apply for this window. */ }
 })
+function resetTelemetry() {
+  runtime.value = null
+  history.value = []
+  liveNodes.value = null
+  runtimeIssue.value = ''
+}
+
+const sampleMethod = computed(() =>
+  telemetryMethod(page.value, catalogSource.value, hello.value?.supported_methods ?? []))
+watch([page, catalogSource], () => {
+  resetTelemetry()
+  if (!document.hidden) void readTelemetry()
+})
 async function readTelemetry(): Promise<void> {
-  if (destroyed || telemetryBusy.value || locked.value || !status.value?.core_running || !supports('runtime.snapshot')) return
+  const method = sampleMethod.value
+  if (destroyed || telemetryBusy.value || locked.value || !status.value?.core_running || !method) return
   telemetryBusy.value = true
+  const activePage = page.value
   const etag = status.value.config?.active_etag
+  const stale = () => destroyed || activePage !== page.value || method !== sampleMethod.value ||
+    locked.value || !status.value?.core_running || status.value.config?.active_etag !== etag
   try {
-    const sample = await bridge.request('runtime.snapshot', {}, { timeoutMs: 6_000 })
-    if (destroyed || locked.value || !status.value?.core_running || status.value.config?.active_etag !== etag || sample.etag !== etag) return
-    speed.value = rates(previousSample, sample)
-    previousSample = sample
-    runtime.value = sample
+    const sample = await bridge.request(method, {}, { timeoutMs: 6_000 })
+    if (stale() || sample.etag !== etag) return
     runtimeIssue.value = ''
+    if (activePage === 'proxies' && 'nodes' in sample) {
+      liveNodes.value = sample.nodes
+      return
+    }
+    const rate = rates(runtime.value, sample)
+    history.value = rate ? [...history.value.slice(-29), rate] : []
+    runtime.value = sample
   } catch (error) {
-    if (!destroyed) { runtime.value = null; speed.value = null; previousSample = null; runtimeIssue.value = errorMessage(error) }
-  } finally { telemetryBusy.value = false }
+    if (!stale()) {
+      resetTelemetry()
+      runtimeIssue.value = errorMessage(error)
+    }
+  } finally {
+    telemetryBusy.value = false
+    if (!destroyed && !document.hidden && (activePage !== page.value || method !== sampleMethod.value)) void readTelemetry()
+  }
 }
 async function pollTelemetry(): Promise<void> {
   if (destroyed) return
@@ -163,6 +210,8 @@ let refreshTimer: ReturnType<typeof setInterval> | undefined
 let runtimeTimer: ReturnType<typeof setTimeout> | undefined
 let runtimeGeneration = 0
 
+const needsEnrollment = computed(() => !enrollment.value?.enrolled && status.value?.mode !== 'independent')
+const modeLabel = computed(() => status.value?.mode === 'independent' ? '本机独立' : enrollment.value?.enrolled ? '中心受管' : '尚未配置')
 const phaseLabels: Record<string, string> = {
   UNENROLLED: '等待设备注册', STOPPED: '已断开', STARTING: '正在启动',
   RUNNING: '内核运行中', STOPPING: '正在停止', ROLLING_BACK: '正在恢复配置',
@@ -186,8 +235,10 @@ const stateDetail = computed(() => {
   if (connection.value === 'offline') return '本地后台暂未就绪。刷新状态会尝试自动恢复，具体原因见下方提示。'
   if (deviceStateError.value) return '本地设备资料无法读取，已有文件保持原样。请先修复存储问题；此时不能重新注册或覆盖设备状态。'
   if (status.value?.mode === 'independent') return runtimeDetail(status.value)
-  if (!enrollment.value?.enrolled) return '本机服务已就绪。请在下方粘贴管理面板生成的一次性注册链接，完成此设备的授权。'
-  if (status.value?.phase === 'RUNNING') return '代理已就绪。你可以在下方直接切换出口，无需断开连接。'
+  if (!enrollment.value?.enrolled) return supports('mode.set')
+    ? '可使用管理面板生成的注册链接，也可在下方选择独立模式。'
+    : '请在下方粘贴管理面板生成的注册链接。'
+  if (status.value?.phase === 'RUNNING') return '可在下方切换出口，已有连接不受影响。'
   return status.value ? runtimeDetail(status.value) : '正在读取本机内核状态。'
 })
 const checkedTime = computed(() => checkedAt.value?.toLocaleTimeString('zh-CN', { hour12: false }) ?? '尚未检查')
@@ -211,7 +262,7 @@ watch(actionNotice, value => { if (value) record(actionFailed.value ? '操作需
 watch(() => status.value?.phase, (value, old) => {
   if (value && value !== old) record(phaseLabels[value] ?? value, status.value ? runtimeDetail(status.value) : '')
   if (value !== 'RUNNING') {
-    runtime.value = null; previousSample = null; speed.value = null; runtimeIssue.value = ''
+    resetTelemetry()
     if (inspection.value) inspection.value = { ...inspection.value, active: null }
   }
 })
@@ -293,6 +344,9 @@ async function refresh(): Promise<void> {
   }
 }
 
+function focusEnrollment() {
+  document.getElementById('enrollment-uri')?.focus()
+}
 async function enroll(): Promise<void> {
   if (!canAct('enrollment.apply') || !enrollmentPreview.value.preview || enrollment.value?.enrolled) return
   const uri = enrollmentUri.value.trim()
@@ -347,7 +401,6 @@ async function resolveConfig(keepLocal: boolean) {
   operation.value = 'sync'
   try {
     config.value = await bridge.request('config.resolve', { keep_local: keepLocal }, { timeoutMs: 45_000 })
-    await refresh()
   } catch (error) { actionFailed.value = true; actionNotice.value = errorMessage(error) }
   finally { operation.value = null; if (!destroyed) await refresh() }
 }
@@ -476,8 +529,9 @@ async function validateConfig(): Promise<void> {
   actionFailed.value = false
   try {
     config.value = await bridge.request('config.validate', {}, { timeoutMs: 45_000 })
-    actionFailed.value = configStage(config.value, status.value).state !== 'valid'
-    actionNotice.value = configStage(config.value, status.value).detail
+    const validation = configStage(config.value, status.value)
+    actionFailed.value = validation.state !== 'valid'
+    actionNotice.value = validation.detail
   } catch (error) {
     actionFailed.value = true
     actionNotice.value = `${errorMessage(error)}。校验不会切换当前连接，请查看最新运行状态。`
@@ -547,11 +601,10 @@ onMounted(() => {
     if (['system', 'light', 'dark'].includes(saved.theme)) theme.value = saved.theme
     if (typeof saved.autoRefresh === 'boolean') autoRefresh.value = saved.autoRefresh
   } catch { /* Use safe display defaults. */ }
-  document.documentElement.dataset.theme = theme.value
   void refresh()
   void pollTelemetry()
-  // The initial service contract has no subscriptions yet. Bound polling and
-  // pause it while hidden; a restored window immediately checks for stale state.
+  compactLayout.addEventListener('change', closeMenu)
+  colorScheme.addEventListener('change', updateSystemTheme)
   refreshTimer = setInterval(refreshWhenVisible, 15_000)
   document.addEventListener('visibilitychange', refreshWhenVisible)
 })
@@ -562,32 +615,69 @@ onBeforeUnmount(() => {
   clearTimeout(telemetryTimer)
   stopRuntimePolling()
   document.removeEventListener('visibilitychange', refreshWhenVisible)
+  compactLayout.removeEventListener('change', closeMenu)
+  colorScheme.removeEventListener('change', updateSystemTheme)
   bridge.dispose()
 })
 </script>
 
 <template>
-  <div class="app-shell" data-testid="desktop-app" :data-page="page" :data-service-state="connection === 'online' ? 'connected' : connection === 'checking' ? 'loading' : 'disconnected'" :data-enrolled="enrollment?.enrolled === true ? 'true' : 'false'" :data-candidate="config?.candidate_available === true ? 'true' : 'false'" :data-busy="locked ? 'true' : 'false'" :data-validation="stage.state" :data-phase="status?.phase ?? 'UNKNOWN'" :data-core-running="status?.core_running ? 'true' : 'false'" :data-active-etag="configMetadata?.active_etag ?? ''" :data-telemetry="runtime?.running ? 'ready' : 'waiting'">
-    <aside class="sidebar">
-      <div class="brand"><img :src="brandMark" alt="" /><div><strong>sb-easy<span class="brand-dot">.</span></strong><span>你的网络，由你选择</span></div></div>
-      <div class="sidebar-label">工作空间</div>
+  <div class="app-shell" @keydown.esc="menuOpen = false" data-testid="desktop-app" :data-page="page" :data-service-state="connection === 'online' ? 'connected' : connection === 'checking' ? 'loading' : 'disconnected'" :data-enrolled="enrollment?.enrolled === true ? 'true' : 'false'" :data-candidate="config?.candidate_available === true ? 'true' : 'false'" :data-busy="locked ? 'true' : 'false'" :data-validation="stage.state" :data-phase="status?.phase ?? 'UNKNOWN'" :data-core-running="status?.core_running ? 'true' : 'false'" :data-active-etag="configMetadata?.active_etag ?? ''" :data-telemetry="runtime?.running ? 'ready' : 'waiting'">
+    <button v-if="menuOpen" class="nav-scrim" aria-hidden="true" tabindex="-1" @click="menuOpen = false"></button>
+    <aside id="app-sidebar" class="sidebar" :class="{ open: menuOpen }">
+      <div class="brand">
+        <img :src="brandMark" alt="" width="36" height="36" />
+        <strong>sb-easy</strong>
+        <button ref="menuClose" class="icon-button menu-toggle" aria-label="关闭导航" @click="menuOpen = false"><AppIcon name="close" /></button>
+      </div>
       <nav aria-label="主导航">
-        <button v-for="item in navigation.filter(item => ['overview', 'proxies', 'connections', 'logs'].includes(item.id))" :key="item.id" :data-testid="`nav-${item.id}`" :class="{ selected: page === item.id }" :aria-current="page === item.id ? 'page' : undefined" @click="selectPage(item.id)"><AppIcon :name="item.id" /><span>{{ item.label }}</span></button>
-        <div class="advanced-navigation">
-          <button class="tools-toggle" data-testid="tools-toggle" :aria-expanded="toolsOpen" aria-controls="advanced-tools" @click="toolsOpen = !toolsOpen"><span>更多工具</span><svg class="tools-chevron" :class="{ expanded: toolsOpen }" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>
-          <div id="advanced-tools" v-show="toolsOpen">
-          <button v-for="item in navigation.filter(item => ['profiles','rules','activity'].includes(item.id))" :key="item.id" :data-testid="`nav-${item.id}`" :class="{ selected: page === item.id }" :aria-current="page === item.id ? 'page' : undefined" @click="selectPage(item.id)"><AppIcon :name="item.id" /><span>{{ item.label }}</span></button>
-          </div>
+        <span class="sidebar-label">工作区</span>
+        <button v-for="item in navigation.filter(item => ['overview', 'proxies', 'connections', 'logs'].includes(item.id))"
+          :key="item.id" :data-testid="'nav-' + item.id" :aria-current="page === item.id ? 'page' : undefined" @click="selectPage(item.id)">
+          <AppIcon :name="item.id" />{{ item.label }}
+        </button>
+        <button class="tools-toggle" data-testid="tools-toggle" :aria-expanded="toolsOpen" aria-controls="advanced-tools" @click="toolsOpen = !toolsOpen">
+          配置与工具 <svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" /></svg>
+        </button>
+        <div id="advanced-tools" v-show="toolsOpen">
+          <button v-for="item in navigation.filter(item => ['profiles','rules','activity'].includes(item.id))"
+            :key="item.id" :data-testid="'nav-' + item.id" :aria-current="page === item.id ? 'page' : undefined" @click="selectPage(item.id)">
+            <AppIcon :name="item.id" />{{ item.label }}
+          </button>
+          <button data-testid="nav-diagnostics" :aria-current="page === 'diagnostics' ? 'page' : undefined" @click="selectPage('diagnostics')"><AppIcon name="diagnostics" />连接诊断</button>
         </div>
-        <button v-for="item in enabledExtensions" :key="item.id" :data-testid="`nav-${item.id}`" :class="{selected:page===item.id}" :aria-current="page===item.id ? 'page' : undefined" @click="openExtension(item.id)"><AppIcon :name="item.id"/><span>{{ item.name }}</span></button>
+        <span class="sidebar-label">扩展</span>
+        <button data-testid="nav-extensions" :aria-current="page === 'extensions' ? 'page' : undefined" @click="selectPage('extensions')"><AppIcon name="extensions" />扩展商店</button>
+        <button v-for="item in enabledExtensions" :key="item.id" :data-testid="'nav-' + item.id" :aria-current="page === item.id ? 'page' : undefined" @click="openExtension(item.id)">
+          <AppIcon :name="item.id" />{{ item.name }}
+        </button>
       </nav>
       <div class="sidebar-bottom">
-        <button data-testid="nav-diagnostics" class="sidebar-service" @click="selectPage('diagnostics')"><span class="state-dot" :class="{ ready: connection === 'online' }"></span><div><strong>服务 {{ serviceLabel }}</strong><span>{{ hello ? `v${hello.service_version}` : '等待服务响应' }}</span></div><AppIcon name="arrow" /></button>
-        <button class="settings-nav" data-testid="nav-settings" :class="{ selected: page === 'settings' }" @click="selectPage('settings')"><AppIcon name="settings" /><span>设置</span></button>
+        <button data-testid="nav-settings" :aria-current="page === 'settings' ? 'page' : undefined" @click="selectPage('settings')"><AppIcon name="settings" />设置</button>
+        <button class="sidebar-service" @click="selectPage('diagnostics')">
+          <AppIcon name="computer" />
+          <span><strong>{{ deviceMetadata?.host_name || 'Windows 客户端' }}</strong>
+            <small><i class="state-dot" :class="{ ready: connection === 'online' }"></i>服务{{ serviceLabel }}</small>
+          </span>
+          <AppIcon name="arrow" />
+        </button>
       </div>
     </aside>
-    <main id="main-content">
-      <header class="page-header"><div><h1>{{ currentPage.label }}</h1><p class="page-description">{{ currentPage.description }}</p></div><div class="header-actions"><span class="status-tag" :class="{ pending: !status?.core_running }"><span class="state-dot" :class="{ ready: status?.core_running }"></span>{{ status?.core_running ? '代理已启动' : '未连接' }}</span><button class="refresh-button" data-testid="status-refresh" :disabled="locked" @click="refresh"><AppIcon name="refresh" :class="{ spinning: busy }" />{{ busy ? '检查中' : '刷新' }}</button></div></header>
+    <main id="main-content" :inert="menuOpen">
+      <header class="page-header">
+        <button ref="menuToggle" class="icon-button menu-toggle" aria-label="打开导航" aria-controls="app-sidebar" :aria-expanded="menuOpen" @click="menuOpen = true"><AppIcon name="menu" /></button>
+        <div class="page-title">
+          <h1>{{ currentPage.label }}</h1>
+          <p v-if="page !== 'overview'" class="page-description">{{ currentPage.description }}</p>
+        </div>
+        <div class="header-actions">
+          <span class="checked-time">上次更新 {{ checkedTime }}</span>
+          <button class="icon-button" :aria-label="dark ? '切换到浅色' : '切换到深色'" :title="dark ? '切换到浅色' : '切换到深色'" @click="theme = dark ? 'light' : 'dark'">
+            <AppIcon :name="dark ? 'sun' : 'moon'" />
+          </button>
+          <button class="refresh-button" data-testid="status-refresh" :disabled="locked" @click="refresh"><AppIcon name="refresh" :class="{ spinning: busy }" />刷新</button>
+        </div>
+      </header>
       <div v-if="issue && connection !== 'host_missing'" class="error-notice" role="alert"><strong>服务通信未完成</strong><span>{{ issue.message }}</span>
         <template v-if="bridge.available && connection === 'offline'">
           <button class="connect-button" data-testid="service-authorize" :disabled="locked" @click="startService">{{ operation === 'service' ? '等待管理员授权与服务启动…' : '授权并启动服务' }}</button>
@@ -598,24 +688,46 @@ onBeforeUnmount(() => {
       <div v-if="actionNotice && !(actionFailed && status?.runtime_error && actionNotice.includes(status.runtime_error.message))" class="action-notice" :class="{ failed: actionFailed }" :role="actionFailed ? 'alert' : 'status'">{{ actionNotice }}</div>
 
       <template v-if="page === 'overview'">
-        <UsageModePanel v-if="supports('mode.set')" :mode="status?.mode ?? (enrollment?.enrolled ? 'managed' : 'unconfigured')" :disabled="!canAct('mode.set')" :running="status?.core_running === true" :managed-available="status?.managed_available === true" :independent-available="status?.independent_available === true" @change="changeMode" @import="selectPage('proxies')" />
         <section class="connection-card" :class="{ 'is-running': status?.core_running }" aria-labelledby="connection-title" aria-live="polite" :aria-busy="locked" data-testid="connection-summary">
-          <div class="connection-top"><div><div class="state-kicker"><span class="state-dot" :class="{ ready: status?.core_running }"></span>{{ status?.core_running ? '本机代理已就绪' : '连接状态' }}</div><h2 id="connection-title">{{ stateLabel }}</h2><p>{{ stateDetail }}</p></div><div class="connection-action"><button v-if="!status?.core_running || controls.canStart || operation === 'start'" class="connect-button" data-testid="connection-start" :disabled="!canAct('connection.start') || !controls.canStart" @click="changeConnection('start')"><AppIcon name="power" />{{ operation === 'start' ? '正在启动…' : controls.startLabel }}</button><button v-if="controls.canStop || operation === 'stop'" class="secondary-button" data-testid="connection-stop" :disabled="!canAct('connection.stop') || !controls.canStop" @click="changeConnection('stop')">{{ operation === 'stop' ? '正在断开…' : '断开连接' }}</button></div></div>
+          <div class="connection-copy">
+            <div class="state-kicker"><span class="state-dot" :class="{ ready: status?.core_running }"></span>本机代理</div>
+            <h2 id="connection-title">{{ stateLabel }}</h2>
+            <p>{{ stateDetail }}</p>
+            <div v-if="!needsEnrollment" class="connection-facts">
+              <button v-if="supports('mode.set')" :aria-expanded="modeOpen" @click="modeOpen = !modeOpen">
+                <AppIcon name="layers" />{{ modeLabel }}<svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" /></svg>
+              </button>
+              <span v-if="status?.tun_active">TUN 已启用</span>
+              <span v-if="proxyEndpoint">{{ proxyEndpoint.listen }}:{{ proxyEndpoint.port }}</span>
+            </div>
+          </div>
+          <div class="connection-action">
+            <svg class="orbits" aria-hidden="true" viewBox="-220 -160 440 320">
+              <circle v-for="r in [90,120,150,180,210]" :key="r" :r="r" />
+              <ellipse rx="215" ry="78" transform="rotate(-26)" />
+              <ellipse rx="200" ry="94" transform="rotate(24)" />
+              <circle class="satellite" cx="-125" cy="-8" r="3" /><circle class="satellite" cx="95" cy="117" r="4" />
+              <circle class="satellite" cx="76" cy="-95" r="4" />
+            </svg>
+            <button v-if="needsEnrollment && supports('enrollment.apply')" class="power-action" :disabled="!canAct('enrollment.apply')" @click="focusEnrollment">
+              <AppIcon name="layers" />设备注册
+            </button>
+            <button v-else-if="!status?.core_running || controls.canStart || operation === 'start'" class="power-action"
+              :class="{ 'apply-action': controls.canStop }" data-testid="connection-start" :disabled="!canAct('connection.start') || !controls.canStart" @click="changeConnection('start')">
+              <AppIcon v-if="!controls.canStop" name="power" />{{ operation === 'start' ? '正在启动…' : controls.startLabel }}
+            </button>
+            <button v-if="controls.canStop || operation === 'stop'" class="power-action" data-testid="connection-stop"
+              :disabled="!canAct('connection.stop') || !controls.canStop" @click="changeConnection('stop')">
+              <AppIcon name="power" />{{ operation === 'stop' ? '正在断开…' : '断开连接' }}
+            </button>
+          </div>
         </section>
-        <TailscalePanel :bridge="bridge" :supported="supports('tailscale.status')" :connected="connection === 'online'" :running="status?.core_running === true" :disabled="locked" :auto-refresh="autoRefresh" :revision="`${configMetadata?.active_etag ?? ''}/${configMetadata?.downloaded_etag ?? ''}`" />
-        <ServiceRouting v-if="routingGroups.length" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.set')" :pending="pendingRouting" :live="config?.routing_live === true" @select="setServiceRouting" />
-        <HealthSettingsPanel v-if="supports('routing.health.set') && config?.health_policy && config.candidate_available" :policy="config.health_policy" :snapshot="config.health" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.health.set')" :running="status?.core_running === true" @save="saveHealthPolicy" @automatic="saveAutomaticGroup" @check="checkHealth" />
-        <LocalGroupEditor v-if="supports('routing.group_save') && config?.candidate_available" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.group_save')" :pending="pendingRouting" @save="saveLocalGroup" @remove="removeLocalGroup" />
-        <div v-if="catalogIssue" class="error-notice" role="alert">{{ catalogIssue }}</div>
-        <section v-if="(enrollment?.enrolled || status?.mode === 'independent') && !routingGroups.length" class="panel empty-inline"><p>{{ configIssue || '尚未读取到可用出口，请同步配置或检查服务版本。' }}</p><button class="text-button" @click="selectPage('profiles')">前往配置管理 →</button></section>
-        <section class="traffic-metrics" aria-label="实时流量">
-          <article><span><AppIcon name="up" />上传速率</span><strong>{{ trafficReady ? bytes(speed?.up) : '—' }}<small v-if="trafficReady && speed">/s</small></strong><p>{{ trafficReady ? `累计 ${bytes(runtime?.upload_total)}` : status?.core_running ? '等待流量数据' : '连接后开始统计' }}</p></article>
-          <article><span><AppIcon name="down" />下载速率</span><strong>{{ trafficReady ? bytes(speed?.down) : '—' }}<small v-if="trafficReady && speed">/s</small></strong><p>{{ trafficReady ? `累计 ${bytes(runtime?.download_total)}` : status?.core_running ? '等待流量数据' : '连接后开始统计' }}</p></article>
-          <article><span><AppIcon name="connections" />活动连接</span><strong>{{ trafficReady ? runtime?.connection_count : '—' }}</strong><button class="text-button" @click="selectPage('connections')">查看连接 <span>↗</span></button></article>
-          <article><span><AppIcon name="proxies" />配置节点</span><strong>{{ runningCatalog?.node_count ?? '—' }}</strong><button class="text-button" @click="selectPage('proxies')">查看代理 <span>↗</span></button></article>
-        </section>
-        <div v-if="enrollment?.enrolled" class="home-config-link"><span>共享配置 · {{ profileName }}</span><button class="text-button" @click="selectPage('profiles')">管理配置 →</button><button class="text-button" @click="selectPage('rules')">查看规则 →</button></div>
-                <section v-if="!enrollment?.enrolled && status?.mode !== 'independent'" class="device-card" aria-labelledby="enrollment-title">
+      </template>
+
+      <template v-if="page === 'overview' || page === 'profiles'">
+        <UsageModePanel v-if="supports('mode.set') && (page === 'profiles' || modeOpen || needsEnrollment)" :mode="status?.mode ?? (enrollment?.enrolled ? 'managed' : 'unconfigured')" :disabled="!canAct('mode.set')" :running="status?.core_running === true" :managed-available="status?.managed_available === true" :independent-available="status?.independent_available === true" @change="changeMode" @import="selectPage('proxies')" />
+        <section v-if="page === 'profiles'" class="config-workflow"><div :class="{ done: enrollment?.enrolled }"><span>01</span><strong>设备授权</strong><p>{{ deviceLabel }}</p></div><div :class="{ done: config?.candidate_available }"><span>02</span><strong>配置同步</strong><p>{{ config?.candidate_available ? '已有下载版本' : '等待下载' }}</p></div><div :class="{ done: stage.state === 'valid' }"><span>03</span><strong>内核校验</strong><p>{{ stage.label }}</p></div><div :class="{ done: status?.core_running }"><span>04</span><strong>启动连接</strong><p>{{ coreLabel }}</p></div></section>
+        <section v-if="needsEnrollment" class="device-card" aria-labelledby="enrollment-title">
           <div class="section-heading"><h2 id="enrollment-title">注册这台设备</h2><span>一次性设备授权</span></div>
           <p class="section-description">在管理面板的“设备”页面生成注册链接，然后粘贴到这里。</p>
           <form @submit.prevent="enroll">
@@ -628,50 +740,49 @@ onBeforeUnmount(() => {
             <div class="form-footer"><button class="primary-button" data-testid="enrollment-submit" :disabled="!canAct('enrollment.apply') || !enrollmentPreview.preview">{{ operation === 'enroll' ? '正在注册…' : '注册设备' }}</button><span v-if="deviceStateError">请先修复设备存储，原有资料不会被覆盖</span><span v-else-if="connection !== 'online'">请先连接本机服务</span><span v-else-if="!supports('enrollment.apply')">当前服务版本不支持设备注册</span></div>
           </form>
         </section>
+      </template>
 
+      <template v-if="page === 'overview'">
+        <TrafficSummary v-if="status?.mode === 'independent' || enrollment?.enrolled"
+          :sample="runtime" :history="history" :node-count="runningCatalog?.node_count" :running="status?.core_running === true"
+          @connections="selectPage('connections')" @proxies="selectPage('proxies')" />
+        <p v-if="runtimeIssue" class="input-hint" role="status">流量数据暂不可用 · {{ runtimeIssue }}</p>
+        <ServiceRouting v-if="routingGroups.length" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.set')" :pending="pendingRouting" :live="config?.routing_live === true" @select="setServiceRouting" />
+        <div v-if="catalogIssue" class="error-notice" role="alert">{{ catalogIssue }}</div>
+        <section v-if="(enrollment?.enrolled || status?.mode === 'independent') && !routingGroups.length" class="panel empty-inline"><p>{{ configIssue || '尚未读取到可用出口，请同步配置或检查服务版本。' }}</p><button class="text-button" @click="selectPage('profiles')">前往配置管理 →</button></section>
+        <div v-if="enrollment?.enrolled" class="home-config-link"><span>共享配置 · {{ profileName }}</span><button class="text-button" @click="selectPage('profiles')">管理配置 →</button><button class="text-button" @click="selectPage('rules')">查看规则 →</button></div>
+        <TailscalePanel :bridge="bridge" :supported="supports('tailscale.status')" :connected="connection === 'online'" :running="status?.core_running === true" :disabled="locked" :auto-refresh="autoRefresh" :revision="`${configMetadata?.active_etag ?? ''}/${configMetadata?.downloaded_etag ?? ''}`" />
+        <HealthSettingsPanel v-if="supports('routing.health.set') && config?.health_policy && config.candidate_available" :policy="config.health_policy" :snapshot="config.health" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.health.set')" :running="status?.core_running === true" @save="saveHealthPolicy" @automatic="saveAutomaticGroup" @check="checkHealth" />
+        <LocalGroupEditor v-if="supports('routing.group_save') && config?.candidate_available" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.group_save')" :pending="pendingRouting" @save="saveLocalGroup" @remove="removeLocalGroup" />
       </template>
 
       <template v-else-if="page === 'proxies'">
-        <button class="secondary-button" @click="selectPage('diagnostics')">主动测速与网址路由测试 →</button>
         <SubscriptionsPanel :summary="subscriptionSummary" :independent="status?.mode === 'independent'" :disabled="!canAct('subscriptions.import')" :busy="operation === 'subscription'" :filter="sourceFilter" @filter="sourceFilter = $event" @add="input => changeSubscription('add', '', input)" @refresh="id => changeSubscription('refresh', id)" @remove="id => changeSubscription('remove', id)" />
-        <div class="content-toolbar"><div class="segments" aria-label="配置来源"><button :class="{ active: catalogSource === 'active' }" @click="catalogSource = 'active'">当前运行</button><button :class="{ active: catalogSource === 'candidate' }" @click="catalogSource = 'candidate'">已下载配置</button></div><label class="search-box"><AppIcon name="search" /><input v-model="search" :placeholder="page === 'proxies' ? '搜索节点或协议' : '搜索域名、规则或出口'" :aria-label="page === 'proxies' ? '搜索节点' : '搜索路由规则'" /></label></div>
-        <div class="data-source-line"><span>{{ sourceLabel }} · <code>{{ shortVersion(catalog?.etag) }}</code></span><span v-if="catalog">{{ page === 'proxies' ? `${catalog.node_count} 个出站` : `${catalog.rule_count} 条规则` }}</span></div>
+        <div class="content-toolbar nodes-toolbar"><div class="segments" aria-label="配置来源"><button :class="{ active: catalogSource === 'active' }" @click="catalogSource = 'active'">当前运行</button><button :class="{ active: catalogSource === 'candidate' }" @click="catalogSource = 'candidate'">已下载配置</button></div><label class="search-box"><AppIcon name="search" /><input v-model="search" placeholder="搜索节点或协议" aria-label="搜索节点" /></label>
+          <button class="secondary-button" @click="selectPage('diagnostics')"><AppIcon name="diagnostics" />测速与路由测试</button>
+        </div>
+        <div class="data-source-line"><span>{{ sourceLabel }} · <code>{{ shortVersion(catalog?.etag) }}</code></span><span v-if="catalog">{{ catalog.node_count }} 个出站</span></div>
         <div v-if="catalogIssue" class="error-notice" role="alert">{{ catalogIssue }}</div>
+        <p v-if="runtimeIssue" class="input-hint" role="status">实时节点状态暂不可用 · {{ runtimeIssue }}</p>
         <div v-if="!catalog" class="panel empty-state"><AppIcon :name="page" /><h2>{{ catalogSource === 'active' ? '尚无运行配置' : '还没有下载配置' }}</h2><p>{{ catalogSource === 'active' ? '启动连接后可查看实际生效的节点与规则，也可以先查看已下载配置。' : '导入本机订阅，或注册设备并同步配置后，可在这里查看节点与路由规则。' }}</p><button class="secondary-button" @click="catalogSource === 'active' && inspection?.candidate ? catalogSource = 'candidate' : selectPage('profiles')">{{ catalogSource === 'active' && inspection?.candidate ? '查看已下载配置' : '前往配置管理' }}</button></div>
         <template v-else>
           <section v-if="groups.length" class="proxy-groups"><article v-for="group in groups" :key="group.tag" class="panel group-card"><div class="section-heading"><span class="group-icon"><AppIcon name="proxies" /></span><span class="status-tag">{{ nodeKind(group.type) }}</span></div><h2>{{ group.tag }}</h2><p>当前出口</p><strong>{{ group.selected || '由内核自动选择' }}</strong><span class="group-count">{{ group.member_count }} 个成员 · {{ catalogSource === 'active' && runtime ? '内核实时状态' : '配置初始值' }}</span></article></section>
           <div class="section-heading node-heading"><h2>节点列表 <span>{{ filteredNodes.length }}</span></h2><div class="segments"><button :class="{ active: nodeFilter === 'all' }" @click="nodeFilter = 'all'">全部</button><button :class="{ active: nodeFilter === 'nodes' }" @click="nodeFilter = 'nodes'">节点</button><button :class="{ active: nodeFilter === 'groups' }" @click="nodeFilter = 'groups'">代理组</button></div></div>
-          <div class="node-grid"><article v-for="(node, index) in filteredNodes" :key="`${node.tag}-${index}`" class="node-card" :class="{ 'default-node': node.tag === catalog.final }"><div class="node-avatar">{{ node.member_count ? '组' : node.type.toLowerCase() === 'direct' ? '直' : Array.from(nodeLabel(node.tag))[0]?.toUpperCase() || 'N' }}</div><div class="node-copy"><h3>{{ nodeLabel(node.tag) || '未命名出站' }}</h3><span>{{ nodeKind(node.type) }} · {{ sourceMap.get(node.tag)?.name ?? '其他 / 未知来源' }}<b v-if="node.tag === catalog.final">默认出口</b></span></div><span class="node-delay" :class="{ measured: node.delay }">{{ node.delay ? `${node.delay} ms` : '未测速' }}</span><details v-if="node.members.length"><summary>查看组成员</summary><ul><li v-for="member in node.members" :key="member">{{ member }}</li></ul><p v-if="node.member_count > node.members.length">另有 {{ node.member_count - node.members.length }} 个成员</p></details></article></div>
-          <div v-if="!filteredNodes.length" class="panel empty-inline"><p>没有匹配的节点</p><button class="text-button" @click="search = ''; nodeFilter = 'all'; sourceFilter = ''">清除筛选</button></div><p class="collection-note">服务出口可在“连接”页面选择。此处显示内核已有的延迟记录；可前往连接诊断发起测速。</p><p v-if="catalog.node_count > catalog.nodes.length" class="collection-note">配置包含 {{ catalog.node_count }} 个出站，当前最多展示 1024 个。</p>
+          <div class="node-grid"><article v-for="(node, index) in filteredNodes" :key="`${node.tag}-${index}`" class="node-card" :class="{ 'default-node': node.tag === catalog.final }"><div class="node-avatar"><AppIcon :name="node.member_count ? 'layers' : 'globe'" /></div><div class="node-copy"><h3>{{ nodeLabel(node.tag) || '未命名出站' }}</h3><span>{{ nodeKind(node.type) }} · {{ sourceMap.get(node.tag)?.name ?? '其他 / 未知来源' }}<b v-if="node.tag === catalog.final">默认出口</b></span></div><span class="node-delay" :class="{ measured: node.delay }"><AppIcon v-if="node.delay" name="signal" />{{ node.delay ? `${node.delay} ms` : '未测速' }}</span><details v-if="node.members.length"><summary>查看组成员</summary><ul><li v-for="member in node.members" :key="member">{{ member }}</li></ul><p v-if="node.member_count > node.members.length">另有 {{ node.member_count - node.members.length }} 个成员</p></details></article></div>
+          <div v-if="!filteredNodes.length" class="panel empty-inline"><p>没有匹配的节点</p><button class="text-button" @click="search = ''; nodeFilter = 'all'; sourceFilter = ''">清除筛选</button></div><p class="collection-note">可在“连接概览”切换出口，在“连接诊断”测量延迟。</p><p v-if="catalog.node_count > catalog.nodes.length" class="collection-note">配置包含 {{ catalog.node_count }} 个出站，当前最多展示 1024 个。</p>
         </template>
 
       </template>
 
       <template v-else-if="page === 'profiles'">
-        <UsageModePanel v-if="supports('mode.set')" :mode="status?.mode ?? (enrollment?.enrolled ? 'managed' : 'unconfigured')" :disabled="!canAct('mode.set')" :running="status?.core_running === true" :managed-available="status?.managed_available === true" :independent-available="status?.independent_available === true" @change="changeMode" @import="selectPage('proxies')" />
-        <section class="config-workflow"><div :class="{ done: enrollment?.enrolled }"><span>01</span><strong>设备授权</strong><p>{{ deviceLabel }}</p></div><div :class="{ done: config?.candidate_available }"><span>02</span><strong>配置同步</strong><p>{{ config?.candidate_available ? '已有下载版本' : '等待下载' }}</p></div><div :class="{ done: stage.state === 'valid' }"><span>03</span><strong>内核校验</strong><p>{{ stage.label }}</p></div><div :class="{ done: status?.core_running }"><span>04</span><strong>启动连接</strong><p>{{ coreLabel }}</p></div></section>
-                <section v-if="!enrollment?.enrolled && status?.mode !== 'independent'" class="device-card" aria-labelledby="enrollment-title">
-          <div class="section-heading"><h2 id="enrollment-title">注册这台设备</h2><span>一次性设备授权</span></div>
-          <p class="section-description">在管理面板的“设备”页面生成注册链接，然后粘贴到这里。</p>
-          <form @submit.prevent="enroll">
-            <label class="input-label" for="enrollment-uri">完整注册链接</label>
-            <textarea id="enrollment-uri" v-model="enrollmentUri" data-testid="enrollment-uri" rows="3" maxlength="16384" autocomplete="off" autocapitalize="off" :spellcheck="false" :disabled="locked || !!deviceStateError || enrollment?.enrolled === true" placeholder="sbeasy://enroll?server=…&amp;code=…" aria-describedby="enrollment-privacy"></textarea>
-            <p id="enrollment-privacy" class="input-hint">链接仅用于这次注册，提交后立即清空，不保存在界面设置中。</p>
-            <div v-if="enrollmentPreview.preview" class="server-preview"><span>将注册到</span><strong>{{ enrollmentPreview.preview.serverOrigin }}</strong></div>
-            <p v-if="enrollmentPreview.preview && !enrollmentPreview.preview.secure" class="http-notice" role="status">此服务器使用 HTTP，注册码和设备凭据会通过未加密连接传输。请确认这是可信网络中的服务器。</p>
-            <p v-if="enrollmentPreview.error" class="validation-error" role="status">{{ enrollmentPreview.error }}</p>
-            <div class="form-footer"><button class="primary-button" data-testid="enrollment-submit" :disabled="!canAct('enrollment.apply') || !enrollmentPreview.preview">{{ operation === 'enroll' ? '正在注册…' : '注册设备' }}</button><span v-if="deviceStateError">请先修复设备存储，原有资料不会被覆盖</span><span v-else-if="connection !== 'online'">请先连接本机服务</span><span v-else-if="!supports('enrollment.apply')">当前服务版本不支持设备注册</span></div>
-          </form>
-        </section>
-
-                <section v-if="enrollment?.enrolled" class="device-card" aria-labelledby="device-title">
+        <section v-if="enrollment?.enrolled" class="device-card" aria-labelledby="device-title">
           <div class="section-heading"><h2 id="device-title">{{ deviceMetadata?.host_name || '已注册设备' }}</h2><span class="status-tag">已授权</span></div>
           <dl class="diagnostic-list compact"><div><dt>管理服务器</dt><dd>{{ deviceMetadata?.server_origin || '尚未读取' }}</dd></div><div><dt>配置 Profile</dt><dd>{{ profileName }}</dd></div></dl>
           <div v-if="!confirmForget" class="form-footer"><button class="text-button danger-text" :disabled="!canAct('enrollment.forget') || !controls.canForget" @click="confirmForget = true">忘记此设备</button><span v-if="!controls.canForget">请先断开连接</span></div>
           <div v-else class="forget-confirm" role="group" aria-labelledby="forget-title"><h3 id="forget-title">清除此电脑上的注册信息？</h3><p>本地设备凭据和已下载配置将被清除。再次注册需要在管理面板生成新的注册链接。</p><div class="confirmation-actions"><button class="secondary-button" :disabled="locked" @click="confirmForget = false">保留设备</button><button class="danger-button" data-testid="enrollment-forget-confirm" :disabled="!canAct('enrollment.forget') || !controls.canForget" @click="forget">{{ operation === 'forget' ? '正在清除…' : '确认忘记设备' }}</button></div></div>
         </section>
 
-                <section v-if="enrollment?.enrolled || status?.mode === 'independent'" class="device-card" aria-labelledby="config-title" data-testid="candidate-summary">
+        <section v-if="enrollment?.enrolled || status?.mode === 'independent'" class="device-card" aria-labelledby="config-title" data-testid="candidate-summary">
           <div class="section-heading"><h2 id="config-title">{{ status?.mode === 'independent' ? '独立配置' : '服务器配置' }}</h2><button v-if="enrollment?.enrolled" class="secondary-button" data-testid="config-refresh" :disabled="!canAct('config.refresh')" @click="downloadConfig">{{ operation === 'sync' ? '正在下载…' : '下载最新配置' }}</button></div>
           <p v-if="config?.config_base_version" class="input-hint">基础配置 {{ config.config_base_version }} · 个性化配置 {{ config.config_patch_version || '继承默认' }} · {{ config.config_sync_pending ? '本机修改等待同步' : '已同步到服务器' }}</p>
           <div v-if="config?.config_sync_pending && supports('config.resolve')" class="confirmation-actions"><button class="secondary-button" :disabled="locked" @click="resolveConfig(false)">采用服务器配置</button><button class="secondary-button" :disabled="locked" @click="resolveConfig(true)">保留本机修改并同步</button></div>

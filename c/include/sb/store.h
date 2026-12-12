@@ -124,6 +124,7 @@ typedef struct {
     char *clash_secret;
     char *last_seen, *singbox_state; /* nullable */
     bool enabled; /* default true */
+    bool can_operate; /* Request-specific, only set by sb_store_list_hosts_for_user. */
     char *created_at, *updated_at;
     size_t assigned_outbounds;
 } sb_host;
@@ -293,6 +294,7 @@ int sb_store_update_profile_at_version(sb_store *s, const sb_config_profile *pro
 int sb_store_delete_profile(sb_store *s, const char *id, sb_err *err);
 
 int sb_store_list_hosts(sb_store *s, sb_host_vec *out, sb_err *err);
+int sb_store_list_hosts_for_user(sb_store *s, const char *user_id, sb_host_vec *out, sb_err *err);
 int sb_store_find_host(sb_store *s, const char *id, sb_host *out, sb_err *err);
 int sb_store_create_host(sb_store *s, const sb_host *host, sb_host *out, sb_err *err);
 int sb_store_update_host(sb_store *s, const sb_host *host, sb_host *out, sb_err *err);
@@ -336,6 +338,13 @@ int sb_store_acknowledge_host_command_n(sb_store *s, const char *host_id, const 
 int sb_store_update_proxy_latency(sb_store *s, const sb_proxy_record *expected, const double *latency,
                                   sb_err *err);
 
+/* Counts include disabled rows. All values come from the same snapshot. */
+int sb_store_system_counts(sb_store *s, int64_t *nodes, int64_t *subscriptions, int64_t *peers, sb_err *err);
+/* Owned dashboard counts and bounded device and latency previews. */
+sbj *sb_store_dashboard(sb_store *s, sb_err *err);
+/* Owned array of {id, name, tags} for subscriptions matching rendered outbounds.
+ * Never includes URLs, credentials or nodes outside the rendered set. */
+sbj *sb_store_subscription_sources(sb_store *s, const sbj *outbounds, sb_err *err);
 int sb_store_list_proxy_nodes(sb_store *s, sb_proxy_record_vec *out, sb_err *err);
 int sb_store_find_proxy_node(sb_store *s, const char *id, sb_proxy_record *out, sb_err *err);
 int sb_store_create_proxy_node(sb_store *s, const sb_proxy_record *node, sb_proxy_record *out,
@@ -349,16 +358,16 @@ int sb_store_upsert_proxy_nodes(sb_store *s, const sb_parsed_node *nodes, size_t
                                 sb_err *err);
 
 int sb_store_list_subscriptions(sb_store *s, sb_subscription_vec *out, sb_err *err);
+/* Enabled sources due at or before now (Unix seconds), in subscription name order. */
+int sb_store_due_subscription_ids(sb_store *s, int64_t now, sb_strvec *out, sb_err *err);
 int sb_store_find_subscription(sb_store *s, const char *id, sb_subscription *out, sb_err *err);
 int sb_store_create_subscription(sb_store *s, const sb_subscription *sub, sb_subscription *out,
                                  sb_err *err);
 int sb_store_update_subscription(sb_store *s, const sb_subscription *sub, sb_subscription *out,
                                  sb_err *err);
 int sb_store_delete_subscription(sb_store *s, const char *id, sb_err *err);
-int sb_store_record_subscription_fetch(sb_store *s, const char *id,
-                                       const sb_subscription_fetch_result *result, sb_err *err);
 /* Atomic refresh, guarded by the URL snapshot that was actually fetched.
- * Returns conflict if the source changed/deleted while the request was in flight.
+ * Returns conflict if the source changed, or not found if it was deleted.
  * Caller owns result; its parse diagnostics/usage are retained. */
 int sb_store_apply_subscription_fetch(sb_store *s, const sb_subscription *expected,
                                       const sb_parsed_node *nodes, size_t count,

@@ -234,8 +234,7 @@ static int adapt_endpoints(sbj *candidate, sbw_error *error) {
         }
         if (!sbj_string_is(sbj_get(endpoint, "type"), "wireguard"))
             return fail(error, "RUNTIME_CONFIG_UNSUPPORTED");
-        /* Managed WireGuard is inside sing-box, independent of a desktop WG
-         * service. Preserve keys, peers, addresses and server-owned routes. */
+        /* Keep explicitly configured tunnel endpoints inside sing-box. */
         sbj_set_bool(endpoint, "system", false);
         sbj_del(endpoint, "name");
         adapt_dialers(endpoint);

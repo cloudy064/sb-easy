@@ -5,20 +5,29 @@
         <h2>{{ t('page.subscriptions.title') }}</h2>
         <p class="text-sm text-muted" style="margin-top:0.25rem">{{ t('page.subscriptions.desc') }}</p>
       </div>
-      <button class="btn-primary" @click="startAdd">{{ t('subs.add') }}</button>
+      <button class="btn-primary" @click="startAdd"><Icon name="plus" :size="18"/>{{ t('subs.add') }}</button>
     </div>
 
+    <div v-if="store.subs.length" class="flex-between mb-4">
+      <input type="search" v-model.trim="filter" :placeholder="locale === 'zh' ? '搜索订阅名称或来源' : 'Search subscriptions'" style="max-width:340px" />
+      <span class="text-muted text-sm">{{ matching.length }} / {{ store.subs.length }}</span>
+    </div>
     <div v-if="store.loading" class="loading-center"><div class="spinner"></div></div>
     <div v-else-if="store.subs.length === 0" class="empty-state">
       <span class="empty-icon">&infin;</span>
       <p>{{ t('subs.empty') }}</p>
     </div>
 
-    <div v-else class="section-stack">
-      <article v-for="sub in store.subs" :key="sub.id" class="card sub-card">
+    <div v-else-if="!matching.length" class="empty-state">{{ locale === 'zh' ? '没有匹配的订阅' : 'No matching subscriptions' }}</div>
+    <div v-else class="subscription-grid">
+      <article v-for="sub in matching" :key="sub.id" class="card sub-card">
         <div class="sub-main">
           <div class="sub-info">
-            <h3 class="sub-name">{{ sub.name }}</h3>
+            <h3 class="sub-name">
+              <span class="sub-icon"><Icon name="subs" :size="18"/></span>
+              <span class="truncate">{{ sub.name }}</span>
+              <span class="state" :class="{ ready:sub.enabled }">{{ sub.enabled ? (locale === 'zh' ? '已启用' : 'Enabled') : t('subs.paused') }}</span>
+            </h3>
             <div class="sub-url text-xs font-mono text-muted truncate">{{ sourceOrigin(sub.url) }}</div>
             <div class="sub-meta">
               <span v-if="sub.enabled && sub.background_refresh_enabled !== false">{{ t('subs.refreshEvery') }} {{ Math.max(60, sub.refresh_interval) }}{{ t('subs.seconds') }}</span>
@@ -30,7 +39,9 @@
               {{ t('subs.nextRefresh') }}: {{ sub.next_refresh_at ? formatUnix(sub.next_refresh_at) : t('subs.pending') }}
             </div>
             <div class="sub-usage text-xs">
-              {{ t('subs.used') }}: {{ usedBytes(sub) }} · {{ t('subs.total') }}: {{ formatBytes(sub.usage?.total) }}
+              <progress v-if="sub.usage?.total && usageBytes(sub) !== undefined"
+                :value="usageBytes(sub)" :max="sub.usage.total" :aria-label="t('subs.used')"></progress>
+              {{ t('subs.used') }}: {{ formatBytes(usageBytes(sub)) }} · {{ t('subs.total') }}: {{ formatBytes(sub.usage?.total) }}
               · {{ t('subs.expires') }}: {{ sub.usage?.expire ? formatUnix(sub.usage.expire) : t('subs.unknown') }}
             </div>
             <div v-if="sub.last_error" class="text-xs sub-error" role="status">
@@ -41,7 +52,7 @@
           <div class="sub-actions">
             <button
               class="btn-primary btn-sm"
-              @click="fetchSub(sub.id)"
+              @click="runFetch(sub.id)"
               :disabled="fetchingId !== null"
             >
               <span v-if="fetchingId === sub.id" class="spinner" style="width:14px;height:14px;border-width:1.5px"></span>
@@ -66,12 +77,17 @@
     </div>
 
     <!-- Fetch Result / Error -->
-    <div v-if="fetchResult || fetchError" class="modal-overlay" @click.self="closeResult">
+    <div v-if="fetchResult || fetchError || fetchTimedOut" class="modal-overlay" @click.self="closeResult">
       <div class="modal">
-        <!-- Error: network / HTTP / parse failure -->
-        <template v-if="fetchError">
-          <h3 style="color:var(--bad)">{{ t('subs.result.errorTitle') }}</h3>
-          <p class="text-sm" style="color:var(--bad); word-break:break-word">{{ fetchError }}</p>
+        <template v-if="fetchTimedOut || fetchError">
+          <template v-if="fetchTimedOut">
+            <h3 style="color:var(--warn)">{{ t('subs.result.timeoutTitle') }}</h3>
+            <p class="text-sm text-muted">{{ t('subs.result.timeoutHint') }}</p>
+          </template>
+          <template v-else>
+            <h3 style="color:var(--bad)">{{ t('subs.result.errorTitle') }}</h3>
+            <p class="text-sm" style="color:var(--bad); word-break:break-word">{{ fetchError }}</p>
+          </template>
           <div class="modal-actions"><button class="btn-primary" @click="closeResult">{{ t('subs.result.done') }}</button></div>
         </template>
         <!-- Zero nodes: reached the URL but parsed nothing (bad format / empty) -->
@@ -147,18 +163,23 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed } from 'vue'
+import Icon from '../components/Icon.vue'
+import { usePolling } from '../composables/polling'
 import { useRouter } from 'vue-router'
 import { useI18n } from '../composables/i18n'
-import { useSubscriptionsStore } from '../stores/subscriptions'
-import { useProxyNodesStore } from '../stores/proxyNodes'
+import { isSubscriptionFetchTimeout, useSubscriptionsStore } from '../stores/subscriptions'
 import type { Subscription, FetchResult } from '../types'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const router = useRouter()
 const store = useSubscriptionsStore()
-const proxyNodes = useProxyNodesStore()
 
+const filter = ref('')
+const matching = computed(() => {
+  const query = filter.value.toLowerCase()
+  return query ? store.subs.filter(s => s.name.toLowerCase().includes(query) || sourceOrigin(s.url).toLowerCase().includes(query)) : store.subs
+})
 const showAdd = ref(false)
 const editingId = ref<string | null>(null)
 const saving = ref(false)
@@ -166,16 +187,16 @@ const deleteTarget = ref<Subscription | null>(null)
 const fetchingId = ref<string | null>(null)
 const fetchResult = ref<FetchResult | null>(null)
 const fetchError = ref<string | null>(null)
+const fetchTimedOut = ref(false)
 const addForm = ref({ name: '', url: '', refresh_interval: 3600 })
 
-let refreshTimer: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  store.fetchAll().catch(e => { fetchError.value = errMessage(e) })
-  refreshTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') store.fetchAll(true).catch(() => {})
-  }, 15000)
+usePolling(15_000, async (initial, signal) => {
+  try {
+    await store.fetchAll(!initial, signal)
+  } catch (e) {
+    if (initial && !signal.aborted) fetchError.value = errMessage(e)
+  }
 })
-onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
 
 function sourceOrigin(url: string) {
   try { return new URL(url).origin } catch { return t('subs.form.url') }
@@ -189,9 +210,9 @@ function formatBytes(bytes?: number) {
   return `${bytes.toFixed(unit ? 1 : 0)} ${units[unit]}`
 }
 
-function usedBytes(sub: Subscription) {
+function usageBytes(sub: Subscription) {
   const usage = sub.usage
-  return formatBytes(usage?.upload !== undefined && usage.download !== undefined ? usage.upload + usage.download : undefined)
+  return usage?.upload !== undefined && usage.download !== undefined ? usage.upload + usage.download : undefined
 }
 
 function formatUnix(seconds: number) {
@@ -202,6 +223,11 @@ function formatUnix(seconds: number) {
 function resultErrors(raw: string): string[] {
   try { const value = JSON.parse(raw).errors; return Array.isArray(value) ? value.filter(x => typeof x === 'string') : [] }
   catch { return [] }
+}
+
+if (router.currentRoute.value.query.add === '1') {
+  startAdd()
+  router.replace('/subscriptions')
 }
 
 function startAdd() {
@@ -249,21 +275,15 @@ function errMessage(e: any): string {
 
 async function runFetch(id: string) {
   fetchingId.value = id
-  fetchResult.value = null
-  fetchError.value = null
+  closeResult()
   try {
     fetchResult.value = await store.fetchOne(id)
   } catch (e) {
-    fetchError.value = errMessage(e)
-    return
+    if (isSubscriptionFetchTimeout(e)) fetchTimedOut.value = true
+    else fetchError.value = errMessage(e)
   } finally {
     fetchingId.value = null
-    store.fetchAll(true).catch(() => {})
   }
-  // Refresh card metadata (last_fetched_at) + node list so a following
-  // "View Nodes" is fresh. A refresh failure must NOT mask the successful
-  // import that is already shown, so swallow it separately.
-  Promise.all([store.fetchAll(), proxyNodes.fetchNodes()]).catch(() => {})
 }
 
 async function doAdd() {
@@ -286,13 +306,10 @@ async function doAdd() {
   await runFetch(sub.id)
 }
 
-async function fetchSub(id: string) {
-  await runFetch(id)
-}
-
 function closeResult() {
   fetchResult.value = null
   fetchError.value = null
+  fetchTimedOut.value = false
 }
 
 function viewNodes() {
@@ -313,46 +330,25 @@ async function doDelete() {
 </script>
 
 <style scoped>
-.sub-card {
-  padding: 1.75rem;
+.subscription-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,410px),1fr)); gap:16px }
+.sub-card { padding:20px; display:flex; flex-direction:column }
+.sub-main { display:flex; flex-direction:column; gap:16px; flex:1 }
+.sub-name { display:flex; align-items:center; gap:10px; font-size:1rem }
+.sub-icon { width:34px; height:34px; border-radius:10px; display:grid; place-items:center; color:var(--accent); background:var(--accent-subtle); flex:none }
+.state { font-size:.73rem; font-weight:500; color:var(--ink-muted); background:var(--paper-bg); padding:4px 9px; border-radius:20px; flex:none; margin-left:auto }
+.state.ready { background:var(--ok-bg); color:var(--ok) }
+.sub-url { margin:12px 0 8px }
+.sub-meta,.sub-usage { font-size:.78rem; color:var(--ink-muted); line-height:1.8 }
+.sub-usage { margin-top:8px }
+.sub-usage progress { display:block; width:100%; height:7px; accent-color:var(--accent); margin:12px 0 }
+.sub-error { margin-top:8px; color:var(--bad); overflow-wrap:anywhere }
+.sub-sep { margin:0 .4rem }
+.sub-actions { display:flex; flex-wrap:wrap; gap:7px; border-top:1px solid var(--paper-border); padding-top:15px; margin-top:auto }
+@media(max-width:540px) {
+  .sub-card { padding:16px }
+  .sub-actions { display:grid; grid-template-columns:1fr 1fr }
+  .result-grid { flex-wrap:wrap; gap:1rem }
 }
-
-.sub-main {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 1.5rem;
-  flex-wrap: wrap;
-}
-
-.sub-info { flex: 1; min-width: 0; }
-
-.sub-name {
-  font-size: 0.95rem;
-  font-weight: 650;
-  margin-bottom: 0.25rem;
-}
-
-.sub-url {
-  max-width: 480px;
-  word-break: break-all;
-  margin-bottom: 0.4rem;
-}
-
-.sub-meta {
-  font-size: 0.72rem;
-  color: var(--ink-muted);
-}
-.sub-usage { margin-top: 0.65rem; color: var(--ink-muted); }
-.sub-error { margin-top: 0.5rem; color: var(--bad); }
-.sub-sep { margin: 0 0.4rem; }
-
-.sub-actions {
-  display: flex;
-  gap: 0.4rem;
-  flex-shrink: 0;
-}
-
 .sub-result {
   margin-top: 0.85rem;
   padding: 0.75rem 0.85rem;

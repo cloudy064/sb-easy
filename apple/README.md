@@ -11,6 +11,13 @@ The current development version is **0.1.0 (build 1)**, read from
 published Apple release or download entry. Release metadata is added only after
 the native build, device acceptance and distribution signing are complete.
 
+The SwiftUI app has three tabs. 首页 controls the VPN and shows live traffic.
+节点 searches policy groups and nodes while connected. 配置 manages profiles,
+subscriptions and sync conflicts. Opening a registration link fills the import
+form. Disconnect the VPN before confirming an import, as a new profile can
+become selected. The app pauses its status polling in the background while the
+tunnel extension continues its own refresh schedule.
+
 **Current verification boundary:** the portable C contracts, ASan/UBSan checks,
 real libbox daemon/selector IPC tests, generated Darwin Objective-C bindings,
 Swift syntax parsing and shared model type checking have run on Linux. A Linux
@@ -82,7 +89,7 @@ submission. The unsigned CI schemes are compilation checks, not store packages.
 - Both modes can retain local subscriptions, select live strategy-group members,
   request real core URL tests, view real counters and add local domain groups.
   A local domain group uses the chosen node for its route and DNS. Management,
-  WireGuard, private-network, exact destination and non-routing rules precede
+  Tailscale, private-network, exact destination and non-routing rules precede
   local overrides. Node removal that invalidates a saved selection/group fails
   until that preference is changed.
 - Profiles and their config/subscription contents are sealed with AES-GCM. The
@@ -144,7 +151,7 @@ stack endpoint; do not infer network correctness from a successful compilation.
    refresh errors keep nodes and selections; check independent mode sends no
    management requests.
 3. Capture traffic at the controlled endpoint while connecting. Verify IPv4,
-   IPv6, DNS routing, selector changes, local groups and managed WireGuard routes.
+   IPv6, DNS routing, selector changes, local groups and Tailscale routes.
    Compare UI counters/delay results with actual traffic. Test captive networks,
    cellular/Wi-Fi changes, absent IPv6 and a physically disconnected network.
 4. Stop while starting and while applying network settings, sleep/wake, terminate

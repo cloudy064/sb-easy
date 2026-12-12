@@ -161,7 +161,7 @@ object AppUpdateStore {
                     "APK SHA-256: ${candidate.release.sha256}\nCertificate SHA-256: ${candidate.release.signer}\n" +
                     "Export encrypted preferences separately BEFORE uninstalling. Extract this ZIP outside app-private storage.\n" +
                     "Android blocks versionCode downgrade. Manually uninstall the current app, then install this APK through Android and import the encrypted preference backup.\n" +
-                    "Uninstall deletes enrollment tokens, WireGuard keys, local trust/revocation state and app-private cache; these secrets are not included in portable preferences. Re-enroll managed devices.\n" +
+                    "Uninstall deletes enrollment tokens, private-network identity keys, local trust/revocation state and app-private cache; these secrets are not included in portable preferences. Re-enroll managed devices.\n" +
                     "This is not an atomic or lossless rollback. Fetch a fresh signed catalog to restore the latest revocations after reinstall.\n").toByteArray(Charsets.UTF_8)); zip.closeEntry()
             }
         }

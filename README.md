@@ -18,11 +18,8 @@ versions and conflict checks. See [the product model](docs/concepts.md) and
 Build and compatibility notes for the C implementation: [c/README.md](c/README.md).
 For this machine's Docker Agent, proxy ports, TUN routing and read-only
 diagnostics, see [local runtime notes](docs/local-runtime.md).
-The default `master` branch contains the C11 server and Linux agent.
-The server, Linux agent and Windows native application are maintained in C11.
-The historical C++ implementation has been removed; it remains available in Git
-history. The Rust `backend/` directory is an archived reference only and is
-excluded from primary CI and release builds.
+The server, Linux agent and Windows native application use C11. The retired
+Rust and C++ implementations remain available in Git history.
 
 The current source targets the C server/agent **1.1.0**, Android **1.4.1 (30)**,
 Windows **0.8.0** (service, tray and local browser UI), Linux Desktop **0.1.0**, and macOS/iOS/tvOS **0.1.0 (1)**,
@@ -49,6 +46,10 @@ The [product assessment](docs/product-gap-analysis-2026-10-23.md) records the
 tracks the subsequent work and remaining native-device and publication checks.
 
 ## Features
+- The management overview shows device status, subscription counts and node
+  latency. Use **Ctrl K** or **⌘ K** to find pages available to your account.
+  The overview refreshes every 30 seconds while visible. It keeps the last
+  successful result on a failed refresh and marks the current status unknown.
 - Multi-host central management: register hosts, assign proxies, edit config
   profiles (managed = panel-built, or **full** = paste a complete config).
 - Profile-scoped QuickJS rule generation with an enable switch, bounded
@@ -152,10 +153,9 @@ compatible UI can be substituted without rebuilding it. The
 page shows live Clash API traffic plus runtime/config status, supports live
 selector-group node switching, edits server-owned
 device settings with a durable offline queue, and queues refresh/reload/restart operations
-without exposing the Agent token. The configuration view exposes the current
-raw JSON and can open a short-lived test connection for a URL to report the
-actual sing-box rule, selector chain, and final proxy/direct decision.
-Its configuration page also edits arbitrary device patches and resolves
+without exposing the Agent token. The route test opens a short-lived connection
+to report the actual sing-box rule, selector chain and final proxy/direct decision.
+The configuration page loads raw JSON on demand, edits device patches and resolves
 concurrent server/client changes. The panel's device configuration page exposes
 the same patch; the Default editor checks the version before saving.
 

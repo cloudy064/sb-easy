@@ -74,7 +74,15 @@ async function refresh() {
       if (data.base_version !== state.value.base_version || data.patch_version !== state.value.patch_version) latest.value = data
     } else accept(data)
   } catch (e: any) {
-    if (requested === generation) error.value = e?.response?.data?.error || e.message
+    if (requested !== generation) return
+    error.value = e?.response?.data?.error || e.message
+    // Older centers only provide the read-only config endpoint.
+    if (!state.value && e.response?.status === 404) {
+      try {
+        const { data } = await client.get(`/hosts/${encodeURIComponent(props.hostId)}/config`)
+        if (requested === generation) emit('updated', data)
+      } catch { /* retain the config-state error */ }
+    }
   } finally { if (requested === generation) busy.value = false }
 }
 function object(text: string): Record<string, unknown> {

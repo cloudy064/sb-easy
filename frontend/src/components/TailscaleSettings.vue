@@ -34,7 +34,7 @@
         </div>
         <label class="ts-check"><input v-model="form.advertise_exit_node" type="checkbox" /> {{ t('tailscale.advertise_exit_node') }}</label>
       </details>
-      <p class="text-xs text-muted">{{ t('tailscale.coexist.hint') }}</p>
+      <p class="text-xs text-muted">{{ t('tailscale.sync.hint') }}</p>
     </div>
   </section>
 </template>

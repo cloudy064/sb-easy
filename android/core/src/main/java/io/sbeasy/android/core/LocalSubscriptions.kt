@@ -33,6 +33,8 @@ data class LocalSubscription(
     val lastAttempt: Long = 0,
     val error: String? = null,
 ) {
+    val nodeTagPrefix = "sub-${id.take(12)}-"
+
     fun due(now: Long): Boolean = remote && intervalMinutes > 0 &&
         (lastAttempt == 0L || now < lastAttempt || now - lastAttempt >= intervalMinutes * 60_000L)
 

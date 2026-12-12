@@ -168,7 +168,7 @@ internal fun AppUpdatesScreen(server: String?, onBack: () -> Unit, onDisconnect:
             }) { Text("导出已验证 APK 恢复包") }
         } } }
         OutlinedButton(enabled = !occupied, onClick = { showPreferences = true }) { Text("导出加密偏好备份") }
-        Text("降级恢复：先把恢复 ZIP 与加密偏好保存到应用外并确认可读取，再手动卸载、解压并安装旧 APK。偏好备份不含设备令牌、WireGuard 私钥、CA 或更新信任状态；受管设备需重新注册。重装后读取新目录恢复最新撤销记录。此过程不能保证无损回滚。", style = MaterialTheme.typography.bodySmall)
+        Text("降级恢复：先把恢复 ZIP 与加密偏好保存到应用外并确认可读取，再手动卸载、解压并安装旧 APK。偏好备份不含设备令牌、内网身份密钥、CA 或更新信任状态；受管设备需重新注册。重装后读取新目录恢复最新撤销记录。此过程不能保证无损回滚。", style = MaterialTheme.typography.bodySmall)
         pending?.let { candidate -> OutlinedButton(enabled = !occupied, onClick = { action { install(candidate) } }) { Text("继续系统安装") } }
         if (installStatus.isNotEmpty()) Text(installStatus, style = MaterialTheme.typography.bodySmall)
         if (snapshot.error.isNotEmpty()) Text(snapshot.error, color = MaterialTheme.colorScheme.error)
@@ -180,7 +180,7 @@ internal fun AppUpdatesScreen(server: String?, onBack: () -> Unit, onDisconnect:
             if (installedBuild in snapshot.revoked) Text("当前版已撤销，不会作为恢复 APK。优先保存已验证的安全旧版；没有安全旧版时只保存目标 APK 与偏好，不能承诺回退旧版。", color = MaterialTheme.colorScheme.error)
             if (rescueReadyFor == candidate.release.sha256) Text(message)
             else {
-                Text("请记住恢复口令。卸载重装会丢失设备令牌和 WireGuard 密钥，受管设备需重新注册；系统用户 CA 需另行移除。")
+                Text("请记住恢复口令。卸载重装会丢失设备令牌和 内网身份密钥，受管设备需重新注册；系统用户 CA 需另行移除。")
                 OutlinedTextField(rescuePassword, { rescuePassword = it }, enabled = !occupied, label = { Text("恢复口令（至少 12 个 UTF-8 字节）") },
                     visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                 OutlinedTextField(rescueRepeat, { rescueRepeat = it }, enabled = !occupied, label = { Text("再次输入恢复口令") },

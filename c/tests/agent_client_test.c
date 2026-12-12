@@ -244,11 +244,16 @@ TEST(config_transform_contract) {
     CHECK_STR(err.msg, "default proxy outbound missing-node is not in selector Proxy");
     sb_str_set(&options.default_proxy_outbound, "node-a");
 
-    /* atomic persistence roundtrip */
+    /* Import the old standalone settings file, now read only for migration. */
     char dir[] = "/tmp/sb-easy-agent-client-XXXXXX";
     REQUIRE(mkdtemp(dir));
-    char *settings_path = sb_asprintf("%s/agent-settings.json", dir);
-    REQUIRE(sb_agent_config_options_save(settings_path, &options, &err) == 0);
+    char *settings_path = sb_asprintf("%s/agent-ui-settings.json", dir);
+    const char legacy[] =
+        "{\"local_proxy_egress\":true,\"default_proxy_outbound\":\"node-a\","
+        "\"outbound_server_overrides\":{\"node-a\":\"local.example\"},"
+        "\"outbound_overrides\":{\"node-b\":{\"type\":\"socks\",\"tag\":\"local-node-b\","
+        "\"server\":\"127.0.0.1\",\"server_port\":10080}}}\n";
+    REQUIRE(sb_write_file(settings_path, legacy, sizeof legacy - 1) == 0);
     sb_agent_config_options loaded;
     REQUIRE(sb_agent_config_options_load(settings_path, NULL, &loaded, &err) == 0);
     sbj *a = sb_agent_config_options_to_json(&loaded);

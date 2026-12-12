@@ -19,16 +19,10 @@ export type UpdateHostBody = Omit<Partial<Host>, 'tailscale'> & { tailscale?: Ta
 export const useHostsStore = defineStore('hosts', () => {
   const hosts = ref<Host[]>([])
   const profiles = ref<ConfigProfile[]>([])
-  const loading = ref(false)
 
-  async function fetchHosts() {
-    loading.value = true
-    try {
-      const { data } = await client.get('/hosts')
-      hosts.value = Array.isArray(data) ? data : []
-    } finally {
-      loading.value = false
-    }
+  async function fetchHosts(signal?: AbortSignal) {
+    const { data } = await client.get('/hosts', { signal })
+    hosts.value = Array.isArray(data) ? data : []
   }
 
   async function fetchProfiles() {
@@ -123,7 +117,7 @@ export const useHostsStore = defineStore('hosts', () => {
   }
 
   return {
-    hosts, profiles, loading,
+    hosts, profiles,
     fetchHosts, fetchProfiles, createHost, updateHost, deleteHost,
     getOutbounds, setOutbounds, downloadWgConfig, enqueueCommand,
     createEnrollment,

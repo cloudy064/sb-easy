@@ -158,9 +158,11 @@ export interface RuntimeConnection {
   id: string; host: string; destination: string; port: string; network: string; type: string
   process: string; rule: string; chains: string[]; upload: number; download: number
 }
-export interface RuntimeSnapshot {
+export interface RuntimeSummary {
   running: boolean; core_pid: number; sample_ms: number; etag: string | null
   upload_total: number; download_total: number; connection_count: number
+}
+export interface RuntimeSnapshot extends RuntimeSummary {
   connections: RuntimeConnection[]; nodes: ProxyNode[]
 }
 
@@ -266,6 +268,7 @@ export interface ResultMap {
   'connection.start': StatusResult
   'connection.stop': StatusResult
   'config.inspect': ConfigInspection
+  'runtime.summary': RuntimeSummary
   'runtime.snapshot': RuntimeSnapshot
   'tailscale.status': TailscaleStatus
 }
@@ -433,7 +436,7 @@ export function validParams<M extends Method>(method: M, value: unknown): value 
   if (method === 'capture.upload' || method === 'capture.delete' || method === 'capture.read') return typeof value.digest === 'string' && /^[a-f0-9]{64}$/.test(value.digest) && (method === 'capture.read' ? Object.keys(value).length === 2 && safeCount(value.offset) && value.offset <= 786432 : Object.keys(value).length === 1)
   if (method === 'routing.gpt_node') return Object.keys(value).length === 1 && boundedString(value.outbound, 512) && !/[\u0000-\u001f\u007f]/.test(value.outbound) && new TextEncoder().encode(value.outbound).length <= 512
   if (method === 'enrollment.apply') return Object.keys(value).length === 1 && boundedString(value.uri, 16_384)
-  if (!['tailscale.status', 'routing.health.check', 'management.settings.get', 'extensions.catalog', 'extensions.progress', 'extensions.list', 'service.start', 'protocol.hello', 'enrollment.status', 'enrollment.forget', 'status.get', 'config.summary', 'config.refresh', 'config.validate', 'routing.gpt_default', 'routing.gpt_server', 'connection.start', 'connection.stop', 'config.inspect', 'runtime.snapshot', 'traffic.snapshot', 'traffic.clear', 'logs.snapshot', 'capture.snapshot', 'capture.rotate'].includes(method)) return false
+  if (!['tailscale.status', 'routing.health.check', 'management.settings.get', 'extensions.catalog', 'extensions.progress', 'extensions.list', 'service.start', 'protocol.hello', 'enrollment.status', 'enrollment.forget', 'status.get', 'config.summary', 'config.refresh', 'config.validate', 'routing.gpt_default', 'routing.gpt_server', 'connection.start', 'connection.stop', 'config.inspect', 'runtime.snapshot', 'runtime.summary', 'traffic.snapshot', 'traffic.clear', 'logs.snapshot', 'capture.snapshot', 'capture.rotate'].includes(method)) return false
   return Object.keys(value).length === 0
 }
 
@@ -494,10 +497,12 @@ export function validResult<M extends Method>(method: M, value: unknown): value 
           ['upload', 'download', 'last_seen'].every(key => safeCount(row[key])))
     case 'config.inspect':
       return (value.routing_warning === undefined || typeof value.routing_warning === 'boolean') && validCatalog(value.candidate) && validCatalog(value.active)
+    case 'runtime.summary':
     case 'runtime.snapshot':
-      return typeof value.running === 'boolean' && safeCount(value.core_pid) && safeCount(value.sample_ms) &&
-        nullableString(value.etag, 4096) && safeCount(value.upload_total) && safeCount(value.download_total) && safeCount(value.connection_count) &&
-        Array.isArray(value.connections) && value.connections.length <= 128 && value.connections.every(validConnection) &&
+      if (typeof value.running !== 'boolean' || !safeCount(value.core_pid) || !safeCount(value.sample_ms) ||
+        !nullableString(value.etag, 4096) || !safeCount(value.upload_total) || !safeCount(value.download_total) || !safeCount(value.connection_count)) return false
+      if (method === 'runtime.summary') return Object.keys(value).length === 7
+      return Array.isArray(value.connections) && value.connections.length <= 128 && value.connections.every(validConnection) &&
         Array.isArray(value.nodes) && value.nodes.length <= 1024 && value.nodes.every(validNode)
     case 'protocol.hello':
       return value.protocol_version === 1 && boundedString(value.service_version, 128) &&

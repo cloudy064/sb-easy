@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.SbEasy" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.SbEasy.Base" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:navigationBarColor">#0B1118</item>
-        <item name="android:statusBarColor">#0B1118</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">@color/client_background</item>
+        <item name="android:statusBarColor">@color/client_background</item>
+        <item name="android:windowLightStatusBar">@bool/light_system_bars</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+    <style name="Theme.SbEasy" parent="Theme.SbEasy.Base" />
 </resources>

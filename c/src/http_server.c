@@ -2,7 +2,6 @@
  * cpp/src/http_server.cpp (register_http_routes / run_http_server) on top of
  * civetweb, reproducing the Drogon behaviours the C++ server relies on.
  * See http_internal.h for the contract shared with the route groups. */
-#include "sb/config_sync.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +20,6 @@
 #include "http_internal.h"
 #include "sb/clash_client.h"
 #include "sb/config_etag.h"
-#include "sb/config_renderer.h"
 #include "sb/singbox_supervisor.h"
 #include "sb/subscription_fetcher.h"
 #include "sb/subscription_service.h"
@@ -213,6 +211,18 @@ void sb_resp_json(sb_http_resp *resp, int status, sbj *body) {
     resp->status = status;
     sbj_free(resp->json);
     resp->json = body;
+}
+
+void sb_resp_success(sb_http_resp *resp) {
+    sbj *body = sbj_object();
+    sbj_set_bool(body, "success", true);
+    sb_resp_json(resp, 200, body);
+}
+
+int sb_http_json_failure(sb_err *err) {
+    if (err && err->code == SB_ERR_GENERIC && sb_starts_with(err->msg, "[json.exception."))
+        err->code = SB_ERR_BAD_JSON;
+    return -1;
 }
 
 void sb_resp_error(sb_http_resp *resp, int status, const char *message) {
@@ -2314,26 +2324,9 @@ static int self_singbox_render(sb_http_server *srv, sb_singbox_supervisor *super
     bool runs = false;
     if (found == 1 && host.enabled && capability_flag(host.capabilities, "runs_singbox", &runs, err) != 0) rc = -1;
     if (rc == 0 && found == 1 && host.enabled && runs) {
-        sb_render_request request;
-        sb_render_request_init(&request);
-        sb_config_renderer renderer;
-        sbj *config = NULL;
+        sbj *config = sb_http_self_config(srv, &host, err);
         char *body = NULL, *etag = NULL;
         rc = -1;
-        int synced = sb_config_sync_exists(sb_store_database(srv->store), "self", err);
-        if (synced > 0) {
-            sbj *state = sb_http_host_config_state(srv, &host, false, NULL, err);
-            if (state) config = sbj_clone(sbj_get(state, "config"));
-            sbj_free(state);
-        } else if (synced == 0 && sb_store_render_request_for_host(srv->store, "self", &request, err) == 0) {
-            free(request.clash_controller);
-            request.clash_controller = sb_http_clash_controller_address(srv->opts.clash_api_url);
-            request.clash_controller_len = request.clash_controller ? strlen(request.clash_controller) : 0;
-            sb_str_set(&request.clash_secret, srv->opts.clash_api_secret);
-            request.clash_secret_len = request.clash_secret ? strlen(request.clash_secret) : 0;
-            if (sb_config_renderer_init(&renderer, NULL, err) == 0)
-                config = sb_config_renderer_render(&renderer, &request, err);
-        }
         if (config) {
             body = sbj_dump(config, 2);
             etag = sb_config_etag("self", body, srv->opts.config_hash_seed);
@@ -2352,7 +2345,6 @@ static int self_singbox_render(sb_http_server *srv, sb_singbox_supervisor *super
         free(etag);
         free(body);
         sbj_free(config);
-        sb_render_request_free(&request);
     }
     sb_host_free(&host);
     return rc;

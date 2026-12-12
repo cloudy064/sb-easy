@@ -4,15 +4,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -24,8 +23,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,26 +47,40 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
     var pendingDelete by remember { mutableStateOf<LocalSubscription?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val disconnected = phase in setOf(VpnPhase.DISCONNECTED, VpnPhase.ERROR)
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    val disconnected = phase == VpnPhase.DISCONNECTED || phase == VpnPhase.ERROR
+    val total = remember(subscriptions) { subscriptions.sumOf { it.nodes.size } }
     LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("本机订阅", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(if (mode == ClientMode.STANDALONE) "独立模式 · 无需中心。导入节点后即可连接；已有配置可离线启动。" else "受管模式正在使用中心配置。本机订阅独立保存，切换到独立模式后生效。")
-                    Text("支持订阅 URL、分享链接、Clash YAML、sing-box JSON 和 Base64。只导入代理节点，源文件中的路由、DNS、分组与脚本不会导入。独立模式默认代理公网流量、直连私网，服务分组可在代理页编辑。", style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = { editing = null; showEditor = true }, enabled = !busy) { Text("添加订阅或粘贴节点") }
-                    if (mode == ClientMode.MANAGED) OutlinedButton(onClick = {
-                        scope.launch { runCatching { CoreGraph.repository.switchMode(ClientMode.STANDALONE) }.onFailure { message = it.message } }
-                    }, enabled = disconnected && !busy) { Text(if (disconnected) "切换到独立模式" else "先断开 VPN 再切换模式") }
-                    Text("自动更新最短 15 分钟；Android 休眠/省电策略可能延迟任务。更新失败时保留原节点，已选出口与分组保存在本机。", style = MaterialTheme.typography.bodySmall)
-                    message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+            AppCard {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Symbol(Glyph.Feeds)
+                    Text("本机订阅", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${subscriptions.size} 个来源 · $total 个节点", color = Muted, style = MaterialTheme.typography.labelLarge)
                 }
+                Text(if (mode == ClientMode.STANDALONE) "导入节点后即可连接，已保存的配置可离线启动。"
+                    else "目前使用管理中心的配置。切换到独立模式后，本机订阅才会生效。",
+                    color = Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 14.dp))
+                Button(onClick = { editing = null; showEditor = true }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) {
+                    Text("添加订阅或粘贴节点")
+                }
+                if (mode == ClientMode.MANAGED) OutlinedButton(onClick = {
+                    scope.launch { runCatching { CoreGraph.repository.switchMode(ClientMode.STANDALONE) }.onFailure { message = it.message } }
+                }, enabled = disconnected && !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text(if (disconnected) "切换到独立模式" else "先断开 VPN 再切换模式")
+                }
+                TextButton(onClick = { showHelp = !showHelp }) { Text(if (showHelp) "收起说明" else "支持的格式与更新方式") }
+                if (showHelp) {
+                    Text("支持订阅 URL、分享链接、Clash YAML、sing-box JSON 和 Base64。仅导入节点，不导入路由、DNS、分组和脚本。独立模式默认代理公网流量，私网直连。可前往代理页编辑分组。", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    Text("自动更新最短间隔为 15 分钟，系统省电可能延迟更新。失败时保留原节点，已选出口与分组保存在本机。", style = MaterialTheme.typography.bodySmall, color = Muted, modifier = Modifier.padding(top = 8.dp))
+                }
+                message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
             }
         }
         items(subscriptions, key = { it.id }) { record ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            AppCard {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text(record.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("${record.nodes.size} 个节点 · ${record.format} · ${if (record.remote) if (record.intervalMinutes > 0) "每 ${record.intervalMinutes} 分钟更新" else "手动更新" else "本机粘贴"}")
                     Text("最近成功：${if (record.lastSuccess > 0) DateFormat.getDateTimeInstance().format(Date(record.lastSuccess)) else "尚未更新"}", style = MaterialTheme.typography.bodySmall)
@@ -75,7 +90,7 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                     record.quota.expire?.let { expire ->
                         Text("${if (record.quota.expired(System.currentTimeMillis())) "已到期" else "到期"}：${DateFormat.getDateTimeInstance().format(Date(expire * 1000))}", color = if (record.quota.expired(System.currentTimeMillis())) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                     }
-                    if (record.quota.total == null && record.quota.expire == null) Text("提供方未返回套餐余量或到期信息", style = MaterialTheme.typography.bodySmall)
+                    if (record.remote && record.quota.total == null && record.quota.expire == null) Text("提供方未返回套餐余量或到期信息", style = MaterialTheme.typography.bodySmall, color = Muted)
                     record.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (record.issues.isNotEmpty()) {
                         Text("跳过 ${record.issues.size} 项", color = MaterialTheme.colorScheme.error)
@@ -91,7 +106,7 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                             }
                         }, enabled = !busy) { Text("刷新") }
                         TextButton(onClick = { editing = record; showEditor = true }, enabled = !busy) { Text("编辑") }
-                        TextButton(onClick = { pendingDelete = record }, enabled = !busy) { Text("删除") }
+                        TextButton(onClick = { pendingDelete = record }, enabled = !busy) { Text("删除", color = Danger) }
                     }
                 }
             }

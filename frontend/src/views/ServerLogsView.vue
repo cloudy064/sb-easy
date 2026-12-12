@@ -21,29 +21,25 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, nextTick } from 'vue'
 import { useI18n } from '../composables/i18n'
+import { usePolling } from '../composables/polling'
 import client from '../api/client'
 
 const { t } = useI18n()
 const lines = ref<string[]>([])
 const autoscroll = ref(true)
 const box = ref<HTMLElement | null>(null)
-let timer: ReturnType<typeof setInterval> | null = null
-
-async function load() {
+usePolling(3000, async (_, signal) => {
   try {
-    const { data } = await client.get('/system/logs')
+    const { data } = await client.get('/system/logs', { signal })
     lines.value = Array.isArray(data?.lines) ? data.lines : []
     if (autoscroll.value) {
       await nextTick()
       if (box.value) box.value.scrollTop = box.value.scrollHeight
     }
   } catch { /* keep last */ }
-}
-
-onMounted(() => { load(); timer = setInterval(load, 3000) })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
+})
 </script>
 
 <style scoped>

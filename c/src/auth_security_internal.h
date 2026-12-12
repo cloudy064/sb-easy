@@ -9,6 +9,18 @@ struct sb_auth_security {
     bool allow_loopback_oidc;
 };
 #define SB_AUTH_DB(security) sb_database_handle((security)->database)
+/* Single-device checks and the device list use the same policy. Aliases are
+ * users u, hosts h and the user's optional auth_user_scope s. A missing grant
+ * produces NULL (denied). Overlapping groups grant the strongest allowed level. */
+enum { SB_DEVICE_VIEW = 1, SB_DEVICE_OPERATE = 2 };
+#define SB_AUTH_DEVICE_LEVEL                                                             \
+    "CASE WHEN u.role='admin' THEN 2 "                                                   \
+    "WHEN h.id IS NOT NULL AND u.role IN ('operator','viewer') THEN "                     \
+    "  CASE s.scope WHEN 'all' THEN 1+(u.role='operator') "                               \
+    "  WHEN 'groups' THEN ("                                                              \
+    "    SELECT MAX(1+(u.role='operator' AND g.permission='operate')) "                    \
+    "    FROM auth_device_grants g JOIN auth_device_group_hosts m ON m.group_id=g.group_id " \
+    "    WHERE g.user_id=u.id AND m.host_id=h.id) END END "
 /* All returned buffers owned; use sb_auth_sec_secret_free for plaintext secrets.
  * Encrypt binds `purpose` as GCM AAD; include row/user identity where relevant.
  * hash is domain-separated HMAC-SHA256, 64 lowercase hex characters. */

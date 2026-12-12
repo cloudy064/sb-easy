@@ -408,15 +408,17 @@ sbj *sb_config_generate_outbounds(const sb_proxy_node *nodes, size_t count, sb_e
             sbj_free(seen_counts);
             return NULL;
         }
-        const sbj *previous = sbj_getn(seen_counts, node->tag, node->tag_len);
-        unsigned occurrence = previous ? (unsigned)previous->v.i + 1 : 1;
-        sbj_setn(seen_counts, node->tag, node->tag_len, sbj_int(occurrence));
-        sb_buf tag = {0};
-        sb_buf_append(&tag, node->tag, node->tag_len);
-        if (occurrence > 1) sb_buf_printf(&tag, " #%u", occurrence);
-        sbj_set(outbound, "tag", sbj_strn(tag.p, tag.len));
-        sbj_arr_push(auto_tags, sbj_strn(tag.p, tag.len));
-        sb_buf_free(&tag);
+        sbj *seen = sbj_getn(seen_counts, node->tag, node->tag_len);
+        if (seen) {
+            sb_buf tag = {0};
+            sb_buf_append(&tag, node->tag, node->tag_len);
+            sb_buf_printf(&tag, " #%lld", (long long)++seen->v.i);
+            sbj_set(outbound, "tag", sbj_strn(tag.p, tag.len));
+            sb_buf_free(&tag);
+        } else {
+            sbj_setn(seen_counts, node->tag, node->tag_len, sbj_int(1));
+        }
+        sbj_arr_push(auto_tags, sbj_clone(sbj_get(outbound, "tag")));
         sbj_arr_push(outbounds, outbound);
     }
     sbj_free(seen_counts);

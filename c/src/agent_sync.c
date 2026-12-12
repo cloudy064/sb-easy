@@ -8,20 +8,14 @@
 #define SYNC_FILE_LIMIT (8u * 1024u * 1024u)
 struct sb_agent_sync { char *path; sbj *document; };
 
-bool sb_agent_sync_state_valid(const sbj *state) {
-    return sbj_is_object(state) && sbj_is_integer(sbj_get(state, "base_version")) &&
-        sbj_get_int(state, "base_version", -1) > 0 &&
-        sbj_is_integer(sbj_get(state, "patch_version")) &&
-        sbj_get_int(state, "patch_version", -1) >= 0 &&
-        sbj_is_object(sbj_get(state, "base")) && sbj_is_object(sbj_get(state, "patch")) &&
-        sbj_is_object(sbj_get(state, "config")) && sbj_is_object(sbj_get(state, "agent_settings"));
-}
 static bool request_valid(const sbj *request) {
-    return sbj_is_object(request) && sbj_is_integer(sbj_get(request, "base_version")) &&
-        sbj_get_int(request, "base_version", -1) > 0 &&
-        sbj_is_integer(sbj_get(request, "patch_version")) &&
-        sbj_get_int(request, "patch_version", -1) >= 0 &&
+    const sbj *base = sbj_get(request, "base_version"), *patch = sbj_get(request, "patch_version");
+    return sbj_is_integer(base) && sbj_as_int(base, -1) > 0 &&
+        sbj_is_integer(patch) && sbj_as_int(patch, -1) >= 0 &&
         sbj_is_object(sbj_get(request, "patch")) && sbj_is_object(sbj_get(request, "agent_settings"));
+}
+bool sb_agent_sync_state_valid(const sbj *state) {
+    return request_valid(state) && sbj_is_object(sbj_get(state, "base")) && sbj_is_object(sbj_get(state, "config"));
 }
 static bool same_versions(const sbj *a, const sbj *b) {
     return sbj_equal(sbj_get(a, "base_version"), sbj_get(b, "base_version")) &&
@@ -31,11 +25,15 @@ static bool same_contents(const sbj *a, const sbj *b) {
     return sbj_equal(sbj_get(a, "patch"), sbj_get(b, "patch")) &&
            sbj_equal(sbj_get(a, "agent_settings"), sbj_get(b, "agent_settings"));
 }
+static void set_versions(sbj *out, const sbj *state) {
+    sbj_set_int(out, "base_version", sbj_get_int(state, "base_version", 0));
+    sbj_set_int(out, "patch_version", sbj_get_int(state, "patch_version", 0));
+}
 static sbj *request_from(const sbj *state) {
     sbj *result = sbj_object();
-    const char *keys[] = {"base_version", "patch_version", "patch", "agent_settings"};
-    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; ++i)
-        sbj_set(result, keys[i], sbj_clone(sbj_get(state, keys[i])));
+    set_versions(result, state);
+    sbj_set(result, "patch", sbj_clone(sbj_get(state, "patch")));
+    sbj_set(result, "agent_settings", sbj_clone(sbj_get(state, "agent_settings")));
     return result;
 }
 static int commit(sb_agent_sync *sync, sbj *document, sb_err *err) {
@@ -85,6 +83,17 @@ sb_agent_sync *sb_agent_sync_new(const char *path, const char *scope,
 void sb_agent_sync_free(sb_agent_sync *sync) {
     if (sync) { free(sync->path); sbj_free(sync->document); free(sync); }
 }
+static void set_local_status(sbj *out, const sb_agent_sync *sync) {
+    sbj_set_bool(out, "pending", sbj_is_object(sbj_get(sync->document, "pending")));
+    sbj_set_bool(out, "conflict", sbj_get_bool(sync->document, "conflict", false));
+    sbj_set_int(out, "local_version", sbj_get_int(sync->document, "local_version", 0));
+}
+sbj *sb_agent_sync_status(const sb_agent_sync *sync) {
+    sbj *status = sbj_object();
+    set_versions(status, sbj_get(sync->document, "remote"));
+    set_local_status(status, sync);
+    return status;
+}
 sbj *sb_agent_sync_snapshot(const sb_agent_sync *sync) {
     const sbj *remote = sbj_get(sync->document, "remote"), *pending = sbj_get(sync->document, "pending");
     sbj *snapshot = sbj_is_object(remote) ? sbj_clone(remote) : sbj_object();
@@ -101,9 +110,7 @@ sbj *sb_agent_sync_snapshot(const sb_agent_sync *sync) {
         sbj_set(snapshot, "pending_base_version", sbj_clone(sbj_get(pending, "base_version")));
         sbj_set(snapshot, "pending_patch_version", sbj_clone(sbj_get(pending, "patch_version")));
     }
-    sbj_set_bool(snapshot, "pending", sbj_is_object(pending));
-    sbj_set_bool(snapshot, "conflict", sbj_get_bool(sync->document, "conflict", false));
-    sbj_set_int(snapshot, "local_version", sbj_get_int(sync->document, "local_version", 0));
+    set_local_status(snapshot, sync);
     return snapshot;
 }
 int sb_agent_sync_observe(sb_agent_sync *sync, const sbj *state, sb_err *err) {
@@ -136,11 +143,11 @@ int sb_agent_sync_queue(sb_agent_sync *sync, const sbj *edit, sb_err *err) {
     bool discard = strcmp(resolve, "use_server") == 0, retry = strcmp(resolve, "retry_local") == 0;
     if (*resolve && !discard && !retry) return sb_fail(err, SB_ERR_VALIDATION, "Invalid configuration conflict resolution");
     if (!discard && !request_valid(edit)) return sb_fail(err, SB_ERR_VALIDATION, "Configuration patch and agent_settings must be objects");
-    if (sbj_get_bool(sync->document, "conflict", false) && !discard && !retry)
+    bool conflicted = sbj_get_bool(sync->document, "conflict", false);
+    if (conflicted && !discard && !retry)
         return sb_fail(err, SB_ERR_CONFLICT, "Review both configurations and explicitly resolve the conflict");
     sbj *next = sbj_clone(sync->document);
     bool had_pending = sbj_is_object(sbj_get(sync->document, "pending"));
-    bool conflicted = sbj_get_bool(sync->document, "conflict", false);
     /* A prior PUT may be in flight or have committed without a response.
      * Keep an explicit undo until the network loop reconciles it, even when
      * its desired content equals the last confirmed remote snapshot. */
@@ -158,20 +165,16 @@ int sb_agent_sync_acknowledge(sb_agent_sync *sync, const sbj *sent, const sbj *s
     if (!sb_agent_sync_state_valid(state) || !same_contents(sent, state))
         return sb_fail(err, SB_ERR_UPSTREAM, "Server did not acknowledge the submitted configuration");
     sbj *next = sbj_clone(sync->document);
-    const sbj *pending = sbj_get(next, "pending");
+    sbj *pending = sbj_get(next, "pending");
     if (sbj_equal(pending, sent)) sbj_set_null(next, "pending");
     else if (sbj_is_object(pending) && same_versions(pending, sent)) {
-        sbj *updated = sbj_clone(pending);
-        sbj_set(updated, "base_version", sbj_clone(sbj_get(state, "base_version")));
-        sbj_set(updated, "patch_version", sbj_clone(sbj_get(state, "patch_version")));
-        sbj_set(next, "pending", updated);
+        set_versions(pending, state);
     } else if (sbj_is_null(pending) && same_versions(sbj_get(next, "remote"), sent) &&
                !same_contents(sbj_get(next, "remote"), state)) {
         /* A user discarded/undid the in-flight edit. Its PUT may already
          * have committed; keep the undo as the next conditional request. */
         sbj *undo = request_from(sbj_get(next, "remote"));
-        sbj_set(undo, "base_version", sbj_clone(sbj_get(state, "base_version")));
-        sbj_set(undo, "patch_version", sbj_clone(sbj_get(state, "patch_version")));
+        set_versions(undo, state);
         sbj_set(next, "pending", undo);
     }
     sbj_set(next, "remote", sbj_clone(state));

@@ -9,8 +9,8 @@
         <button class="btn-secondary" @click="testAllNodes" :disabled="anyTesting || !store.nodes.some(n => n.enabled)" :title="t('proxies.test.hint')">
           {{ batchTotal ? t('proxies.test.running') + ' ' + batchDone + '/' + batchTotal : t('proxies.test.all') }}
         </button>
-        <button class="btn-secondary" @click="openImport">Import</button>
-        <button class="btn-primary" @click="showCreate = true">Add Node</button>
+        <button class="btn-secondary" @click="openImport"><Icon name="download" :size="16"/>{{ zh ? '导入' : 'Import' }}</button>
+        <button class="btn-primary" @click="showCreate = true"><Icon name="plus" :size="17"/>{{ zh ? '添加节点' : 'Add node' }}</button>
       </div>
     </div>
 
@@ -22,10 +22,10 @@
       </button>
     </div>
 
-    <div class="flex-center gap-3 mb-5" style="flex-wrap:wrap">
-      <input v-model="search" placeholder="Filter by name or tag..." style="max-width:240px" />
-      <select v-model="filterType" style="max-width:140px">
-        <option value="">All Protocols</option>
+    <div class="node-filters">
+      <input v-model="search" type="search" :placeholder="zh ? '搜索节点名称或服务器' : 'Filter by name or tag...'" />
+      <select v-model="filterType"  :aria-label="zh ? '协议' : 'Protocol'">
+        <option value="">{{ zh ? '全部协议' : 'All Protocols' }}</option>
         <option value="shadowsocks">Shadowsocks</option>
         <option value="vmess">VMess</option>
         <option value="trojan">Trojan</option>
@@ -35,40 +35,35 @@
         <option value="socks">SOCKS5</option>
         <option value="http">HTTP</option>
       </select>
-      <select v-model="filterSource" style="max-width:170px">
-        <option value="">All sources</option>
-        <option value="__manual__">Manual</option>
+      <select v-model="filterSource"  :aria-label="zh ? '订阅来源' : 'Source'">
+        <option value="">{{ zh ? '全部来源' : 'All sources' }}</option>
+        <option value="__manual__">{{ zh ? '手动添加' : 'Manual' }}</option>
         <option v-for="s in subs" :key="s.id" :value="s.id">{{ s.name }}</option>
       </select>
       <span class="text-xs text-muted" v-if="store.nodes.length">
-        {{ filteredNodes.length }} of {{ store.nodes.length }} nodes
+        {{ filteredNodes.length }} / {{ store.nodes.length }} {{ zh ? '个节点' : 'nodes' }}
       </span>
     </div>
 
     <div v-if="store.loading" class="loading-center"><div class="spinner"></div></div>
     <div v-else-if="filteredNodes.length === 0" class="empty-state">
       <span class="empty-icon">···</span>
-      <p>No proxy nodes found. Add nodes manually or import them from a subscription.</p>
+      <p>{{ store.nodes.length ? (zh ? '没有匹配的节点' : 'No matching nodes') : (zh ? '还没有节点。可以手动添加或从订阅导入。' : 'Add a node or import a subscription to get started.') }}</p>
     </div>
 
-    <div v-else class="grid-2">
-      <article v-for="node in filteredNodes" :key="node.id" class="card node-card">
-        <div class="node-card-top">
-          <div class="node-info">
-            <div class="flex-center gap-2" style="flex-wrap:wrap">
-              <span :class="['protocol-badge', protocolBadge(node.node_type)]">{{ protocolLabel(node.node_type) }}</span>
-              <h3 class="node-tag truncate" style="max-width:170px">{{ node.tag }}</h3>
-              <span class="source-badge" :class="node.subscription_id ? 'src-sub' : 'src-manual'">{{ sourceLabel(node) }}</span>
-            </div>
-            <span class="node-endpoint">{{ node.server }}<span class="text-muted">:{{ node.server_port }}</span></span>
-          </div>
-          <label class="toggle">
-            <input type="checkbox" :checked="node.enabled" @change="toggleNode(node)" />
-            <span class="slider"></span>
-          </label>
+    <div v-else class="card node-list">
+      <div class="node-row row-title">
+        <span>{{ zh ? '节点与服务器' : 'Node and server' }}</span>
+        <span>{{ zh ? '来源' : 'Source' }}</span><span>{{ zh ? '延迟' : 'Latency' }}</span>
+        <span>{{ zh ? '启用' : 'Enabled' }}</span><span>{{ zh ? '操作' : 'Actions' }}</span>
+      </div>
+      <article v-for="node in visibleNodes" :key="node.id" class="node-card node-row">
+        <div class="node-info">
+          <span :class="['protocol-badge', protocolBadge(node.node_type)]">{{ protocolLabel(node.node_type) }}</span>
+          <h3 class="node-tag truncate" :title="node.tag">{{ node.tag }}</h3>
+          <span class="node-endpoint truncate">{{ node.server }}:{{ node.server_port }}</span>
         </div>
-
-        <div class="node-card-bottom">
+        <span class="source-badge truncate">{{ sourceLabel(node) }}</span>
           <div class="latency-group">
             <span v-if="node.latency !== null" class="latency-value" :class="latencyColor(node.latency)">{{ node.latency }}<span class="latency-unit">ms</span></span>
             <span v-else-if="node.last_latency_test" class="latency-dead">{{ t('proxies.tier.dead') }}</span>
@@ -80,21 +75,29 @@
               </svg>
             </button>
           </div>
-          <div class="flex-center gap-2">
-            <button class="btn-ghost btn-sm" @click="editNode(node)">Edit</button>
-            <button class="btn-danger btn-sm" @click="confirmDelete(node)">Delete</button>
-          </div>
+        <label class="toggle">
+          <input type="checkbox" :aria-label="node.tag" :checked="node.enabled" @change="toggleNode(node)" />
+          <span class="slider"></span>
+        </label>
+        <div class="row-actions">
+          <button class="btn-ghost btn-sm" @click="editNode(node)">{{ t('hosts.edit') }}</button>
+          <button class="btn-danger btn-sm" @click="confirmDelete(node)">{{ t('action.delete') }}</button>
         </div>
       </article>
     </div>
 
+    <button v-if="!store.loading && visibleNodes.length < filteredNodes.length"
+      ref="moreButton" class="btn-secondary more-nodes" @click="showMore">
+      {{ t('proxies.showMore') }}
+    </button>
+
     <!-- Create Dialog -->
     <div v-if="showCreate" class="modal-overlay" @click.self="showCreate = false">
       <div class="modal">
-        <h3>Add Proxy Node</h3>
+        <h3>{{ zh ? '添加代理节点' : 'Add Proxy Node' }}</h3>
         <form @submit.prevent="doCreate">
-          <div class="form-group"><label>Tag (display name)</label><input v-model="createForm.tag" required placeholder="e.g. HK 01 | IEPL" /></div>
-          <div class="form-group"><label>Protocol</label>
+          <div class="form-group"><label>{{ zh ? '节点名称' : 'Tag (display name)' }}</label><input v-model="createForm.tag" required placeholder="e.g. HK 01 | IEPL" /></div>
+          <div class="form-group"><label>{{ zh ? '协议' : 'Protocol' }}</label>
             <select v-model="createForm.node_type" required>
               <option value="shadowsocks">Shadowsocks</option>
               <option value="vmess">VMess</option>
@@ -107,14 +110,14 @@
             </select>
           </div>
           <div style="display:grid;grid-template-columns:2fr 1fr;gap:1rem">
-            <div class="form-group"><label>Server</label><input v-model="createForm.server" required placeholder="hostname or IP" /></div>
-            <div class="form-group"><label>Port</label><input v-model.number="createForm.server_port" type="number" required /></div>
+            <div class="form-group"><label>{{ zh ? '服务器' : 'Server' }}</label><input v-model="createForm.server" required placeholder="hostname or IP" /></div>
+            <div class="form-group"><label>{{ zh ? '端口' : 'Port' }}</label><input v-model.number="createForm.server_port" type="number" required /></div>
           </div>
           <!-- Shadowsocks fields -->
           <template v-if="createForm.node_type === 'shadowsocks'">
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
-              <div class="form-group"><label>Method</label><input v-model="ssConfig.method" placeholder="aes-256-gcm" /></div>
-              <div class="form-group"><label>Password</label><input v-model="ssConfig.password" placeholder="password" /></div>
+              <div class="form-group"><label>{{ zh ? '加密方法' : 'Method' }}</label><input v-model="ssConfig.method" placeholder="aes-256-gcm" /></div>
+              <div class="form-group"><label>{{ zh ? '密码' : 'Password' }}</label><input v-model="ssConfig.password" type="password" autocomplete="new-password" /></div>
             </div>
           </template>
           <!-- VMess / VLESS fields -->
@@ -123,41 +126,41 @@
           </template>
           <!-- Trojan / Hysteria2 fields -->
           <template v-if="createForm.node_type === 'trojan' || createForm.node_type === 'hysteria2'">
-            <div class="form-group"><label>Password</label><input v-model="trConfig.password" placeholder="password" /></div>
+            <div class="form-group"><label>{{ zh ? '密码' : 'Password' }}</label><input v-model="trConfig.password" type="password" autocomplete="new-password" /></div>
           </template>
 
           <!-- HTTP proxy fields -->
           <template v-if="['http', 'socks'].includes(createForm.node_type)">
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
-              <div class="form-group"><label>Username (optional)</label><input v-model="httpConfig.username" placeholder="username" /></div>
-              <div class="form-group"><label>Password (optional)</label><input v-model="httpConfig.password" placeholder="password" /></div>
+              <div class="form-group"><label>{{ zh ? '用户名（可选）' : 'Username (optional)' }}</label><input v-model="httpConfig.username" placeholder="username" /></div>
+              <div class="form-group"><label>{{ zh ? '密码（可选）' : 'Password (optional)' }}</label><input v-model="httpConfig.password" type="password" autocomplete="new-password" /></div>
             </div>
           </template>
 
           <!-- Advanced: TLS / transport (not for shadowsocks) -->
           <template v-if="!['shadowsocks', 'socks'].includes(createForm.node_type)">
             <button type="button" class="btn-ghost btn-sm adv-toggle" @click="showAdvanced = !showAdvanced">
-              {{ showAdvanced ? '▾' : '▸' }} Advanced (TLS{{ createForm.node_type === 'http' ? '' : ' / Reality / Transport' }})
+              {{ showAdvanced ? '▾' : '▸' }} {{ zh ? '高级设置' : 'Advanced' }} (TLS{{ createForm.node_type === 'http' ? '' : ' / Reality / Transport' }})
             </button>
             <div v-if="showAdvanced" class="adv-box">
               <label class="adv-check">
-                <input type="checkbox" v-model="adv.tlsEnabled" /> Enable TLS
+                <input type="checkbox" v-model="adv.tlsEnabled" /> {{ zh ? '启用 TLS' : 'Enable TLS' }}
               </label>
               <template v-if="adv.tlsEnabled">
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
                   <div class="form-group"><label>SNI (server_name)</label><input v-model="adv.sni" placeholder="example.com" /></div>
-                  <div class="form-group"><label>uTLS Fingerprint</label><input v-model="adv.fingerprint" placeholder="chrome" /></div>
+                  <div class="form-group"><label>{{ zh ? 'uTLS 指纹' : 'uTLS Fingerprint' }}</label><input v-model="adv.fingerprint" placeholder="chrome" /></div>
                 </div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
-                  <div class="form-group"><label>ALPN (comma-sep)</label><input v-model="adv.alpn" placeholder="h2,http/1.1" /></div>
-                  <label class="adv-check" style="align-self:center"><input type="checkbox" v-model="adv.insecure" /> Allow insecure</label>
+                  <div class="form-group"><label>{{ zh ? 'ALPN（逗号分隔）' : 'ALPN (comma-sep)' }}</label><input v-model="adv.alpn" placeholder="h2,http/1.1" /></div>
+                  <label class="adv-check" style="align-self:center"><input type="checkbox" v-model="adv.insecure" /> {{ zh ? '跳过证书验证' : 'Allow insecure' }}</label>
                 </div>
                 <div v-if="createForm.node_type !== 'http'" style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
                   <div class="form-group"><label>Reality public_key</label><input v-model="adv.realityPbk" placeholder="optional" /></div>
                   <div class="form-group"><label>Reality short_id</label><input v-model="adv.realitySid" placeholder="optional" /></div>
                 </div>
               </template>
-              <div v-if="createForm.node_type !== 'http'" class="form-group"><label>Transport</label>
+              <div v-if="createForm.node_type !== 'http'" class="form-group"><label>{{ zh ? '传输方式' : 'Transport' }}</label>
                 <select v-model="adv.transport">
                   <option value="">None (TCP)</option>
                   <option value="ws">WebSocket</option>
@@ -178,8 +181,8 @@
           </template>
 
           <div class="modal-actions">
-            <button type="button" class="btn-secondary" @click="showCreate = false">Cancel</button>
-            <button type="submit" class="btn-primary">Create Node</button>
+            <button type="button" class="btn-secondary" @click="showCreate = false">{{ t('action.cancel') }}</button>
+            <button type="submit" class="btn-primary">{{ zh ? '创建节点' : 'Create Node' }}</button>
           </div>
         </form>
       </div>
@@ -188,28 +191,28 @@
     <!-- Import Dialog -->
     <div v-if="showImport" class="modal-overlay" @click.self="closeImport">
       <div class="modal">
-        <h3>Import proxy nodes</h3>
+        <h3>{{ zh ? '导入代理节点' : 'Import proxy nodes' }}</h3>
         <p class="text-sm text-muted" style="margin-top:-0.3rem;margin-bottom:1rem">
-          Pull nodes from an existing config profile or paste a sing-box config. This only fills the node list — it does <strong>not</strong> change any running config. Existing nodes are matched by fingerprint (no duplicates).
+          {{ zh ? '从配置文件或粘贴的 JSON 中导入节点，自动匹配已有节点。运行中的配置保持不变。' : 'Import a profile or JSON into the node list. Existing nodes are matched by fingerprint. Running configurations stay unchanged.' }}
         </p>
 
         <div class="seg mb-4">
-          <button class="seg-btn" :class="{ active: importSource === 'profile' }" @click="importSource = 'profile'">From profile</button>
-          <button class="seg-btn" :class="{ active: importSource === 'paste' }" @click="importSource = 'paste'">Paste JSON</button>
+          <button class="seg-btn" :class="{ active: importSource === 'profile' }" @click="importSource = 'profile'">{{ zh ? '从配置文件导入' : 'From profile' }}</button>
+          <button class="seg-btn" :class="{ active: importSource === 'paste' }" @click="importSource = 'paste'">{{ zh ? '粘贴 JSON' : 'Paste JSON' }}</button>
         </div>
 
         <template v-if="importSource === 'profile'">
           <div class="form-group">
-            <label>Config profile</label>
+            <label>{{ zh ? '配置文件' : 'Config profile' }}</label>
             <select v-model="importProfileId">
-              <option value="" disabled>Select a profile…</option>
+              <option value="" disabled>{{ zh ? '选择配置文件…' : 'Select a profile…' }}</option>
               <option v-for="p in profiles" :key="p.id" :value="p.id">{{ p.name }}</option>
             </select>
           </div>
         </template>
         <template v-else>
           <div class="form-group">
-            <label>sing-box config or outbounds array (JSON)</label>
+            <label>{{ zh ? 'sing-box 配置或出站数组（JSON）' : 'sing-box config or outbounds array (JSON)' }}</label>
             <textarea v-model="importPaste" rows="8" placeholder='{ "outbounds": [ … ] }  or  [ { "type": "shadowsocks", … } ]' style="width:100%;font-family:var(--font-mono);font-size:0.72rem"></textarea>
           </div>
         </template>
@@ -224,9 +227,9 @@
         </div>
 
         <div class="modal-actions">
-          <button type="button" class="btn-secondary" @click="closeImport">Close</button>
+          <button type="button" class="btn-secondary" @click="closeImport">{{ zh ? '关闭' : 'Close' }}</button>
           <button type="button" class="btn-primary" :disabled="importing || (importSource === 'profile' ? !importProfileId : !importPaste.trim())" @click="doImport">
-            {{ importing ? 'Importing…' : 'Import' }}
+            {{ importing ? (zh ? '正在导入…' : 'Importing…') : (zh ? '导入' : 'Import') }}
           </button>
         </div>
       </div>
@@ -235,14 +238,14 @@
     <!-- Edit Dialog -->
     <div v-if="editTarget" class="modal-overlay" @click.self="editTarget = null">
       <div class="modal">
-        <h3>Edit &ldquo;{{ editTarget.tag }}&rdquo;</h3>
+        <h3>{{ t('hosts.edit') }} &ldquo;{{ editTarget.tag }}&rdquo;</h3>
         <form @submit.prevent="doUpdate">
-          <div class="form-group"><label>Tag</label><input v-model="editForm.tag" /></div>
-          <div class="form-group"><label>Server</label><input v-model="editForm.server" /></div>
-          <div class="form-group"><label>Port</label><input v-model.number="editForm.server_port" type="number" /></div>
+          <div class="form-group"><label>{{ zh ? '节点名称' : 'Tag' }}</label><input v-model="editForm.tag" /></div>
+          <div class="form-group"><label>{{ zh ? '服务器' : 'Server' }}</label><input v-model="editForm.server" /></div>
+          <div class="form-group"><label>{{ zh ? '端口' : 'Port' }}</label><input v-model.number="editForm.server_port" type="number" /></div>
           <div class="modal-actions">
-            <button type="button" class="btn-secondary" @click="editTarget = null">Cancel</button>
-            <button type="submit" class="btn-primary">Save</button>
+            <button type="button" class="btn-secondary" @click="editTarget = null">{{ t('action.cancel') }}</button>
+            <button type="submit" class="btn-primary">{{ t('action.save') }}</button>
           </div>
         </form>
       </div>
@@ -251,11 +254,11 @@
     <!-- Delete -->
     <div v-if="deleteTarget" class="modal-overlay" @click.self="deleteTarget = null">
       <div class="modal">
-        <h3>Delete &ldquo;{{ deleteTarget.tag }}&rdquo;?</h3>
-        <p class="text-sm text-muted">This node will be permanently removed from the database.</p>
+        <h3>{{ t('action.delete') }} &ldquo;{{ deleteTarget.tag }}&rdquo;?</h3>
+        <p class="text-sm text-muted">{{ zh ? '此操作会永久删除该节点。' : 'This node will be permanently removed from the database.' }}</p>
         <div class="modal-actions">
-          <button class="btn-secondary" @click="deleteTarget = null">Cancel</button>
-          <button class="btn-danger" @click="doDelete">Delete</button>
+          <button class="btn-secondary" @click="deleteTarget = null">{{ t('action.cancel') }}</button>
+          <button class="btn-danger" @click="doDelete">{{ t('action.delete') }}</button>
         </div>
       </div>
     </div>
@@ -266,12 +269,14 @@
 
 <script setup lang="ts">
 import { useI18n } from '../composables/i18n'
-const { t } = useI18n()
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import Icon from '../components/Icon.vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useProxyNodesStore } from '../stores/proxyNodes'
 import client from '../api/client'
 import type { ProxyNode, ConfigProfile, Subscription } from '../types'
 
+const { t, locale } = useI18n()
+const zh = computed(() => locale.value === 'zh')
 const store = useProxyNodesStore()
 const search = ref('')
 const filterType = ref('')
@@ -393,7 +398,7 @@ async function fetchSubs() {
 // Map a node to its source label: subscription name, or "Manual" for hand-added.
 const subName = computed(() => Object.fromEntries(subs.value.map((s) => [s.id, s.name])))
 function sourceLabel(n: ProxyNode): string {
-  return n.subscription_id ? (subName.value[n.subscription_id] || 'Subscription') : 'Manual'
+  return n.subscription_id ? (subName.value[n.subscription_id] || (zh.value ? '订阅' : 'Subscription')) : (zh.value ? '手动添加' : 'Manual')
 }
 
 // ── Latency tiers ──
@@ -418,16 +423,35 @@ const statChips = computed(() => [
 ])
 function toggleTier(k: string) { tierFilter.value = (tierFilter.value === k ? '' : k) as '' | Tier }
 
-const filteredNodes = computed(() =>
-  store.nodes.filter(n => {
-    if (filterType.value && n.node_type !== filterType.value) return false
-    if (filterSource.value === '__manual__' && n.subscription_id) return false
-    if (filterSource.value && filterSource.value !== '__manual__' && n.subscription_id !== filterSource.value) return false
-    if (tierFilter.value && tierOf(n) !== tierFilter.value) return false
-    if (search.value && !n.tag.toLowerCase().includes(search.value.toLowerCase()) && !n.server.includes(search.value)) return false
-    return true
+const filteredNodes = computed(() => {
+  const query = search.value.toLowerCase()
+  const source = filterSource.value
+  const type = filterType.value
+  const tier = tierFilter.value
+  if (!query && !source && !type && !tier) return store.nodes
+  return store.nodes.filter(n => {
+    if (type && n.node_type !== type) return false
+    if (source && (n.subscription_id || '__manual__') !== source) return false
+    if (tier && tierOf(n) !== tier) return false
+    return !query || n.tag.toLowerCase().includes(query) || n.server.toLowerCase().includes(query)
   })
-)
+})
+
+// Limit card creation only. Search, counts and batch tests always use the full list.
+const batchSize = 48
+const visibleLimit = ref(batchSize)
+const visibleNodes = computed(() => filteredNodes.value.slice(0, visibleLimit.value))
+const moreButton = ref<HTMLButtonElement | null>(null)
+function showMore() { visibleLimit.value += batchSize }
+watch([search, filterType, filterSource, tierFilter], () => { visibleLimit.value = batchSize })
+watch(moreButton, (button, _, onCleanup) => {
+  if (!button || typeof IntersectionObserver === 'undefined') return
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting)) showMore()
+  }, { rootMargin: '600px 0px' })
+  observer.observe(button)
+  onCleanup(() => observer.disconnect())
+})
 
 const testing = reactive(new Set<string>())
 const batchDone = ref(0)
@@ -511,8 +535,7 @@ async function doCreate() {
   if (type === 'shadowsocks') config = { method: ssConfig.value.method, password: ssConfig.value.password }
   else if (type === 'vmess') config = { uuid: vmConfig.value.uuid, alter_id: 0, security: 'auto' }
   else if (type === 'vless') config = { uuid: vmConfig.value.uuid, flow: '', packet_encoding: 'xudp' }
-  else if (type === 'trojan') config = { password: trConfig.value.password }
-  else if (type === 'hysteria2') config = { password: trConfig.value.password }
+  else if (type === 'trojan' || type === 'hysteria2') config = { password: trConfig.value.password }
   else if (type === 'http' || type === 'socks') config = { ...httpConfig.value }
 
   if (type !== 'shadowsocks' && type !== 'socks') {
@@ -546,48 +569,38 @@ async function doDelete() {
 
 async function toggleNode(node: ProxyNode) {
   await store.updateNode(node.id, { enabled: !node.enabled })
-  node.enabled = !node.enabled
 }
 </script>
 
 <style scoped>
-.node-card {
-  padding: 1.75rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
+.more-nodes { display: block; margin: 1.5rem auto; }
+.node-filters { display:grid; grid-template-columns:minmax(0,1fr) minmax(128px,165px) minmax(130px,200px) auto; gap:10px; margin-bottom:18px; align-items:center }
+.node-list { padding:0; overflow:hidden }
+.node-row { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,.8fr) 128px 65px 128px; align-items:center; gap:15px; padding:14px 20px }
+.row-title { color:var(--ink-muted); background:var(--paper-muted); font-size:.78rem; padding-block:11px }
+.row-title span:last-child { text-align:right; padding-right:10px }
+.node-card { border-top:1px solid var(--paper-border) }
+.node-card:hover { background:var(--paper-bg) }
+.node-info { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:3px 8px }
+.node-tag { font-size:.89rem; font-weight:600 }
+.node-endpoint { grid-column:1/-1; font-size:.76rem; color:var(--ink-muted); font-family:var(--font-mono) }
+.source-badge { color:var(--ink-secondary); font-size:.81rem }
+.row-actions { display:flex; justify-content:flex-end; gap:4px }
+.row-actions button { padding-inline:8px }
+@media(max-width:1100px) {
+  .node-row { grid-template-columns:minmax(0,1.4fr) minmax(0,.7fr) 112px 60px 120px; gap:9px; padding:11px 13px }
 }
-
-.node-card-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-}
-
-.node-tag {
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.node-endpoint {
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  color: var(--ink-secondary);
-  margin-top: 0.3rem;
-  display: block;
-}
-
-.node-card-bottom {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.latency-display {
-  display: flex;
-  align-items: baseline;
-  gap: 0.15rem;
+@media(max-width:760px) {
+  .node-filters { grid-template-columns:1fr 1fr }
+  .node-filters input,.node-filters span { grid-column:1/-1 }
+  .node-list { background:none; border:0; box-shadow:none; overflow:visible }
+  .node-row { grid-template-columns:minmax(0,1fr) auto; padding:15px; background:var(--paper-surface); border:1px solid var(--paper-border); border-radius:13px; margin-bottom:10px }
+  .row-title { display:none }
+  .node-info { grid-column:1/-1; padding-right:50px; grid-row:1 }
+  .node-row .toggle { grid-column:2; grid-row:1; justify-self:end }
+  .source-badge { grid-column:1/-1; grid-row:2 }
+  .node-endpoint { margin-top:3px }
+  .node-row .latency-group { align-items:center; gap:6px; flex-wrap:wrap }
 }
 .latency-value {
   font-size: 1.05rem;
@@ -643,14 +656,6 @@ async function toggleNode(node: ProxyNode) {
 .seg-btn.active { background: var(--paper-surface); color: var(--accent); box-shadow: var(--paper-shadow); }
 .import-result { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.25rem 0 0.5rem; }
 
-.source-badge {
-  font-size: 0.58rem; font-weight: 650; letter-spacing: 0.02em;
-  padding: 0.1rem 0.4rem; border-radius: 4px; max-width: 120px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.src-sub { background: #eef0fb; color: #5a5fa0; }
-.src-manual { background: var(--paper-border); color: var(--ink-muted); }
-
 /* Latency-tier stats bar */
 .stat-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
 .stat-chip {
@@ -661,7 +666,7 @@ async function toggleNode(node: ProxyNode) {
 }
 .stat-chip:hover { border-color: var(--accent-dim); }
 .stat-chip.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-subtle); }
-.stat-count { font-size: 1.05rem; font-weight: 680; font-family: var(--font-mono); }
+.stat-count { font-size:.93rem; font-weight:650 }
 .stat-label { font-size: 0.72rem; font-weight: 600; color: var(--ink-secondary); }
 .tier-fast .stat-count { color: var(--ok); }
 .tier-normal .stat-count { color: var(--warn); }
@@ -671,10 +676,10 @@ async function toggleNode(node: ProxyNode) {
 .tier-all .stat-count { color: var(--ink-primary); }
 
 /* Inline per-node test button + spinner */
-.latency-group { display: flex; align-items: baseline; gap: 0.5rem; }
+.latency-group { display:flex; align-items:center; gap: 0.5rem; }
 .latency-test-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; padding: 0; border-radius: 6px;
+  width: 30px; height: 30px; padding: 0; border-radius: 6px;
   background: var(--paper-bg); border: 1px solid var(--paper-border);
   color: var(--ink-secondary); cursor: pointer; align-self: center; flex-shrink: 0;
   transition: all 0.15s;

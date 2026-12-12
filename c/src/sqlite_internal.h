@@ -10,6 +10,7 @@
 
 #include <sqlite3.h>
 
+#include "sb/json.h"
 #include "sb/util.h"
 
 /* "<operation> failed (<code>): <errmsg>" */
@@ -95,6 +96,12 @@ static inline char *sbq_text(sqlite3_stmt *st, int col) {
 static inline char *sbq_opt_text(sqlite3_stmt *st, int col) {
     if (sqlite3_column_type(st, col) == SQLITE_NULL) return NULL;
     return sbq_text(st, col);
+}
+/* Preserve embedded NULs and distinguish NULL from an empty string. */
+static inline sbj *sbq_json_text(sqlite3_stmt *st, int col) {
+    if (sqlite3_column_type(st, col) == SQLITE_NULL) return sbj_null();
+    const char *value = (const char *)sqlite3_column_text(st, col);
+    return sbj_strn(value, (size_t)sqlite3_column_bytes(st, col));
 }
 static inline int64_t sbq_int(sqlite3_stmt *st, int col) {
     return sqlite3_column_int64(st, col);

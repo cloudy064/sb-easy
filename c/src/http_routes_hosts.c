@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "sb/config_etag.h"
+#include "sb/qr.h"
 #include "sb/config_renderer.h"
 #include "sb/config_sync.h"
 #include "sb/script_engine.h"
@@ -26,16 +27,6 @@
 /* ======================================================================
  * file-local helpers
  * ====================================================================== */
-
-/* handle_response() answers any nlohmann json::exception escaping a handler
- * with 400 {"error": "Invalid JSON request: <what()>"}. The C renderer and
- * WireGuard service report those failures as SB_ERR_GENERIC carrying
- * nlohmann's what() text, so reclassify them. Always returns -1. */
-static int fail_json_aware(sb_err *err) {
-    if (err && err->code == SB_ERR_GENERIC && sb_starts_with(err->msg, "[json.exception."))
-        err->code = SB_ERR_BAD_JSON;
-    return -1;
-}
 
 static int type_error_302(sb_err *err, const char *expected, const sbj *value) {
     return sb_fail(err, SB_ERR_BAD_JSON, "[json.exception.type_error.302] type must be %s, but is %s",
@@ -77,12 +68,6 @@ static int json_value_string(const sbj *object, const char *key, const char *fal
     return 0;
 }
 
-/* std::string == literal, honouring embedded NUL bytes. */
-static bool json_string_is(const sbj *value, const char *literal) {
-    size_t n = strlen(literal);
-    return sbj_is_string(value) && value->v.str.len == n && memcmp(value->v.str.ptr, literal, n) == 0;
-}
-
 /* True when a JSON string holds an embedded NUL (C++ keeps the full bytes). */
 static bool json_string_has_nul(const sbj *value) {
     return sbj_is_string(value) && strlen(value->v.str.ptr) != value->v.str.len;
@@ -96,12 +81,6 @@ static void trim_span(const char *value, size_t len, size_t *start, size_t *out_
     while (last > first && isspace((unsigned char)value[last - 1])) --last;
     *start = first;
     *out_len = last - first;
-}
-
-static void respond_success(sb_http_resp *resp) {
-    sbj *body = sbj_object();
-    sbj_set_bool(body, "success", true);
-    sb_resp_json(resp, 200, body);
 }
 
 static void respond_ok(sb_http_resp *resp) {
@@ -120,7 +99,7 @@ static int profile_mode(const sbj *body, sb_profile_mode *out, sb_err *err) {
     const sbj *found = NULL;
     const char *mode = NULL;
     if (json_value_string(body, "mode", "managed", &found, &mode, err) != 0) return -1;
-    *out = found && json_string_is(found, "full") ? SB_PROFILE_FULL : SB_PROFILE_MANAGED;
+    *out = found && sbj_string_is(found, "full") ? SB_PROFILE_FULL : SB_PROFILE_MANAGED;
     return 0;
 }
 
@@ -171,7 +150,7 @@ static int profile_from_request(const sbj *body, sb_config_profile *profile, sb_
 /* GET /api/hosts/profiles */
 static int handle_list_profiles(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_config_profile_vec profiles = {0};
-    if (sb_store_list_profiles(req->server->store, &profiles, err) != 0) return fail_json_aware(err);
+    if (sb_store_list_profiles(req->server->store, &profiles, err) != 0) return sb_http_json_failure(err);
     sbj *out = sbj_array();
     for (size_t i = 0; i < profiles.len; ++i) sbj_arr_push(out, sb_config_profile_to_json(&profiles.items[i]));
     sb_config_profile_vec_free(&profiles);
@@ -195,7 +174,7 @@ done:
     sbj_free(body);
     sb_config_profile_free(&profile);
     sb_config_profile_free(&created);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* POST /api/hosts/rule-script/test */
@@ -248,7 +227,7 @@ done:
     sbj_free(body);
     sbj_free(context);
     sbj_free(rules);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/hosts/profiles/{id} */
@@ -258,7 +237,7 @@ static int handle_get_profile(sb_http_req *req, sb_http_resp *resp, sb_err *err)
     int rc = sb_http_require_profile(req->server, route_param(req), &profile, err);
     if (rc == 0) sb_resp_json(resp, 200, sb_config_profile_to_json(&profile));
     sb_config_profile_free(&profile);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* PUT /api/hosts/profiles/{id} */
@@ -279,7 +258,7 @@ done:
     sbj_free(body);
     sb_config_profile_free(&profile);
     sb_config_profile_free(&updated);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET/PUT /api/config/default: shared profile with optimistic timestamp CAS. */
@@ -312,12 +291,12 @@ static int handle_default_config(sb_http_req *req, sb_http_resp *resp, sb_err *e
     sb_fail(err, SB_ERR_CONFLICT, "Base configuration changed during reading; retry the request");
 done:
     sbj_free(body); sbj_free(out); sb_config_profile_free(&profile); sb_config_profile_free(&updated);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 static int handle_delete_profile(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
-    if (sb_store_delete_profile(req->server->store, route_param(req), err) != 0) return fail_json_aware(err);
-    respond_success(resp);
+    if (sb_store_delete_profile(req->server->store, route_param(req), err) != 0) return sb_http_json_failure(err);
+    sb_resp_success(resp);
     return 0;
 }
 
@@ -419,23 +398,21 @@ static void provision_host_logged(sb_http_server *srv, sb_host *host, bool set_d
     }
 }
 
-static sbj *host_access_json(const sb_http_req *req, const sb_host *host) {
+static sbj *host_access_json(const sb_host *host, bool can_operate) {
     sbj *out = sb_host_to_json(host), *access = sbj_object();
-    sbj_set_bool(access, "operate", req->claims && sb_auth_device_allowed(req->server->security,
-        req->claims->subject, host->id, true, NULL));
+    sbj_set_bool(access, "operate", can_operate);
     sbj_set(out, "access", access); return out;
 }
 
 /* GET /api/hosts */
 static int handle_list_hosts(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_host_vec hosts = {0};
-    if (sb_store_list_hosts(req->server->store, &hosts, err) != 0) return fail_json_aware(err);
+    const char *user_id = req->claims ? req->claims->subject : NULL;
+    if (sb_store_list_hosts_for_user(req->server->store, user_id, &hosts, err) != 0)
+        return sb_http_json_failure(err);
     sbj *out = sbj_array();
-    for (size_t i = 0; i < hosts.len; ++i) {
-        if (req->claims && sb_auth_device_allowed(req->server->security, req->claims->subject,
-                                                  hosts.items[i].id, false, NULL))
-            sbj_arr_push(out, host_access_json(req, &hosts.items[i]));
-    }
+    for (size_t i = 0; i < hosts.len; ++i)
+        sbj_arr_push(out, host_access_json(&hosts.items[i], hosts.items[i].can_operate));
     sb_host_vec_free(&hosts);
     sb_resp_json(resp, 200, out);
     return 0;
@@ -463,7 +440,7 @@ done:
     sbj_free(body);
     sb_host_free(&request_host);
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/hosts/{id} */
@@ -471,9 +448,13 @@ static int handle_get_host(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_host host;
     sb_host_init(&host);
     int rc = sb_http_require_host(req->server, route_param(req), &host, err);
-    if (rc == 0) sb_resp_json(resp, 200, host_access_json(req, &host));
+    if (rc == 0) {
+        bool can_operate = req->claims && sb_auth_device_allowed(req->server->security,
+            req->claims->subject, host.id, true, NULL);
+        sb_resp_json(resp, 200, host_access_json(&host, can_operate));
+    }
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* PUT /api/hosts/{id} */
@@ -505,17 +486,17 @@ done:
     sbj_free(body);
     sb_host_free(&host);
     sb_host_free(&updated);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* DELETE /api/hosts/{id} */
 static int handle_delete_host(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_http_server *srv = req->server;
     const char *id = route_param(req);
-    if (sb_wireguard_deprovision_host(srv->wireguard, id, err) != 0) return fail_json_aware(err);
-    if (sb_store_delete_host(srv->store, id, err) != 0) return fail_json_aware(err);
+    if (sb_wireguard_deprovision_host(srv->wireguard, id, err) != 0) return sb_http_json_failure(err);
+    if (sb_store_delete_host(srv->store, id, err) != 0) return sb_http_json_failure(err);
     sb_http_sync_wireguard_best_effort(srv);
-    respond_success(resp);
+    sb_resp_success(resp);
     return 0;
 }
 
@@ -536,8 +517,8 @@ static int uses_embedded_managed_network(const sb_host *host, bool *out, sb_err 
     const sbj *found = NULL;
     const char *platform = NULL;
     if (json_value_string(host->capabilities, "platform", "", &found, &platform, err) != 0) return -1;
-    *out = found && (json_string_is(found, "android") || json_string_is(found, "ios") ||
-                     json_string_is(found, "macos") || json_string_is(found, "tvos"));
+    *out = found && (sbj_string_is(found, "android") || sbj_string_is(found, "ios") ||
+                     sbj_string_is(found, "macos") || sbj_string_is(found, "tvos"));
     return 0;
 }
 
@@ -552,7 +533,7 @@ static int endpoint_tag_in_use(const sbj *endpoints, const sb_render_request *re
         if (!sbj_is_object(value)) continue;
         const sbj *tag = sbj_get(value, "tag");
         if (tag && !sbj_is_string(tag)) return type_error_302(err, "string", tag);
-        if ((tag ? json_string_is(tag, candidate) : *candidate == '\0')) {
+        if ((tag ? sbj_string_is(tag, candidate) : *candidate == '\0')) {
             in_endpoints = true;
             break;
         }
@@ -672,7 +653,7 @@ static void sync_self_controller(sb_http_server *srv, const sb_host *host, sb_re
     request->clash_secret_len = request->clash_secret ? strlen(request->clash_secret) : 0;
 }
 
-sbj *sb_http_host_config_state(sb_http_server *srv, sb_host *host, bool provision,
+static sbj *host_config_state(sb_http_server *srv, sb_host *host, bool provision,
                               const sbj *write, sb_err *err) {
     sb_database *db = sb_store_database(srv->store);
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -705,16 +686,7 @@ sbj *sb_http_host_config_state(sb_http_server *srv, sb_host *host, bool provisio
                 sbj_as_int(patch_version, -1), sbj_get(write, "patch"), sbj_get(write, "agent_settings"), err);
             if (!state) goto attempt_done;
         }
-        char *body = sbj_dump(sbj_get(state, "config"), 2);
-        char *etag = sb_config_etag(host->id, body, srv->opts.config_hash_seed); free(body);
-        if (!etag) { sbj_free(state); state = NULL; sb_fail(err, SB_ERR_GENERIC, "Configuration hash failed"); goto attempt_done; }
-        sbj_set_str(state, "etag", etag); free(etag);
         sbj_set_str(state, "rule_source", base_request.rule_script ? "quickjs" : "profile");
-        sbj_set_str(state, "profile_id", "default");
-        sb_config_profile profile; sb_config_profile_init(&profile);
-        if (sb_http_require_profile(srv, "default", &profile, err) == 0)
-            sbj_set(state, "profile_name", sbj_strn(S(profile.name), profile.name_len));
-        sb_config_profile_free(&profile);
 attempt_done:
         sbj_free(base); sbj_free(legacy);
         sb_render_request_free(&base_request); sb_render_request_free(&legacy_request);
@@ -723,6 +695,27 @@ attempt_done:
     }
     sb_fail(err, SB_ERR_CONFLICT, "Configuration changed during rendering; retry the request");
     return NULL;
+}
+
+/* The full-config download and self supervisor must render the same bytes. */
+sbj *sb_http_self_config(sb_http_server *srv, sb_host *host, sb_err *err) {
+    int synced = sb_config_sync_exists(sb_store_database(srv->store), host->id, err);
+    if (synced < 0) return NULL;
+    if (synced) {
+        sbj *state = host_config_state(srv, host, false, NULL, err);
+        sbj *config = sbj_take(state, "config");
+        sbj_free(state);
+        return config;
+    }
+    sb_render_request request;
+    sb_render_request_init(&request);
+    sbj *config = NULL;
+    if (sb_store_render_request_for_host(srv->store, host->id, &request, err) == 0) {
+        sync_self_controller(srv, host, &request);
+        config = render_config(&request, err);
+    }
+    sb_render_request_free(&request);
+    return config;
 }
 
 /* ======================================================================
@@ -735,7 +728,7 @@ static int handle_host_telemetry(sb_http_req *req, sb_http_resp *resp, sb_err *e
     sb_host_init(&host);
     int rc = sb_http_require_host(req->server, route_param(req), &host, err);
     sb_host_free(&host);
-    if (rc != 0) return fail_json_aware(err);
+    if (rc != 0) return sb_http_json_failure(err);
     sbj *telemetry = sb_http_telemetry_get(req->server, route_param(req));
     sb_resp_json(resp, 200, telemetry ? telemetry : sb_http_default_telemetry());
     return 0;
@@ -744,7 +737,7 @@ static int handle_host_telemetry(sb_http_req *req, sb_http_resp *resp, sb_err *e
 /* GET /api/hosts/{id}/diagnostics */
 static int handle_host_diagnostics(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sbj *reports = sb_store_list_diagnostic_reports(req->server->store, route_param(req), 20, err);
-    if (!reports) return fail_json_aware(err);
+    if (!reports) return sb_http_json_failure(err);
     sb_resp_json(resp, 200, reports);
     return 0;
 }
@@ -759,7 +752,7 @@ static sbj *commands_to_json(const sb_host_command_vec *commands) {
 static int handle_list_host_commands(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_host_command_vec commands = {0};
     if (sb_store_list_host_commands(req->server->store, route_param(req), false, &commands, err) != 0)
-        return fail_json_aware(err);
+        return sb_http_json_failure(err);
     sb_resp_json(resp, 200, commands_to_json(&commands));
     sb_host_command_vec_free(&commands);
     return 0;
@@ -832,16 +825,15 @@ done:
     free(command);
     sb_host_free(&host);
     sb_host_command_free(&queued);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/hosts/{id}/outbounds */
 static int handle_get_host_outbounds(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     const char *id = route_param(req);
     sb_strvec node_ids = {0};
-    if (sb_store_host_outbounds(req->server->store, id, &node_ids, err) != 0) return fail_json_aware(err);
-    sbj *ids = sbj_array();
-    for (size_t i = 0; i < node_ids.len; ++i) sbj_arr_push(ids, sbj_str(node_ids.items[i]));
+    if (sb_store_host_outbounds(req->server->store, id, &node_ids, err) != 0) return sb_http_json_failure(err);
+    sbj *ids = sbj_strings(&node_ids);
     sb_strvec_free(&node_ids);
     sbj *out = sbj_object();
     sbj_set_str(out, "host_id", id);
@@ -869,7 +861,7 @@ static int handle_set_host_outbounds(sb_http_req *req, sb_http_resp *resp, sb_er
 done:
     sbj_free(body);
     sb_strvec_free(&node_ids);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/hosts/{id}/config (administrative preview; compact JSON) */
@@ -884,9 +876,10 @@ static int handle_host_config(sb_http_req *req, sb_http_resp *resp, sb_err *err)
     int synced = sb_config_sync_exists(sb_store_database(srv->store), host.id, err);
     if (synced < 0) goto done;
     if (synced) {
-        sbj *state = sb_http_host_config_state(srv, &host, false, NULL, err);
+        sbj *state = host_config_state(srv, &host, false, NULL, err);
         if (!state) goto done;
-        sb_resp_json(resp, 200, sbj_clone(sbj_get(state, "config"))); sbj_free(state);
+        sb_resp_json(resp, 200, sbj_take(state, "config"));
+        sbj_free(state);
         rc = 0; goto done;
     }
     if (managed_render_request(srv, &host, false, srv->enrollment_server, &request, err) != 0) goto done;
@@ -903,7 +896,7 @@ static int handle_host_config(sb_http_req *req, sb_http_resp *resp, sb_err *err)
 done:
     sb_host_free(&host);
     sb_render_request_free(&request);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/hosts/{id}/wg-config */
@@ -921,7 +914,7 @@ static int handle_host_wg_config(sb_http_req *req, sb_http_resp *resp, sb_err *e
     rc = 0;
 done:
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/hosts/{id}/token */
@@ -931,7 +924,7 @@ static int handle_host_token(sb_http_req *req, sb_http_resp *resp, sb_err *err) 
     sb_host_init(&host);
     if (sb_http_require_host(srv, route_param(req), &host, err) != 0) {
         sb_host_free(&host);
-        return fail_json_aware(err);
+        return sb_http_json_failure(err);
     }
     sbj *out = sbj_object();
     sbj_set_str(out, "host_id", S(host.id));
@@ -946,7 +939,7 @@ static int handle_host_token(sb_http_req *req, sb_http_resp *resp, sb_err *err) 
 static int handle_rotate_host_token(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     const char *id = route_param(req);
     char *token = sb_store_rotate_agent_token(req->server->store, id, err);
-    if (!token) return fail_json_aware(err);
+    if (!token) return sb_http_json_failure(err);
     sbj *out = sbj_object();
     sbj_set_str(out, "host_id", id);
     sbj_set(out, "agent_token", sbj_str_take(token));
@@ -962,7 +955,7 @@ static int handle_create_device_enrollment(sb_http_req *req, sb_http_resp *resp,
     sb_agent_enrollment_init(&enrollment);
     if (sb_store_create_agent_enrollment(srv->store, route_param(req), &enrollment, err) != 0) {
         sb_agent_enrollment_free(&enrollment);
-        return fail_json_aware(err);
+        return sb_http_json_failure(err);
     }
     char *server = sb_http_encode_component(S(srv->enrollment_server));
     char *code = sb_http_encode_component(S(enrollment.code));
@@ -973,7 +966,7 @@ static int handle_create_device_enrollment(sb_http_req *req, sb_http_resp *resp,
     if (!svg) {
         free(uri);
         sb_agent_enrollment_free(&enrollment);
-        return fail_json_aware(err);
+        return sb_http_json_failure(err);
     }
     sbj *out = sbj_object();
     sbj_set_str(out, "host_id", S(enrollment.host_id));
@@ -1029,12 +1022,30 @@ static int handle_config_state(sb_http_req *req, sb_http_resp *resp, sb_err *err
     if ((agent ? resolve_agent_host(req, &host, err)
                : sb_http_require_host(req->server, route_param(req), &host, err)) != 0) goto done;
     if (!strcmp(req->method, "PUT")) { body = sb_req_json_object(req, err); if (!body) goto done; }
-    state = sb_http_host_config_state(req->server, &host, agent, body, err); if (!state) goto done;
+    state = host_config_state(req->server, &host, agent, body, err);
+    if (!state) goto done;
+
+    /* Only the state API needs this metadata. Downloads hash their own body,
+     * which may include a subscription envelope. */
+    char *text = sbj_dump(sbj_get(state, "config"), 2);
+    char *etag = sb_config_etag(host.id, text, req->server->opts.config_hash_seed);
+    free(text);
+    if (!etag) {
+        sb_fail(err, SB_ERR_GENERIC, "Configuration hash failed");
+        goto done;
+    }
+    sbj_set(state, "etag", sbj_str_take(etag));
+    sbj_set_str(state, "profile_id", "default");
+    sb_config_profile profile;
+    sb_config_profile_init(&profile);
+    if (sb_http_require_profile(req->server, "default", &profile, err) == 0)
+        sbj_set(state, "profile_name", sbj_strn(S(profile.name), profile.name_len));
+    sb_config_profile_free(&profile);
     sb_resp_header(resp, "Cache-Control", "no-store");
-    sb_resp_header(resp, "ETag", sbj_get_str(state, "etag", ""));
+    sb_resp_header(resp, "ETag", etag);
     sb_resp_json(resp, 200, state); state = NULL; rc = 0;
 done:
-    sbj_free(body); sbj_free(state); sb_host_free(&host); return rc == 0 ? 0 : fail_json_aware(err);
+    sbj_free(body); sbj_free(state); sb_host_free(&host); return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* optional_string_field() / optional_boolean_field(): absent or null -> null,
@@ -1099,26 +1110,7 @@ done:
     sbj_free(body);
     sbj_free(device);
     sb_agent_enrollment_result_free(&enrollment);
-    return rc == 0 ? 0 : fail_json_aware(err);
-}
-
-/* Metadata is restricted to nodes actually rendered for this device. Never
- * return subscription URLs, credentials, or other devices' proxy inventories. */
-static sbj *agent_subscription_sources(sb_http_server *srv,const sbj *config,sb_err *err) {
-    sb_proxy_record_vec nodes={0};sb_subscription_vec subscriptions={0};sbj *result=NULL;
-    if(sb_store_list_proxy_nodes(srv->store,&nodes,err)!=0 || sb_store_list_subscriptions(srv->store,&subscriptions,err)!=0)goto done;
-    result=sbj_array();const sbj *outbounds=sbj_get(config,"outbounds");
-    for(size_t i=0;i<subscriptions.len;++i){
-        const sb_subscription *sub=&subscriptions.items[i];sbj *tags=sbj_array();
-        for(size_t j=0;j<nodes.len;++j){const sb_proxy_record *node=&nodes.items[j];
-            if(!node->subscription_id || strcmp(node->subscription_id,sub->id))continue;
-            for(size_t k=0;k<sbj_arr_len(outbounds);++k){const sbj *out=sbj_arr_at(outbounds,k);
-                if(sbj_string_is(sbj_get(out,"tag"),node->tag) && sbj_string_is(sbj_get(out,"server"),node->server) && sbj_get_int(out,"server_port",0)==node->server_port && sbj_string_is(sbj_get(out,"type"),node->node_type)){sbj_arr_push(tags,sbj_str(node->tag));break;}
-            }
-        }
-        if(sbj_arr_len(tags)){sbj *entry=sbj_object();sbj_set_str(entry,"id",sub->id);sbj_set(entry,"name",sbj_strn(S(sub->name),sub->name_len));sbj_set(entry,"tags",tags);sbj_arr_push(result,entry);}else sbj_free(tags);
-    }
- done:sb_proxy_record_vec_free(&nodes);sb_subscription_vec_free(&subscriptions);return result;
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/agent/config: the rendered config as pretty JSON with the config
@@ -1140,9 +1132,9 @@ static int handle_agent_config(sb_http_req *req, sb_http_resp *resp, sb_err *err
     if (synced < 0) goto done;
     const char *synced_rule_source = "profile";
     if (synced) {
-        sbj *state = sb_http_host_config_state(srv, &host, true, NULL, err);
+        sbj *state = host_config_state(srv, &host, true, NULL, err);
         if (!state) goto done;
-        config = sbj_clone(sbj_get(state, "config"));
+        config = sbj_take(state, "config");
         if (sbj_string_is(sbj_get(state, "rule_source"), "quickjs")) synced_rule_source = "quickjs";
         sbj_free(state);
     } else if (managed_render_request(srv, &host, true, srv->enrollment_server, &request, err) != 0) goto done;
@@ -1152,13 +1144,18 @@ static int handle_agent_config(sb_http_req *req, sb_http_resp *resp, sb_err *err
     const char *rule_source = synced ? synced_rule_source : (request.rule_script ? "quickjs" : "profile");
     if (!config) config = render_config(&request, err);
     if (!config) goto done;
-    char *sources_requested=sb_req_query_param(req,"sources");
-    bool include_sources=sb_streq(sources_requested,"1");free(sources_requested);
-    if(include_sources){
-        sbj *sources=agent_subscription_sources(srv,config,err);if(!sources)goto done;
-        sbj *envelope=sbj_object();sbj_set(envelope,"config",sbj_clone(config));sbj_set(envelope,"subscription_sources",sources);
-        body=sbj_dump(envelope,2);sbj_free(envelope);
-    }else body = sbj_dump(config, 2);
+    char *sources_requested = sb_req_query_param(req, "sources");
+    bool include_sources = sb_streq(sources_requested, "1");
+    free(sources_requested);
+    if (include_sources) {
+        sbj *sources = sb_store_subscription_sources(srv->store, sbj_get(config, "outbounds"), err);
+        if (!sources) goto done;
+        sbj *envelope = sbj_object();
+        sbj_set(envelope, "config", config);
+        sbj_set(envelope, "subscription_sources", sources);
+        config = envelope;
+    }
+    body = sbj_dump(config, 2);
     etag = sb_config_etag(host.id, body, srv->opts.config_hash_seed);
     if (!etag) {
         sb_fail(err, SB_ERR_GENERIC, "SHA-256 ETag finalization failed");
@@ -1190,7 +1187,7 @@ done:
     sb_host_free(&host);
     sb_config_profile_free(&profile);
     sb_render_request_free(&request);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* POST /api/agent/status */
@@ -1227,7 +1224,7 @@ done:
     sbj_free(body);
     sbj_free(state);
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/agent/commands: the agent's pending commands. */
@@ -1243,7 +1240,7 @@ static int handle_agent_commands(sb_http_req *req, sb_http_resp *resp, sb_err *e
 done:
     sb_host_command_vec_free(&commands);
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* POST /api/agent/commands/{command_id}/ack. Acknowledging another host's
@@ -1259,7 +1256,7 @@ static int handle_agent_command_ack(sb_http_req *req, sb_http_resp *resp, sb_err
     const sbj *status_value = NULL;
     const char *ignored = NULL;
     if (json_value_string(body, "status", "", &status_value, &ignored, err) != 0) goto done;
-    const char *status = status_value && json_string_is(status_value, "done") ? "done" : "failed";
+    const char *status = status_value && sbj_string_is(status_value, "done") ? "done" : "failed";
     /* optional_result(): "result must be a string or null". */
     const sbj *result = sbj_get(body, "result");
     if (result && !sbj_is_null(result) && !sbj_is_string(result)) {
@@ -1275,7 +1272,7 @@ static int handle_agent_command_ack(sb_http_req *req, sb_http_resp *resp, sb_err
 done:
     sbj_free(body);
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* POST /api/agent/proxy-latency */
@@ -1309,7 +1306,7 @@ static int handle_agent_proxy_latency(sb_http_req *req, sb_http_resp *resp, sb_e
 done:
     sbj_free(body);
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* POST /api/agent/telemetry */
@@ -1332,7 +1329,7 @@ done:
     sbj_free(body);
     sbj_free(telemetry);
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* POST /api/agent/diagnostics: an explicitly uploaded, whitelisted report. */
@@ -1369,7 +1366,7 @@ done:
     sbj_free(body);
     sbj_free(report);
     sb_host_free(&host);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 static uint32_t pcap_u32(const unsigned char *p) {
@@ -1393,21 +1390,21 @@ static bool valid_pcap(const char *data, size_t len) {
 static int handle_agent_capture(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_host host; sb_host_init(&host);
     int rc = resolve_agent_host(req, &host, err);
-    if (rc != 0) { sb_host_free(&host); return fail_json_aware(err); }
+    if (rc != 0) { sb_host_free(&host); return sb_http_json_failure(err); }
     const char *digest = route_param(req);
     char *actual = sb_sha256_hex(req->body, req->body_len);
     if (!valid_pcap(req->body, req->body_len) || !sb_streq(digest, actual))
         rc = sb_fail(err, SB_ERR_VALIDATION, "Invalid raw-IP PCAP or SHA-256 digest");
     else rc = sb_store_save_capture(req->server->store, host.id, digest, req->body, req->body_len, err);
     free(actual); sb_host_free(&host);
-    if (rc != 0) return fail_json_aware(err);
+    if (rc != 0) return sb_http_json_failure(err);
     sbj *out = sbj_object(); sbj_set_bool(out, "ok", true); sbj_set_str(out, "digest", digest);
     sb_resp_json(resp, 200, out); return 0;
 }
 static int handle_host_captures(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     if (sb_require_admin(req, err) != 0) return -1;
     sbj *out = sb_store_list_captures(req->server->store, route_param(req), err);
-    if (!out) return fail_json_aware(err);
+    if (!out) return sb_http_json_failure(err);
     sb_resp_json(resp, 200, out); return 0;
 }
 static int handle_host_capture(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
@@ -1415,12 +1412,12 @@ static int handle_host_capture(sb_http_req *req, sb_http_resp *resp, sb_err *err
     if (req->param_count != 2) return sb_fail(err, SB_ERR_VALIDATION, "Missing capture digest");
     const char *host = req->params[0], *digest = req->params[1];
     if (strcmp(req->method, "DELETE") == 0) {
-        if (sb_store_delete_capture(req->server->store, host, digest, err) != 0) return fail_json_aware(err);
+        if (sb_store_delete_capture(req->server->store, host, digest, err) != 0) return sb_http_json_failure(err);
         sbj *out = sbj_object(); sbj_set_bool(out, "ok", true); sb_resp_json(resp, 200, out); return 0;
     }
     size_t len = 0;
     char *data = sb_store_get_capture(req->server->store, host, digest, &len, err);
-    if (!data) return fail_json_aware(err);
+    if (!data) return sb_http_json_failure(err);
     sb_resp_text(resp, 200, "application/vnd.tcpdump.pcap", data, len);
     sb_resp_attachment(resp, digest, strlen(digest), ".pcap");
     sb_resp_header(resp, "Cache-Control", "no-store");

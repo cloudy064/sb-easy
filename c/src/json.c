@@ -75,6 +75,13 @@ sbj *sbj_str_take(char *value) {
 }
 
 sbj *sbj_array(void) { return new_value(SBJ_ARRAY); }
+
+sbj *sbj_strings(const sb_strvec *values) {
+    sbj *array = sbj_array();
+    for (size_t i = 0; i < values->len; ++i) sbj_arr_push(array, sbj_str(values->items[i]));
+    return array;
+}
+
 sbj *sbj_object(void) { return new_value(SBJ_OBJECT); }
 
 void sbj_free(sbj *v) {

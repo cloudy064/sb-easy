@@ -417,7 +417,7 @@ static void rule_dialog(GtkButton* widget, void* data) {
     pack(content, label("出口节点", "field-label"));
     GtkWidget* outbound = node_combo(a, true);
     pack(content, outbound);
-    pack(content, label(process ? "进程规则优先于普通业务规则；私网、托管 WireGuard "
+    pack(content, label(process ? "进程规则优先于普通业务规则。私网、已配置的 Tailscale 内网"
                                   "与精确域名规则保留优先级。"
                                 : "域名不能互相覆盖。分组同时设置对应的 DNS 出口。",
                         "muted"));
@@ -987,8 +987,8 @@ static void build_window(app* a) {
     a->subscriptions = box(GTK_ORIENTATION_VERTICAL, 16);
     pack(content, a->subscriptions);
     content = page(a, "routing", "本地路由",
-                   "先保留私网、托管 WireGuard "
-                   "与精确域名规则，再应用本地分组；普通业务规则随后匹配。");
+                   "先保留私网、已配置的 Tailscale 内网"
+                   "与精确域名规则，再应用本地分组。普通业务规则随后匹配。");
     GtkWidget *domain_card = card(),
               *domain_header = box(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_pack_start(GTK_BOX(domain_header), label("域名分组", "subtitle"), TRUE,

@@ -1,323 +1,205 @@
 <template>
-  <div class="app-layout">
-    <aside class="sidebar" :class="{ open: sidebarOpen }">
-      <div class="sidebar-brand">
-        <span class="brand-icon" aria-hidden="true">
-          <img class="brand-mark" src="/sb-easy-mark.svg" alt="" />
-        </span>
-        <span class="sidebar-title">sb-easy</span>
+  <div class="shell" :class="{ compact }">
+    <aside id="navigation" class="sidebar" :class="{ open }" :aria-label="zh ? '主导航' : 'Main navigation'">
+      <div class="brand">
+        <img src="/sb-easy-mark.svg" alt="" width="35" height="35" />
+        <strong>sb-easy</strong>
+        <button class="icon-button mobile-only" @click="open = false" :aria-label="zh ? '收起菜单' : 'Close menu'"><Icon name="close" /></button>
       </div>
-
-      <nav class="sidebar-nav">
-        <!-- Overview -->
-        <div class="nav-section-label">{{ t('nav.section.overview') }}</div>
-        <router-link v-if="isAdmin" to="/" class="nav-item" exact-active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <rect x="1" y="1" width="6" height="6" rx="1"/><rect x="11" y="1" width="6" height="6" rx="1"/>
-            <rect x="1" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/>
-          </svg>
-          {{ t('nav.dashboard') }}
-        </router-link>
-
-        <!-- Network / devices -->
-        <div class="nav-section-label">{{ t('nav.section.network') }}</div>
-        <router-link to="/devices" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <rect x="1" y="2" width="16" height="6" rx="1"/><rect x="1" y="10" width="16" height="6" rx="1"/>
-            <circle cx="4" cy="5" r="0.8" fill="currentColor"/><circle cx="4" cy="13" r="0.8" fill="currentColor"/>
-          </svg>
-          {{ t('nav.devices') }}
-        </router-link>
-
-        <!-- Proxy -->
-        <div v-if="isAdmin" class="nav-section-label">{{ t('nav.section.proxy') }}</div>
-        <router-link v-if="isAdmin" to="/proxies" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <circle cx="9" cy="9" r="7"/><circle cx="9" cy="9" r="2"/><path d="M9 2v14M2 9h14"/>
-            <path d="M4 4c2 1.5 4 3 5 5 1-2 3-3.5 5-5M4 14c2-1.5 4-3 5-5 1 2 3 3.5 5 5"/>
-          </svg>
-          {{ t('nav.nodes') }}
-        </router-link>
-        <router-link v-if="isAdmin" to="/subscriptions" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <path d="M1 7l4-4 3 3 9-5"/><path d="M1 13l4-4 3 3 9-5"/>
-          </svg>
-          {{ t('nav.subscriptions') }}
-        </router-link>
-        <router-link v-if="isAdmin" to="/profiles" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <path d="M3 2h9l3 3v11H3z"/><path d="M6 7h6M6 10h6M6 13h3"/><path d="M12 2v3h3"/>
-          </svg>
-          {{ t('nav.profiles') }}
-        </router-link>
-
-        <!-- System -->
-        <router-link v-if="isAdmin" to="/proxy-users" class="nav-item" active-class="active">{{ locale === 'zh' ? '代理用户' : 'Proxy users' }}</router-link>
-        <div class="nav-section-label">{{ t('nav.section.system') }}</div>
-        <router-link v-if="isAdmin" to="/observability" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 15V3M2 15h14M5 12V8M9 12V4M13 12V6"/></svg>
-          {{ locale === 'zh' ? '统计与告警' : 'Statistics and alerts' }}
-        </router-link>
-        <router-link v-if="isAdmin" to="/server-logs" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <path d="M3 2h9l3 3v11H3z"/><path d="M6 7h6M6 10h6M6 13h4"/>
-          </svg>
-          {{ t('nav.serverlogs') }}
-        </router-link>
-        <router-link to="/downloads" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <path d="M9 2v9"/><path d="M5.5 8.5L9 12l3.5-3.5"/><path d="M3 15h12"/>
-          </svg>
-          {{ t('nav.downloads') }}
-        </router-link>
-        <router-link v-if="isAdmin" to="/users" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <circle cx="6.5" cy="6" r="2.5"/><path d="M2 16c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4"/>
-            <circle cx="13" cy="7" r="2"/><path d="M12 12c2 0 4 1.2 4 4"/>
-          </svg>
-          {{ t('nav.users') }}
-        </router-link>
-        <router-link v-if="isAdmin" to="/settings" class="nav-item" active-class="active">
-          <svg class="nav-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6">
-            <circle cx="9" cy="9" r="3"/><path d="M9 1v2M9 15v2M1 9h2M15 9h2M3.5 3.5l1.4 1.4M13.1 13.1l1.4 1.4M3.5 14.5l1.4-1.4M13.1 4.9l1.4-1.4"/>
-          </svg>
-          {{ t('nav.settings') }}
-        </router-link>
-        <router-link to="/security" class="nav-item" active-class="active">{{ locale === 'zh' ? '账户安全' : 'Account security' }}</router-link>
+      <nav>
+        <section v-for="group in sections" :key="group.label">
+          <h2>{{ group.label }}</h2>
+          <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" :title="item.label"
+            class="nav-item" :class="{ active: current?.path === item.path }" @click="open = false">
+            <Icon :name="item.icon" /><span>{{ item.label }}</span>
+          </RouterLink>
+        </section>
       </nav>
-
-      <div class="sidebar-footer">
-        <span class="sidebar-user">{{ username }}</span>
-        <div class="flex-center gap-2">
-          <button class="btn-ghost btn-xs" @click="toggleLocale" :title="locale === 'zh' ? 'English' : '中文'">
-            {{ locale === 'zh' ? 'EN' : '中' }}
-          </button>
-          <button class="btn-ghost btn-xs" @click="toggle" :title="theme === 'dark' ? 'Light mode' : 'Dark mode'">
-            {{ theme === 'dark' ? '☀' : '☾' }}
-          </button>
-          <button class="btn-ghost btn-xs" @click="logout">{{ t('action.signout') }}</button>
+      <footer>
+        <RouterLink class="account" to="/security" :title="zh ? '账户安全' : 'Account security'" @click="open = false">
+          <span class="initial">{{ auth.username.slice(0,1).toUpperCase() || 'U' }}</span>
+          <span class="account-info"><b class="truncate">{{ auth.username }}</b><small>{{ role }}</small></span>
+        </RouterLink>
+        <button class="icon-button" @click="logout" :title="t('action.signout')" :aria-label="t('action.signout')"><Icon name="logout" :size="18" /></button>
+      </footer>
+    </aside>
+    <div class="scrim" v-if="open" @click="open = false"></div>
+    <div class="work-area">
+      <header class="toolbar">
+        <button class="icon-button mobile-only" @click="open = true" :aria-label="zh ? '打开菜单' : 'Open menu'" :aria-expanded="open" aria-controls="navigation"><Icon name="menu" /></button>
+        <button class="icon-button desktop-only" @click="compact = !compact" :aria-label="zh ? '切换边栏' : 'Toggle sidebar'" :aria-expanded="!compact"><Icon name="panel" /></button>
+        <span class="desktop-only crumb">{{ zh ? '管理中心' : 'Control center' }} <Icon name="next" :size="14" /></span>
+        <strong class="truncate">{{ current?.label }}</strong>
+        <div class="spacer"></div>
+        <button class="find" :aria-label="searchLabel" @click="showSearch">
+          <Icon name="search" :size="17" /><span>{{ searchLabel }}</span><kbd>{{ shortcut }}</kbd>
+        </button>
+        <button class="icon-button lang" @click="toggleLocale" :title="zh ? 'English' : '简体中文'">{{ zh ? 'EN' : '中' }}</button>
+        <button class="icon-button" @click="toggle" :aria-label="zh ? '切换主题' : 'Switch theme'">
+          <Icon :name="theme === 'dark' ? 'sun' : 'moon'" />
+        </button>
+      </header>
+      <main ref="scrollArea" class="main-content">
+        <div class="page-body"><RouterView :key="route.path" /></div>
+      </main>
+    </div>
+    <dialog ref="finder" class="finder" :aria-label="searchLabel" @click.self="finder?.close()">
+      <div class="finder-inner">
+        <label><Icon name="search" /><input ref="searchField" v-model="query" :placeholder="searchLabel"
+          @keydown.enter.prevent="selectMatch" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" />
+          <button class="btn-ghost btn-sm" @click="finder?.close()">Esc</button>
+        </label>
+        <div class="matches">
+          <RouterLink v-for="(item,i) in matches" :key="item.path" class="nav-item" :class="{active:i === cursor}"
+            :to="item.path" @click="finder?.close()"><Icon :name="item.icon"/>{{ item.label }}</RouterLink>
+          <p v-if="!matches.length">{{ zh ? '没有找到匹配的页面' : 'No matching pages' }}</p>
         </div>
       </div>
-    </aside>
-
-    <div v-if="sidebarOpen" class="sidebar-scrim" @click="sidebarOpen = false"></div>
-
-    <main class="main-content">
-      <button class="mobile-menu-btn" @click="sidebarOpen = true" aria-label="Open menu">
-        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M3 5h14M3 10h14M3 15h14" stroke-linecap="round"/>
-        </svg>
-      </button>
-      <router-view v-slot="{ Component }">
-        <Transition name="page-fade" mode="out-in">
-          <component :is="Component" />
-        </Transition>
-      </router-view>
-    </main>
+    </dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, watch, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import Icon from '../Icon.vue'
 import { useAuthStore } from '../../stores/auth'
 import { useTheme } from '../../composables/theme'
 import { useI18n } from '../../composables/i18n'
 
 const auth = useAuthStore()
+const route = useRoute()
 const router = useRouter()
-const username = auth.username
-const isAdmin = computed(() => auth.isAdmin)
 const { theme, toggle } = useTheme()
-const { t, locale, toggle: toggleLocale } = useI18n()
+const { t, text, locale, toggle: toggleLocale } = useI18n()
+const zh = computed(() => locale.value === 'zh')
+const role = computed(() => zh.value ? ({ admin:'管理员', operator:'操作员', viewer:'只读用户' }[auth.role] || auth.role) : auth.role)
+const open = ref(false)
+const compact = ref(false)
+const scrollArea = ref<HTMLElement>()
+const sections = computed(() => {
+  function link(path: string, icon: string, label: string) { return { path, icon, label } }
+  const common = [link('/downloads','download',t('nav.downloads')), link('/security','shield',text('账户安全','Account security'))]
+  const devices = link('/devices','devices',text('设备管理','Devices'))
+  return [
+    { label:text('工作台','Workspace'), items:auth.isAdmin ? [
+      link('/','overview',text('网络概览','Overview')), devices,
+      link('/observability','chart',text('统计与告警','Analytics & alerts')),
+    ] : [devices] },
+    { label:text('网络配置','Network'), items:auth.isAdmin ? [
+      link('/proxies','nodes',text('代理节点','Proxy nodes')),
+      link('/subscriptions','subs',text('订阅管理','Subscriptions')),
+      link('/profiles','profile',text('配置文件','Profiles')),
+      link('/proxy-users','key',text('代理用户','Proxy users')),
+    ] : [] },
+    { label:text('系统','System'), items:auth.isAdmin ? [
+      link('/server-logs','logs',t('nav.serverlogs')), link('/users','users',text('用户管理','Users')),
+      ...common, link('/settings','settings',text('系统设置','Settings')),
+    ] : common },
+  ].filter(group => group.items.length)
+})
+const links = computed(() => sections.value.flatMap(group => group.items))
+const current = computed(() => links.value.find(link => route.path === link.path || route.path.startsWith(link.path + '/')))
+watch(() => route.path, () => { open.value = false; scrollArea.value?.scrollTo(0,0) })
 
-const sidebarOpen = ref(false)
-// Close the mobile drawer on navigation.
-watch(() => router.currentRoute.value.path, () => (sidebarOpen.value = false))
-
+const finder = ref<HTMLDialogElement>()
+const searchField = ref<HTMLInputElement>()
+const query = ref('')
+const cursor = ref(0)
+const searchLabel = computed(() => zh.value ? '搜索页面' : 'Find a page')
+const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
+const matches = computed(() => links.value.filter(link =>
+  (link.label + ' ' + link.path).toLowerCase().includes(query.value.toLowerCase().trim())
+))
+watch(query, () => { cursor.value = 0 })
+function showSearch() {
+  open.value = false
+  query.value = ''
+  cursor.value = 0
+  finder.value?.showModal()
+  searchField.value?.focus()
+}
+function move(delta: number) {
+  const n = matches.value.length
+  if (!n) return
+  cursor.value = (cursor.value + n + delta) % n
+  nextTick(() => finder.value?.querySelector('.active')?.scrollIntoView({ block:'nearest' }))
+}
+function selectMatch() {
+  const selected = matches.value[cursor.value]
+  if (selected) { finder.value?.close(); router.push(selected.path) }
+}
+function keydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') open.value = false
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    if (!document.querySelector('.modal-overlay')) showSearch()
+  }
+}
+onMounted(() => window.addEventListener('keydown', keydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
 async function logout() {
   try { await auth.logout(); router.push('/login') }
-  catch { window.alert(locale.value === 'zh' ? '注销失败，请检查连接后重试。' : 'Sign out failed. Check the connection and retry.') }
+  catch { window.alert(zh.value ? '注销失败，请检查连接后重试。' : 'Sign out failed. Check the connection and retry.') }
 }
 </script>
 
 <style scoped>
-.app-layout {
-  display: flex;
-  height: 100vh;
-  overflow: hidden;
+.shell { display:flex; height:100vh; height:100dvh; overflow:hidden }
+.sidebar,.work-area { display:flex; flex-direction:column; min-height:0; min-width:0 }
+.sidebar { flex:0 0 226px; background:var(--paper-surface); border-right:1px solid var(--paper-border) }
+.brand,.toolbar,footer,.account,.nav-item,.crumb,.finder label { display:flex; align-items:center }
+.brand { min-height:74px; padding:0 24px; gap:11px }
+.brand strong { font-size:1.36rem; font-weight:730; letter-spacing:-.045em }
+.brand button { margin-left:auto }
+nav { overflow-y:auto; scrollbar-width:thin; padding:10px 14px 18px; flex:1 }
+nav section+section { margin-top:23px }
+nav h2 { padding:0 13px 8px; font-size:.7rem; letter-spacing:.08em; font-weight:550; color:var(--ink-muted); text-transform:uppercase }
+.nav-item { height:41px; gap:13px; margin:2px 0; padding:0 13px; color:var(--ink-secondary); border-radius:9px; font-size:.87rem; font-weight:500 }
+.nav-item:hover,.account:hover { background:var(--paper-bg); color:var(--ink-primary) }
+.nav-item.active { background:var(--accent-subtle); color:var(--accent); font-weight:650 }
+footer { border-top:1px solid var(--paper-border); padding:13px 14px; justify-content:space-between; gap:5px }
+.account { flex:1; gap:10px; color:inherit; padding:6px; border-radius:10px; min-width:0 }
+.account-info { min-width:0; display:grid }
+.account-info b { font-size:.855rem; font-weight:600 }
+.account-info small { color:var(--ink-muted); font-size:.72rem; text-transform:capitalize }
+.initial { display:grid; place-items:center; background:var(--accent-subtle); color:var(--accent); width:35px; height:35px; border-radius:50%; font-size:.95rem; font-weight:650; flex:none }
+.work-area { flex:1 }
+.toolbar { background:var(--paper-surface); border-bottom:1px solid var(--paper-border); min-height:65px; gap:7px; padding:0 clamp(16px,2.3vw,40px) }
+.crumb { gap:10px; margin:0 3px 0 5px; color:var(--ink-muted); font-size:.83rem }
+.toolbar strong { font-weight:550; font-size:.85rem }
+.spacer { flex:1 }
+.lang { font-weight:620 }
+.find { font-size:.8rem; padding:7px 9px 7px 12px; min-width:200px; gap:9px; border:1px solid var(--paper-border); background:var(--paper-bg); color:var(--ink-muted); margin-right:8px }
+kbd { margin-left:auto; background:var(--paper-surface); padding:0 6px; border-radius:5px; font:12px/19px var(--font); border:1px solid var(--paper-border) }
+.finder { background:transparent; border:0; margin:12vh auto auto; width:min(460px,92vw); border-radius:16px; color:var(--ink-primary); box-shadow:0 20px 80px #09163242 }
+.finder::backdrop { background:#0f22495c; backdrop-filter:blur(4px) }
+.finder-inner { background:var(--paper-surface); padding:12px }
+.finder label { border-bottom:1px solid var(--paper-border); padding:2px 5px 10px; color:var(--ink-muted) }
+.finder label input { flex:1; border:none; box-shadow:none; font-size:1rem }
+.matches { max-height:48vh; overflow:auto; margin-top:8px }
+.matches p { padding:18px; text-align:center; color:var(--ink-muted) }
+.main-content { flex:1; overflow:auto; min-height:0 }
+.page-body { padding:clamp(20px,2.4vw,38px); max-width:1640px; margin-inline:auto }
+.mobile-only { display:none }
+@media (min-width:901px) {
+  .compact .sidebar { flex-basis:74px }
+  .compact .nav-item span,.compact .account-info,.compact .brand strong,.compact nav h2 { display:none }
+  .compact .brand,.compact .nav-item,.compact footer { justify-content:center; padding-inline:0 }
+  .compact footer { flex-direction:column }
 }
-
-.sidebar {
-  width: 240px;
-  background: var(--paper-surface);
-  border-right: 1px solid var(--paper-border);
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  height: 100vh;
+@media (max-width:900px) {
+  .desktop-only { display:none }
+  .mobile-only { display:inline-flex }
+  .sidebar { position:fixed; inset:0 auto 0 0; z-index:101; width:248px; visibility:hidden; transform:translateX(-100%); transition:transform .2s,visibility .2s }
+  .sidebar.open { transform:none; visibility:visible }
+  .scrim { position:fixed; inset:0; background:#0c1a364d; z-index:100; backdrop-filter:blur(2px) }
+  .toolbar { min-height:57px; padding:0 12px }
 }
-
-.sidebar-brand {
-  padding: 1.4rem 1.25rem;
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  border-bottom: 1px solid var(--paper-border);
-  flex-shrink: 0;
-}
-
-.brand-icon {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  padding: 3px;
-  border-radius: 9px;
-  background: #0b1118;
-  box-shadow: 0 1px 2px rgba(11, 17, 24, 0.22);
-  flex-shrink: 0;
-}
-
-.brand-mark { width: 100%; height: 100%; display: block; }
-
-.sidebar-title {
-  font-size: 1.05rem;
-  font-weight: 680;
-  color: var(--ink-primary);
-  letter-spacing: -0.02em;
-}
-
-.sidebar-nav {
-  flex: 1;
-  padding: 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  overflow-y: auto;
-}
-
-.nav-section-label {
-  font-size: 0.62rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--ink-muted);
-  padding: 0.85rem 0.85rem 0.3rem;
-  user-select: none;
-}
-.nav-section-label:first-child { padding-top: 0.2rem; }
-
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  padding: 0.6rem 0.85rem;
-  border-radius: var(--radius-sm);
-  color: var(--ink-secondary);
-  font-size: 0.85rem;
-  font-weight: 500;
-  text-decoration: none;
-  transition: all 0.15s ease;
-  letter-spacing: -0.01em;
-}
-
-.nav-item:hover {
-  background: var(--paper-bg);
-  color: var(--ink-primary);
-}
-
-.nav-item.active {
-  background: var(--accent-subtle);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.nav-icon {
-  flex-shrink: 0;
-  opacity: 0.55;
-  transition: opacity 0.15s;
-}
-
-.nav-item:hover .nav-icon,
-.nav-item.active .nav-icon {
-  opacity: 1;
-}
-
-.sidebar-footer {
-  padding: 0.7rem 0.85rem;
-  border-top: 1px solid var(--paper-border);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 0.4rem;
-}
-
-.sidebar-footer .btn-ghost {
-  padding: 0.45rem 0.65rem;
-  font-size: 0.8rem;
-  min-width: 36px;
-  min-height: 36px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sidebar-user {
-  font-size: 0.8rem;
-  color: var(--ink-muted);
-  font-weight: 500;
-}
-
-.main-content {
-  flex: 1;
-  padding: 2.75rem 3rem;
-  overflow-y: auto;
-  height: 100vh;
-}
-
-.mobile-menu-btn {
-  display: none;
-  background: var(--paper-surface);
-  border: 1px solid var(--paper-border);
-  color: var(--ink-secondary);
-  border-radius: var(--radius-sm);
-  padding: 0.4rem;
-  margin-bottom: 1.25rem;
-}
-
-.sidebar-scrim { display: none; }
-
-/* Page transition */
-.page-fade-enter-active,
-.page-fade-leave-active {
-  transition: opacity 0.12s ease;
-}
-.page-fade-enter-from,
-.page-fade-leave-to {
-  opacity: 0;
-}
-
-/* ── Responsive: sidebar becomes a slide-over drawer ── */
-@media (max-width: 768px) {
-  .sidebar {
-    position: fixed;
-    top: 0; left: 0;
-    z-index: 1100;
-    transform: translateX(-100%);
-    transition: transform 0.22s ease;
-    box-shadow: var(--paper-shadow-hover);
-  }
-  .sidebar.open { transform: translateX(0); }
-  .sidebar-scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: rgba(0,0,0,.35);
-    z-index: 1050;
-  }
-  .main-content { padding: 1.5rem 1.25rem; }
-  .mobile-menu-btn { display: inline-flex; }
+@media (max-width:600px) {
+  .toolbar { gap:2px }
+  .find { padding:9px; min-width:0; margin:0; background:transparent; border:none; color:var(--ink-secondary) }
+  .find span,kbd { display:none }
+  .page-body { padding:19px 15px 32px }
 }
 </style>

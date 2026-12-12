@@ -7,11 +7,12 @@ import Combine
     @Published var status: NEVPNStatus = .invalid
     @Published var live: LiveSnapshot?
     @Published var error: String?
-    @Published var busy = false
+    @Published private(set) var busy = true
     @Published var rollback = false
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
     private var poller: Task<Void, Never>?
+    private var foreground = false
     private var lastForegroundRefresh = Date.distantPast
     private var lastStateRead = Date.distantPast
     var selected: Profile? { state.profiles.first { $0.id == state.selectedID } }
@@ -23,26 +24,52 @@ import Combine
         case .reasserting: return "正在恢复连接"
         case .disconnecting: return "正在断开"
         case .disconnected: return "未连接"
-        default: return "尚未配置 VPN"
+        default: return selected == nil ? "尚未配置 VPN" : "未连接"
         }
     }
     init() {
         observer = NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.status = self?.manager?.connection.status ?? .invalid }
+            Task { @MainActor in self?.readStatus() }
         }
-        poller = Task { [weak self] in
+        Task { [weak self] in
             await self?.load()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled else { break }
-                await self?.poll()
-            }
+            self?.busy = false
+            self?.startPollingIfNeeded()
         }
     }
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) }; poller?.cancel() }
-    func load() async {
+
+    func setForeground(_ visible: Bool) {
+        foreground = visible
+        startPollingIfNeeded()
+    }
+
+    // Finish an in-flight refresh before pausing. The tunnel has its own refresh loop.
+    private func startPollingIfNeeded() {
+        guard foreground, !busy, poller == nil else { return }
+        poller = Task { [weak self] in
+            while self?.foreground == true && !Task.isCancelled {
+                await self?.poll()
+                guard self?.foreground == true else { break }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            self?.poller = nil
+        }
+    }
+
+    private func readStatus() {
+        let current = manager?.connection.status ?? .invalid
+        if current != status { status = current }
+        if current != .connected {
+            if live != nil { live = nil }
+            if rollback { rollback = false }
+        }
+    }
+
+    private func load() async {
         do {
             state = try await SecureStore.shared.state()
+            lastStateRead = Date()
             let managers: [NETunnelProviderManager] = try await withCheckedThrowingContinuation { continuation in
                 NETunnelProviderManager.loadAllFromPreferences { values, error in
                     if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: values ?? []) }
@@ -50,14 +77,17 @@ import Combine
             }
             let bundle = Bundle.main.object(forInfoDictionaryKey: "SBTunnelBundle") as? String
             manager = managers.first { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == bundle }
-            status = manager?.connection.status ?? .invalid
+            readStatus()
         } catch { self.error = "无法加载 VPN 与安全配置" }
     }
-    func run(_ operation: @escaping () async throws -> Void) {
+    func run(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true; error = nil
         Task {
-            defer { busy = false }
+            defer {
+                busy = false
+                startPollingIfNeeded()
+            }
             do { try await operation() }
             catch let error as ClientError { self.error = error.localizedDescription }
             catch { self.error = "操作失败，请检查配置与系统权限" }
@@ -82,7 +112,7 @@ import Combine
             try await manager.loadFromPreferences()
             self.manager = manager
             try manager.connection.startVPNTunnel()
-            self.status = manager.connection.status
+            self.readStatus()
         }
     }
     func disconnect() { manager?.connection.stopVPNTunnel() }
@@ -114,22 +144,24 @@ import Combine
         }
     }
     private func poll() async {
-        status = manager?.connection.status ?? .invalid
-        if Date().timeIntervalSince(lastStateRead) >= 30 {
+        readStatus()
+        if !active && !busy, let id = selected?.id, Date().timeIntervalSince(lastForegroundRefresh) >= 60 {
+            lastForegroundRefresh = Date()
+            try? await Repository.shared.refresh(id, dueOnly: true)
+            if let current = try? await SecureStore.shared.state() { state = current }
+            lastStateRead = Date()
+        } else if Date().timeIntervalSince(lastStateRead) >= 30 {
             lastStateRead = Date()
             if let current = try? await SecureStore.shared.state() { state = current }
         }
-        guard status == .connected else {
-            live = nil; rollback = false
-            if !active && !busy, let id = selected?.id, Date().timeIntervalSince(lastForegroundRefresh) >= 60 {
-                lastForegroundRefresh = Date()
-                try? await Repository.shared.refresh(id, dueOnly: true)
-                if let current = try? await SecureStore.shared.state() { state = current }
-            }
-            return
+        guard status == .connected else { return }
+        let reply = try? await message(ProviderRequest(action: "state"))
+        guard status == .connected else { return }
+        live = reply?.snapshot
+        if let reply {
+            let rolledBack = reply.rollback ?? false
+            if rollback != rolledBack { rollback = rolledBack }
         }
-        if let reply = try? await message(ProviderRequest(action: "state")) { live = reply.snapshot; rollback = reply.rollback ?? false }
-        else { live = nil }
     }
     func select(group: String, target: String) {
         run {

@@ -10,6 +10,8 @@ sb_agent_sync *sb_agent_sync_new(const char *path, const char *scope,
                                 const sbj *legacy_settings, sb_err *err);
 void sb_agent_sync_free(sb_agent_sync *sync);
 bool sb_agent_sync_state_valid(const sbj *state);
+/* Owned versions and outbox flags only, without copying configuration data. */
+sbj *sb_agent_sync_status(const sb_agent_sync *sync);
 /* Snapshot owns all returned fields. patch/settings expose pending edits;
  * server_patch/server_agent_settings and config remain server-confirmed. */
 sbj *sb_agent_sync_snapshot(const sb_agent_sync *sync);

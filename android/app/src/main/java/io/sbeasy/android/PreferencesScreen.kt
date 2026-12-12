@@ -100,7 +100,7 @@ internal fun PreferencesScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         TextButton(onClick = onBack, enabled = !busy) { Text("返回设置") }
         Text("加密偏好与中心漫游", style = MaterialTheme.typography.headlineSmall)
-        Text("保存订阅、缓存节点及一般域名/出口/健康偏好。设备凭据、应用包规则、WireGuard 密钥、采集授权和 CA 不会导出。导入前请停止 VPN。")
+        Text("保存订阅、缓存节点及一般域名/出口/健康偏好。设备凭据、应用包规则、内网身份密钥、采集授权和 CA 不会导出。导入前请停止 VPN。")
         OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("恢复口令（至少 12 个 UTF-8 字节）") },
             visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
         Text("此口令只用于本机加密，不发送给中心、不保存。忘记口令无法恢复。文件上限 1 MiB，目前只支持 Android 偏好内容。", style = MaterialTheme.typography.bodySmall)

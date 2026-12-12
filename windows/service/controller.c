@@ -1432,7 +1432,7 @@ int sbw_controller_start_background(sbw_controller *controller, sbw_error *error
     ResumeThread(controller->management_thread); return 0;
 }
 
-static sbj *dashboard_snapshot(sbw_controller *controller, sbw_error *error) {
+static sbj *dashboard_snapshot(sbw_controller *controller, bool summary_only, sbw_error *error) {
     if (!TryAcquireSRWLockExclusive(&controller->mutation_lock)) {
         sbw_fail(error, "BUSY", "A connection operation is in progress."); return NULL;
     }
@@ -1444,15 +1444,16 @@ static sbj *dashboard_snapshot(sbw_controller *controller, sbw_error *error) {
     if (running) {
         if (sbw_core_poll(controller->core, &process, error) != 0 || !process.process_running ||
             sbw_runtime_config_get(&controller->active_config, process.process_id, controller->cancel, "/connections", &connections, error) != 0 ||
-            sbw_runtime_config_get(&controller->active_config, process.process_id, controller->cancel, "/proxies", &proxies, error) != 0) goto done;
+            (!summary_only && sbw_runtime_config_get(&controller->active_config, process.process_id, controller->cancel,
+                                                      "/proxies", &proxies, error) != 0)) goto done;
         if ((!sbj_is_array(sbj_get(connections, "connections")) && !sbj_is_null(sbj_get(connections, "connections"))) ||
             !sbj_is_integer(sbj_get(connections, "uploadTotal")) || !sbj_is_integer(sbj_get(connections, "downloadTotal")) ||
-            !sbj_is_object(sbj_get(proxies, "proxies"))) {
+            (!summary_only && !sbj_is_object(sbj_get(proxies, "proxies")))) {
             sbw_fail(error, "INVALID_RESPONSE", "The core returned an invalid runtime snapshot."); goto done;
         }
     }
     if (running) sbw_traffic_record(controller->traffic, connections, process.process_id);
-    result = sbw_dashboard_snapshot(connections, proxies);
+    result = summary_only ? sbw_dashboard_summary(connections) : sbw_dashboard_snapshot(connections, proxies);
     sbj_set_bool(result, "running", running);
     sbj_set_int(result, "core_pid", process.process_id);
     sbj_set_int(result, "sample_ms", (int64_t)GetTickCount64());
@@ -1730,9 +1731,10 @@ sbj *sbw_controller_dispatch(sbw_controller *controller, const char *method, con
         if (!sbj_is_object(params) || sbj_obj_len(params)) { sbw_fail(error, "INVALID_REQUEST", "Expected empty params."); return NULL; }
         return tailscale_snapshot(controller, error);
     }
-    if (sb_streq(method, "runtime.snapshot") || sb_streq(method, "config.inspect")) {
+    bool summary_only = sb_streq(method, "runtime.summary");
+    if (summary_only || sb_streq(method, "runtime.snapshot") || sb_streq(method, "config.inspect")) {
         if (!authorized) { sbw_fail(error, "FORBIDDEN", "This operation requires an administrator or the active console session."); return NULL; }
-        if (sb_streq(method, "runtime.snapshot")) return dashboard_snapshot(controller, error);
+        if (summary_only || sb_streq(method, "runtime.snapshot")) return dashboard_snapshot(controller, summary_only, error);
         sbj *result = NULL;
         AcquireSRWLockShared(&controller->state_lock);
         if (ready(controller, error)) {

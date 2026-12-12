@@ -242,9 +242,12 @@ object SubscriptionParser {
 
     fun baseConfig(subscriptions: List<LocalSubscription>): ManagedConfig {
         val nodes = JSONArray()
-        subscriptions.forEach { sub -> sub.nodes.forEach { node ->
-            nodes.put(JSONObject(node).put("tag", "sub-${sub.id.take(12)}-${JSONObject(node).getString("tag")}"))
-        } }
+        subscriptions.forEach { sub ->
+            sub.nodes.forEach { node ->
+                val outbound = JSONObject(node)
+                nodes.put(outbound.put("tag", sub.nodeTagPrefix + outbound.getString("tag")))
+            }
+        }
         require(nodes.length() > 0) { "请先导入至少一个可用代理节点" }
         val content = JSONObject().put("log", JSONObject().put("level", "info").put("timestamp", true))
             .put("inbounds", JSONArray().put(JSONObject().put("type", "tun").put("tag", "tun-in")

@@ -191,16 +191,19 @@ bool sb_auth_device_allowed(sb_auth_security *s, const char *user_id, const char
     }
     sb_database_lock(s->database);
     sqlite3_stmt *st = sbq_prepare(SB_AUTH_DB(s),
-        "SELECT u.role='admin' OR ((u.role='operator' OR (u.role='viewer' AND ?=0)) "
-        "AND EXISTS(SELECT 1 FROM hosts WHERE id=?) AND EXISTS(SELECT 1 FROM auth_user_scope s "
-        "WHERE s.user_id=u.id AND (s.scope='all' OR EXISTS(SELECT 1 FROM auth_device_grants g "
-        "JOIN auth_device_group_hosts h ON h.group_id=g.group_id WHERE g.user_id=u.id AND h.host_id=? "
-        "AND (?=0 OR g.permission='operate'))))) FROM users u WHERE u.id=?", err);
+        "SELECT " SB_AUTH_DEVICE_LEVEL
+        "FROM users u LEFT JOIN auth_user_scope s ON s.user_id=u.id "
+        "LEFT JOIN hosts h ON h.id=?2 WHERE u.id=?1", err);
     bool allowed = false; int row = -1;
     if (st) {
-        sbq_bind_bool(st, 1, mutate); sbq_bind_text(st, 2, host_id); sbq_bind_text(st, 3, host_id);
-        sbq_bind_bool(st, 4, mutate); sbq_bind_text(st, 5, user_id);
-        row = sbq_step_row(st, err); allowed = row == 1 && sbq_int(st, 0); sqlite3_finalize(st);
+        sbq_bind_text(st, 1, user_id);
+        sbq_bind_text(st, 2, host_id);
+        row = sbq_step_row(st, err);
+        if (row == 1) {
+            int64_t level = sbq_int(st, 0);
+            allowed = level == SB_DEVICE_OPERATE || (!mutate && level == SB_DEVICE_VIEW);
+        }
+        sqlite3_finalize(st);
     }
     sb_database_unlock(s->database);
     if (!allowed && row >= 0) sb_fail(err, SB_ERR_FORBIDDEN, "Device access denied");

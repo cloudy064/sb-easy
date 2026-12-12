@@ -297,8 +297,14 @@ static bool protected_rule(const sbj *r,const sbj *config,bool dns_rule) {
         return sbj_has(r,"domain") || sbj_has(r,"ip_cidr") || sbj_has(r,"source_ip_cidr") ||
             sbj_has(r,"ip_is_private") || sbj_has(r,"type") || contains(sbj_get(r,"rule_set"),"geosite-private");
     }
+    const sbj *endpoints = sbj_get(config, "endpoints");
+    const sbj *inbound = sbj_get(r, "inbound");
+    for (size_t i = 0; i < sbj_arr_len(endpoints); ++i) {
+        const char *tag = sbj_get_str(sbj_arr_at(endpoints, i), "tag", "");
+        if (*tag && (sbj_string_is(inbound, tag) || contains(inbound, tag))) return true;
+    }
     const char *target=sbj_get_str(r,"outbound","");
-    if(named(sbj_get(config,"endpoints"),target))return true;
+    if(named(endpoints,target))return true;
     const sbj *node=named(sbj_get(config,"outbounds"),target);
     if(sbj_string_is(sbj_get(node,"type"),"wireguard"))return true;
     return sbj_has(r,"ip_cidr") || sbj_has(r,"source_ip_cidr") ||

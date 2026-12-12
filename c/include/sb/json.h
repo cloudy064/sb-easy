@@ -69,6 +69,7 @@ sbj *sbj_str(const char *value); /* NULL -> JSON null */
 sbj *sbj_strn(const char *value, size_t len);
 sbj *sbj_str_take(char *value); /* takes ownership of a malloc'd string */
 sbj *sbj_array(void);
+sbj *sbj_strings(const sb_strvec *values); /* array of copies */
 sbj *sbj_object(void);
 sbj *sbj_clone(const sbj *value);
 void sbj_free(sbj *value);

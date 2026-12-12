@@ -60,7 +60,7 @@ internal fun ApplicationPicker(initial: List<String>, onDismiss: () -> Unit, onS
                 Text("显示系统应用", modifier = Modifier.weight(1f))
                 Switch(showSystem, { showSystem = it })
             }
-            Text("选择后，该应用的目标连接和 DNS 跟随本组出口。中心地址与受管 WireGuard 网络优先。", style = MaterialTheme.typography.bodySmall)
+            Text("选择后，该应用的目标连接和 DNS 跟随本组出口。中心地址与已配置的 Tailscale 内网优先。", style = MaterialTheme.typography.bodySmall)
             if (applications == null) CircularProgressIndicator()
             LazyColumn(Modifier.heightIn(max = 350.dp)) {
                 items(visible, key = { it.packageName }) { app ->

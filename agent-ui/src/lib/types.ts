@@ -1,5 +1,6 @@
 export interface Telemetry {
   available?: boolean
+  sampled_at?: string | null
   up?: number
   down?: number
   up_total?: number
@@ -16,6 +17,8 @@ export interface AgentStatus {
   last_error?: string | null
   rule_source?: string
   pending?: Record<string, boolean>
+  singbox_mode?: 'embedded' | 'external'
+  config_sync?: { base_version?: number; patch_version?: number; pending?: boolean; conflict?: boolean }
   telemetry?: Telemetry
 }
 

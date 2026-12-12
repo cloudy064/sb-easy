@@ -821,6 +821,75 @@ TEST(proxy_repository_crud_and_imports_preserve_rust_api_shape) {
     temp_db_free(&t);
 }
 
+TEST(subscription_sources_match_exact_rendered_endpoints_in_stable_order) {
+    temp_db t;
+    sb_store *s = open_store(&t);
+    REQUIRE(s);
+    sb_err err = {0};
+    REQUIRE(sb_database_execute(sb_store_database(s),
+        "INSERT INTO subscriptions(id,name,url) VALUES "
+        "('b','Same','private-b'),('a','Same','private-a'),('c','Other','private-c');"
+        "INSERT INTO proxy_nodes(id,tag,node_type,server,server_port,subscription_id,fingerprint) VALUES "
+        "('1','b','socks','host',80,'b','1'),('2','z','http','host',80,'b','2'),"
+        "('3','a','http','host',80,'b','3'),('4','c','http','host',80,'a','4'),"
+        "('5','hidden','http','host',80,'c','5'),"
+        "('6','nul'||char(0)||'tag','http','host',80,'a','6')", &err) == 0);
+
+    /* Different server, port, type or tag must not disclose the other source.
+     * Duplicate and reordered entries still produce one tag per matching node. */
+    sbj *outbounds = sbj_parse_cstr(
+        "[null,{\"type\":\"direct\"},"
+        "{\"tag\":\"hidden\",\"type\":\"http\",\"server\":\"other\",\"server_port\":80},"
+        "{\"tag\":\"hidden\",\"type\":\"http\",\"server\":\"host\",\"server_port\":80.5},"
+        "{\"tag\":\"hidden\",\"type\":\"socks\",\"server\":\"host\",\"server_port\":80},"
+        "{\"tag\":\"hidden\\u0000other\",\"type\":\"http\",\"server\":\"host\",\"server_port\":80},"
+        "{\"tag\":\"c\",\"type\":\"http\",\"server\":\"host\",\"server_port\":80},"
+        "{\"tag\":\"b\",\"type\":\"socks\",\"server\":\"host\",\"server_port\":80},"
+        "{\"tag\":\"a\",\"type\":\"http\",\"server\":\"host\",\"server_port\":80},"
+        "{\"tag\":\"a\",\"type\":\"http\",\"server\":\"host\",\"server_port\":80},"
+        "{\"tag\":\"nul\\u0000tag\",\"type\":\"http\",\"server\":\"host\",\"server_port\":80},"
+        "{\"tag\":\"z\",\"type\":\"http\",\"server\":\"host\",\"server_port\":80}]");
+    REQUIRE(outbounds);
+    sbj *expected = sbj_parse_cstr(
+        "[{\"id\":\"b\",\"name\":\"Same\",\"tags\":[\"a\",\"z\",\"b\"]},"
+        "{\"id\":\"a\",\"name\":\"Same\",\"tags\":[\"c\",\"nul\\u0000tag\"]}]");
+    REQUIRE(expected);
+    sbj *sources = sb_store_subscription_sources(s, outbounds, &err);
+    sbj_free(outbounds);
+    CHECK(sbj_equal(sources, expected));
+    sbj_free(expected);
+    sbj_free(sources);
+
+    sources = sb_store_subscription_sources(s, NULL, &err);
+    CHECK(sbj_is_array(sources) && sbj_arr_len(sources) == 0);
+    sbj_free(sources);
+    sb_store_free(s);
+    temp_db_free(&t);
+}
+
+TEST(subscription_schedule_lists_only_due_enabled_ids_in_name_order) {
+    temp_db t;
+    sb_store *s = open_store(&t);
+    REQUIRE(s);
+    sb_err err = {0};
+    REQUIRE(sb_database_execute(sb_store_database(s),
+        "INSERT INTO subscriptions(id,name,url,enabled,next_refresh_at) VALUES "
+        "('a','Zulu','https://example.test/a',1,99),"
+        "('b','Alpha','https://example.test/b',1,100),"
+        "('c','Future','https://example.test/c',1,101),"
+        "('d','Disabled','https://example.test/d',0,0)", &err) == 0);
+    sb_strvec ids = {0};
+    REQUIRE(sb_store_due_subscription_ids(s, 98, &ids, &err) == 0);
+    CHECK_EQ_INT(ids.len, 0);
+    REQUIRE(sb_store_due_subscription_ids(s, 100, &ids, &err) == 0);
+    REQUIRE(ids.len == 2);
+    CHECK_STR(ids.items[0], "b");
+    CHECK_STR(ids.items[1], "a");
+    sb_strvec_free(&ids);
+    sb_store_free(s);
+    temp_db_free(&t);
+}
+
 TEST(subscription_repository_records_source_attribution_and_fetch_results) {
     temp_db t;
     sb_store *s = open_store(&t);
@@ -843,24 +912,17 @@ TEST(subscription_repository_records_source_attribution_and_fetch_results) {
                                            "    server: http.example.com\n"
                                            "    port: 443\n"
                                            "    tls: true\n");
-    sb_proxy_upsert_result imported;
-    sb_proxy_upsert_result_init(&imported);
-    REQUIRE(sb_store_upsert_proxy_nodes(s, parsed.items, parsed.len, created.id, &imported, &err) == 0);
-    CHECK_EQ_INT(imported.added, 1);
-
     sb_subscription_fetch_result result;
     sb_subscription_fetch_result_init(&result);
-    result.added = imported.added;
-    result.updated = imported.updated;
-    result.found = parsed.len;
-    CHECK_EQ_INT(sb_store_record_subscription_fetch(s, created.id, &result, &err), 0);
-    CHECK_EQ_INT(sb_store_record_subscription_fetch(s, "missing", &result, &err), -1);
+    result.usage = sbj_object();
+    REQUIRE(sb_store_apply_subscription_fetch(s, &created, parsed.items, parsed.len, &result, 1000, &err) == 0);
+    CHECK_EQ_INT(result.added, 1);
     sbj *rj = sb_subscription_fetch_result_to_json(&result);
     CHECK_EQ_INT(sbj_get_int(rj, "found", -1), 1);
     sbj_free(rj);
-    sb_subscription_fetch_result_free(&result);
     REQUIRE(sb_store_find_subscription(s, created.id, &reloaded, &err) == 1);
     CHECK(reloaded.last_fetched_at != NULL);
+    CHECK_EQ_INT(reloaded.next_refresh_at, 2800);
     REQUIRE(reloaded.last_fetch_result != NULL);
     sbj *meta = sbj_parse_cstr(reloaded.last_fetch_result);
     CHECK_EQ_INT(sbj_get_int(meta, "total", -1), 1);
@@ -888,9 +950,11 @@ TEST(subscription_repository_records_source_attribution_and_fetch_results) {
     sb_subscription_vec_free(&subs);
     CHECK_EQ_INT(sb_store_delete_subscription(s, created.id, &err), 0);
     CHECK_EQ_INT(sb_store_find_subscription(s, created.id, &saved, &err), 0);
+    CHECK_EQ_INT(sb_store_apply_subscription_fetch(s, &created, parsed.items, parsed.len, &result, 2800, &err), -1);
+    CHECK_EQ_INT(err.code, SB_ERR_NOT_FOUND);
     CHECK_EQ_INT(sb_store_delete_subscription(s, created.id, &err), -1);
 
-    sb_proxy_upsert_result_free(&imported);
+    sb_subscription_fetch_result_free(&result);
     sb_parsed_node_vec_free(&parsed);
     sb_subscription_free(&sub);
     sb_subscription_free(&created);
@@ -900,7 +964,6 @@ TEST(subscription_repository_records_source_attribution_and_fetch_results) {
     temp_db_free(&t);
 }
 
-/* C-specific: WireGuard repository and backup round-trip (no C++ test). */
 TEST(wireguard_peers_and_backup_round_trip) {
     temp_db t;
     sb_store *s = open_store(&t);
@@ -1033,10 +1096,10 @@ TEST(json_exception_parity_and_list_failure_semantics) {
     CHECK(sb_store_restore_backup(s, backup, &err) == NULL);
     CHECK_STR(err.msg, "[json.exception.type_error.302] type must be number, but is boolean");
     sbj_free(backup);
-    sb_wireguard_peer_vec peers = {0};
-    CHECK_EQ_INT(sb_store_list_wireguard_peers(s, &peers, &err), 0);
-    CHECK_EQ_INT(peers.len, 0); /* the failed restore rolled back */
-    sb_wireguard_peer_vec_free(&peers);
+    backup = sb_store_export_backup(s, &err);
+    REQUIRE(backup);
+    CHECK_EQ_INT(sbj_arr_len(sbj_get(backup, "wireguard_peers")), 0);
+    sbj_free(backup);
 
     sbj *bad = sbj_str("\xff");
     CHECK_EQ_INT(sb_store_set_app_setting(s, "k", bad, &err), -1);
@@ -1090,6 +1153,13 @@ TEST(json_exception_parity_and_list_failure_semantics) {
                 "protocol_config, fingerprint) VALUES ('p1','p1','trojan',1,'s',1,'{}','p1'),"
                 "('p2','p2','trojan',1,'s',70000,'{}','p2')");
     sb_proxy_record_vec nodes = {0};
+    /* Status counts rows without loading or validating their payloads. */
+    int64_t node_count = 0, subscription_count = 0;
+    int64_t peer_count = -1;
+    REQUIRE(sb_store_system_counts(s, &node_count, &subscription_count, &peer_count, &err) == 0);
+    CHECK_EQ_INT(peer_count, 0);
+    CHECK_EQ_INT(node_count, 2);
+    CHECK_EQ_INT(subscription_count, 0);
     sb_proxy_record *keep = sb_proxy_record_vec_push(&nodes);
     sb_str_set(&keep->id, "caller-row");
     CHECK_EQ_INT(sb_store_list_proxy_nodes(s, &nodes, &err), -1);

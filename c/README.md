@@ -1,11 +1,8 @@
 # C implementation
 
-The C11 control plane and Linux agent replace the C++ implementation. Vue,
-Svelte, Android, the SQLite migrations and the official Go sing-box engine
-are shared with the existing system. New server and agent features, fixes and
-tests are maintained in `c/`. The old C++ implementation and its comparison
-tools have been removed; Git history preserves them. Rust `backend/` remains
-an archived reference outside primary CI and release builds.
+The C11 control plane and Linux agent share the SQLite migrations and the
+Go sing-box engine with the rest of the system. Maintain their code and tests
+in `c/`. Git history preserves the retired Rust and C++ implementations.
 
 The current service development version is **1.1.0**, read from
 [`config/client-releases.json`](../config/client-releases.json). HTTP status,
@@ -107,8 +104,8 @@ target needs host network privileges, a TUN device or production data.
   and URLs preserve their bytes in storage and backup; fetching encodes complete
   paths/queries and preserves relative redirect bases. A NUL in the URL authority
   returns Bad server address instead of handing a truncated origin to libcurl.
-  Diagnostic metadata/logs, command acknowledgement results and WireGuard notes
-  retain complete bytes through storage; diagnostic limits still truncate at
+  Diagnostic metadata, logs, command acknowledgement results and WireGuard notes
+  retain complete bytes through storage. Diagnostic limits still truncate at
   UTF-8 boundaries. Host profile references and connection fields retain full
   bytes in storage; Clash controller/secret values also retain them in generated
   JSON. Invalid profile references cannot alias an existing prefix. Other model strings still use C

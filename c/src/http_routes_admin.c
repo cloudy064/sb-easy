@@ -1,14 +1,7 @@
-/* Panel HTTP routes: /api/health, /api/system/..., /api/auth/..., /api/users*,
- * /api/settings*, /api/wireguard/..., /api/config/sing-box/...
- * Port of the corresponding handlers in cpp/src/http_server.cpp
- * (register_http_routes, "/api/health" through "/api/config/sing-box/outbound/{id}").
- *
- * The C++ server registers no /api/one-time/... handler (the one-time-link
- * route only builds the URL), so those paths reach the core's JWT advice and
- * "API route not found" fallback exactly as they did with Drogon. */
-#include "sb/config_sync.h"
+/* HTTP routes for configuration center administration and downloads. */
 #include "http_internal.h"
 
+#include <ctype.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,27 +11,12 @@
 #include "sb/types.h"
 #include "sb/wireguard.h"
 #include "sb/wg_migration.h"
-#include <ctype.h>
 
 #ifndef SB_EASY_VERSION
 #define SB_EASY_VERSION "1.0.0"
 #endif
 
 #define S(x) ((x) ? (x) : "")
-
-/* ======================================================================
- * file-local helpers (C++ anonymous-namespace helpers only these routes use)
- * ====================================================================== */
-
-/* handle_response() turns any nlohmann exception escaping a handler into
- * 400 {"error": "Invalid JSON request: <what()>"}. The C ports of the store,
- * renderer and WireGuard service report those failures as SB_ERR_GENERIC
- * carrying nlohmann's what() text, so reclassify them. Always returns -1. */
-static int fail_json_aware(sb_err *err) {
-    if (err && err->code == SB_ERR_GENERIC && sb_starts_with(err->msg, "[json.exception."))
-        err->code = SB_ERR_BAD_JSON;
-    return -1;
-}
 
 static int type_error_302(sb_err *err, const char *expected, const sbj *value) {
     return sb_fail(err, SB_ERR_BAD_JSON, "[json.exception.type_error.302] type must be %s, but is %s",
@@ -94,12 +72,6 @@ static int json_value_string(const sbj *body, const char *field, const char *fal
     return 0;
 }
 
-/* std::string == literal, honouring embedded NUL bytes. */
-static bool json_string_is(const sbj *value, const char *literal) {
-    size_t n = strlen(literal);
-    return sbj_is_string(value) && value->v.str.len == n && memcmp(value->v.str.ptr, literal, n) == 0;
-}
-
 /* utc_after(): "%Y-%m-%dT%H:%M:%SZ" for now + `minutes`. NULL on failure. */
 static char *utc_after_minutes(int64_t minutes) {
     time_t when = time(NULL) + (time_t)(minutes * 60);
@@ -110,20 +82,16 @@ static char *utc_after_minutes(int64_t minutes) {
     return sb_strdup(text);
 }
 
-/* renderer_node(): ProxyRecord -> ProxyNode. `out` must be initialised. */
-static void renderer_node(const sb_proxy_record *record, sb_proxy_node *out) {
-    sb_str_set(&out->id, S(record->id));
-    out->id_len = strlen(out->id);
-    sb_str_setn(&out->tag, S(record->tag), record->tag_len);
-    out->tag_len = record->tag_len;
-    sb_str_setn(&out->type, S(record->node_type), record->node_type_len);
-    out->type_len = record->node_type_len;
-    out->enabled = record->enabled;
-    sb_str_setn(&out->server, S(record->server), record->server_len);
-    out->server_len = record->server_len;
-    out->server_port = record->server_port;
-    sbj_free(out->protocol_config);
-    out->protocol_config = record->protocol_config ? sbj_clone(record->protocol_config) : sbj_object();
+/* Borrow record fields only while rendering. The store result owns them. */
+static sb_proxy_node renderer_node_view(const sb_proxy_record *r) {
+    return (sb_proxy_node){
+        .id = r->id, .id_len = strlen(r->id),
+        .tag = r->tag, .tag_len = r->tag_len,
+        .type = r->node_type, .type_len = r->node_type_len,
+        .enabled = r->enabled,
+        .server = r->server, .server_len = r->server_len, .server_port = r->server_port,
+        .protocol_config = r->protocol_config,
+    };
 }
 
 /* bearer_token(): the trimmed token after a case-sensitive "Bearer "
@@ -145,12 +113,6 @@ static int require_peer(sb_http_server *srv, const char *id, sb_wireguard_peer *
     if (found < 0) return -1;
     if (found == 0) return sb_fail(err, SB_ERR_NOT_FOUND, "Peer not found");
     return 0;
-}
-
-static void respond_success(sb_http_resp *resp) {
-    sbj *body = sbj_object();
-    sbj_set_bool(body, "success", true);
-    sb_resp_json(resp, 200, body);
 }
 
 /* GET/PUT /api/settings body: the persisted settings with an effective
@@ -191,37 +153,33 @@ static int handle_health(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     return 0;
 }
 
-/* GET /api/system/status (public) */
+/* GET /api/system/status */
 static int handle_system_status(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
-    sb_store *store = req->server->store;
-    sb_wireguard_peer_vec peers = {0};
-    sb_proxy_record_vec nodes = {0};
-    sb_subscription_vec subscriptions = {0};
-    sbj *body, *section;
-    int rc = -1;
-    if (sb_store_list_wireguard_peers(store, &peers, err) != 0 ||
-        sb_store_list_proxy_nodes(store, &nodes, err) != 0 ||
-        sb_store_list_subscriptions(store, &subscriptions, err) != 0)
-        goto done;
-    body = sbj_object();
+    int64_t nodes, subscriptions, peers;
+    if (sb_store_system_counts(req->server->store, &nodes, &subscriptions, &peers, err) != 0) return -1;
+    sbj *body = sbj_object();
     sbj_set_str(body, "version", SB_EASY_VERSION);
     sbj_set_str(body, "status", "running");
-    section = sbj_object();
-    sbj_set_int(section, "peer_count", (int64_t)peers.len);
-    sbj_set(body, "wireguard", section);
-    section = sbj_object();
-    sbj_set_int(section, "node_count", (int64_t)nodes.len);
-    sbj_set(body, "sing_box", section);
-    section = sbj_object();
-    sbj_set_int(section, "count", (int64_t)subscriptions.len);
-    sbj_set(body, "subscriptions", section);
+    sbj *wg = sbj_object();
+    sbj_set_int(wg, "peer_count", peers);
+    sbj_set(body, "wireguard", wg);
+    sbj *sing_box = sbj_object();
+    sbj_set_int(sing_box, "node_count", nodes);
+    sbj_set(body, "sing_box", sing_box);
+    sbj *subs = sbj_object();
+    sbj_set_int(subs, "count", subscriptions);
+    sbj_set(body, "subscriptions", subs);
     sb_resp_json(resp, 200, body);
-    rc = 0;
-done:
-    sb_wireguard_peer_vec_free(&peers);
-    sb_proxy_record_vec_free(&nodes);
-    sb_subscription_vec_free(&subscriptions);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return 0;
+}
+
+/* GET /api/system/dashboard */
+static int handle_dashboard(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
+    sbj *summary = sb_store_dashboard(req->server->store, err);
+    if (!summary) return -1;
+    sbj_set_str(summary, "version", SB_EASY_VERSION);
+    sb_resp_json(resp, 200, summary);
+    return 0;
 }
 
 /* GET /api/system/logs */
@@ -325,7 +283,7 @@ static int handle_auth_login(sb_http_req *req, sb_http_resp *resp, sb_err *err) 
 done:
     sbj_free(body);
     sb_user_account_free(&user);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/auth/session (public; verifies the bearer token itself) */
@@ -358,7 +316,7 @@ static int handle_users_audit(sb_http_req *req, sb_http_resp *resp, sb_err *err)
     sb_audit_entry_vec entries = {0};
     if (sb_store_list_audit(req->server->store, 200, &entries, err) != 0) {
         sb_audit_entry_vec_free(&entries);
-        return fail_json_aware(err);
+        return sb_http_json_failure(err);
     }
     sbj *body = sbj_array();
     for (size_t i = 0; i < entries.len; ++i) sbj_arr_push(body, sb_audit_entry_to_json(&entries.items[i]));
@@ -373,7 +331,7 @@ static int handle_users_list(sb_http_req *req, sb_http_resp *resp, sb_err *err) 
     sb_user_account_vec users = {0};
     if (sb_store_list_users(req->server->store, &users, err) != 0) {
         sb_user_account_vec_free(&users);
-        return fail_json_aware(err);
+        return sb_http_json_failure(err);
     }
     sbj *body = sbj_array();
     for (size_t i = 0; i < users.len; ++i) sbj_arr_push(body, sb_user_account_to_json(&users.items[i]));
@@ -418,7 +376,7 @@ static int handle_users_create(sb_http_req *req, sb_http_resp *resp, sb_err *err
         sb_fail(err, SB_ERR_VALIDATION, "Username required, password must be at least 4 characters");
         goto done;
     }
-    if (role_value && !json_string_is(role_value, "admin") && !json_string_is(role_value, "viewer") && !json_string_is(role_value, "operator")) {
+    if (role_value && !sbj_string_is(role_value, "admin") && !sbj_string_is(role_value, "viewer") && !sbj_string_is(role_value, "operator")) {
         sb_fail(err, SB_ERR_VALIDATION, "Role must be admin, operator or viewer");
         goto done;
     }
@@ -431,7 +389,7 @@ done:
     sbj_free(body);
     free(hash);
     sb_user_account_free(&user);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* DELETE /api/users/{id} */
@@ -439,8 +397,8 @@ static int handle_users_delete(sb_http_req *req, sb_http_resp *resp, sb_err *err
     if (sb_require_admin(req, err) != 0) return -1;
     if (!req->claims) return sb_fail(err, SB_ERR_AUTH, "Invalid or expired token");
     if (sb_store_delete_user(req->server->store, S(req->claims->subject), req->params[0], err) != 0)
-        return fail_json_aware(err);
-    respond_success(resp);
+        return sb_http_json_failure(err);
+    sb_resp_success(resp);
     return 0;
 }
 
@@ -464,12 +422,12 @@ static int handle_users_password(sb_http_req *req, sb_http_resp *resp, sb_err *e
     if (!hash) goto done;
     if (sb_store_reset_user_password(req->server->store, req->params[0], hash, err) != 0 ||
         sb_auth_security_revoke(req->server->security, req->params[0], NULL, NULL, err) != 0) goto done;
-    respond_success(resp);
+    sb_resp_success(resp);
     rc = 0;
 done:
     sbj_free(body);
     free(hash);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* ======================================================================
@@ -479,7 +437,7 @@ done:
 /* GET /api/settings */
 static int handle_settings_get(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sbj *settings = settings_view(req->server, err);
-    if (!settings) return fail_json_aware(err);
+    if (!settings) return sb_http_json_failure(err);
     sb_resp_json(resp, 200, settings);
     return 0;
 }
@@ -490,10 +448,10 @@ static int handle_settings_put(sb_http_req *req, sb_http_resp *resp, sb_err *err
     if (!body) return -1;
     int rc = sb_store_update_app_settings(req->server->store, body, err);
     sbj_free(body);
-    if (rc != 0) return fail_json_aware(err);
+    if (rc != 0) return sb_http_json_failure(err);
     sb_http_sync_wireguard_best_effort(req->server);
     sbj *settings = settings_view(req->server, err);
-    if (!settings) return fail_json_aware(err);
+    if (!settings) return sb_http_json_failure(err);
     sb_resp_json(resp, 200, settings);
     return 0;
 }
@@ -501,7 +459,7 @@ static int handle_settings_put(sb_http_req *req, sb_http_resp *resp, sb_err *err
 /* GET /api/settings/backup */
 static int handle_settings_backup(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sbj *backup = sb_store_export_backup(req->server->store, err);
-    if (!backup) return fail_json_aware(err);
+    if (!backup) return sb_http_json_failure(err);
     sbj_set_int(backup, "version", 1);
     char *now = sb_http_utc_now();
     if (!now) {
@@ -519,7 +477,7 @@ static int handle_settings_restore(sb_http_req *req, sb_http_resp *resp, sb_err 
     if (!body) return -1;
     sbj *restored = sb_store_restore_backup(req->server->store, body, err);
     sbj_free(body);
-    if (!restored) return fail_json_aware(err);
+    if (!restored) return sb_http_json_failure(err);
     sb_http_sync_wireguard_best_effort(req->server);
     sbj *out = sbj_object();
     sbj_set(out, "restored", restored);
@@ -579,7 +537,7 @@ done:
     sbj_free(result);
     sb_wireguard_peer_stats_vec_free(&stats);
     sb_wireguard_peer_vec_free(&peers);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* POST /api/wireguard/peers. The steps (and so which error wins) follow the
@@ -651,7 +609,7 @@ done:
     sb_wireguard_keypair_free(&keys);
     sb_wireguard_peer_free(&peer);
     sb_wireguard_peer_free(&created);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/wireguard/peers/{id} */
@@ -661,7 +619,7 @@ static int handle_wireguard_peer_get(sb_http_req *req, sb_http_resp *resp, sb_er
     int rc = require_peer(req->server, req->params[0], &peer, err);
     if (rc == 0) sb_resp_json(resp, 200, sb_wireguard_peer_to_json(&peer));
     sb_wireguard_peer_free(&peer);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* PUT /api/wireguard/peers/{id} */
@@ -701,7 +659,7 @@ done:
     sbj_free(body);
     sb_wireguard_peer_free(&peer);
     sb_wireguard_peer_free(&updated);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* DELETE /api/wireguard/peers/{id} */
@@ -715,17 +673,17 @@ static int handle_wireguard_peer_delete(sb_http_req *req, sb_http_resp *resp, sb
         rc = sb_store_delete_wireguard_peer(srv->store, req->params[0], err);
     }
     sb_wireguard_peer_free(&peer);
-    if (rc != 0) return fail_json_aware(err);
-    respond_success(resp);
+    if (rc != 0) return sb_http_json_failure(err);
+    sb_resp_success(resp);
     return 0;
 }
 
 /* POST /api/wireguard/peers/{id}/enable and .../disable */
 static int set_peer_enabled(sb_http_req *req, sb_http_resp *resp, sb_err *err, bool enabled) {
     if (sb_store_set_wireguard_peer_enabled(req->server->store, req->params[0], enabled, err) != 0)
-        return fail_json_aware(err);
+        return sb_http_json_failure(err);
     sb_http_sync_wireguard_best_effort(req->server);
-    respond_success(resp);
+    sb_resp_success(resp);
     return 0;
 }
 
@@ -756,7 +714,7 @@ static int handle_wireguard_peer_config(sb_http_req *req, sb_http_resp *resp, sb
 done:
     free(config);
     sb_wireguard_peer_free(&peer);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/wireguard/peers/{id}/qr */
@@ -772,7 +730,7 @@ static int handle_wireguard_peer_qr(sb_http_req *req, sb_http_resp *resp, sb_err
         else rc = -1;
     }
     sb_wireguard_peer_free(&peer);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* POST /api/wireguard/peers/{id}/one-time-link */
@@ -806,7 +764,7 @@ done:
     free(token);
     free(expires);
     sb_wireguard_peer_free(&peer);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* GET /api/wireguard/stats */
@@ -825,8 +783,8 @@ static int handle_wireguard_stats(sb_http_req *req, sb_http_resp *resp, sb_err *
 
 /* POST /api/wireguard/sync */
 static int handle_wireguard_sync(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
-    if (sb_wireguard_sync(req->server->wireguard, err) != 0) return fail_json_aware(err);
-    respond_success(resp);
+    if (sb_wireguard_sync(req->server->wireguard, err) != 0) return sb_http_json_failure(err);
+    sb_resp_success(resp);
     return 0;
 }
 
@@ -837,79 +795,46 @@ static int handle_wireguard_sync(sb_http_req *req, sb_http_resp *resp, sb_err *e
 /* GET /api/config/sing-box/full: the self host's profile rendered with the
  * panel's own Clash controller settings. */
 static int handle_config_full(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
-    sb_http_server *srv = req->server;
-    sb_render_request request;
-    sb_render_request_init(&request);
-    sb_config_renderer renderer;
-    sbj *config;
-    int rc = -1;
-
-    int synced = sb_config_sync_exists(sb_store_database(srv->store), "self", err);
-    if (synced < 0) goto done;
-    if (synced) {
-        sb_host host; sb_host_init(&host);
-        int found = sb_store_find_host(srv->store, "self", &host, err);
-        sbj *state = found == 1 ? sb_http_host_config_state(srv, &host, false, NULL, err) : NULL;
-        sb_host_free(&host);
-        if (!state) goto done;
-        sb_resp_json(resp, 200, sbj_clone(sbj_get(state, "config"))); sbj_free(state);
-        rc = 0; goto done;
-    }
-
-    if (sb_store_render_request_for_host(srv->store, "self", &request, err) != 0) goto done;
-    free(request.clash_controller);
-    request.clash_controller = sb_http_clash_controller_address(S(srv->opts.clash_api_url));
-    request.clash_controller_len = request.clash_controller ? strlen(request.clash_controller) : 0;
-    sb_str_set(&request.clash_secret, S(srv->opts.clash_api_secret));
-    request.clash_secret_len = request.clash_secret ? strlen(request.clash_secret) : 0;
-    if (sb_config_renderer_init(&renderer, NULL, err) != 0) goto done;
-    config = sb_config_renderer_render(&renderer, &request, err);
-    if (!config) goto done;
+    sb_host host;
+    sb_host_init(&host);
+    sbj *config = NULL;
+    if (sb_http_require_host(req->server, "self", &host, err) == 0)
+        config = sb_http_self_config(req->server, &host, err);
+    sb_host_free(&host);
+    if (!config) return sb_http_json_failure(err);
     sb_resp_json(resp, 200, config);
-    rc = 0;
-done:
-    sb_render_request_free(&request);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    return 0;
 }
 
 /* GET /api/config/sing-box/outbounds */
 static int handle_config_outbounds(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_proxy_record_vec records = {0};
-    sb_proxy_node_vec nodes = {0};
-    sbj *outbounds;
-    int rc = -1;
-
-    if (sb_store_list_proxy_nodes(req->server->store, &records, err) != 0) goto done;
-    for (size_t i = 0; i < records.len; ++i) renderer_node(&records.items[i], sb_proxy_node_vec_push(&nodes));
-    outbounds = sb_config_generate_outbounds(nodes.items, nodes.len, err);
-    if (!outbounds) goto done;
-    sb_resp_json(resp, 200, outbounds);
-    rc = 0;
-done:
+    if (sb_store_list_proxy_nodes(req->server->store, &records, err) != 0)
+        return sb_http_json_failure(err);
+    sb_proxy_node *nodes = sb_xcalloc(records.len, sizeof *nodes);
+    for (size_t i = 0; i < records.len; ++i)
+        nodes[i] = renderer_node_view(&records.items[i]);
+    sbj *outbounds = sb_config_generate_outbounds(nodes, records.len, err);
+    free(nodes);
     sb_proxy_record_vec_free(&records);
-    sb_proxy_node_vec_free(&nodes);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    if (!outbounds) return sb_http_json_failure(err);
+    sb_resp_json(resp, 200, outbounds);
+    return 0;
 }
 
 /* GET /api/config/sing-box/outbound/{id} */
 static int handle_config_outbound(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_proxy_record record;
     sb_proxy_record_init(&record);
-    sb_proxy_node node;
-    sb_proxy_node_init(&node);
-    sbj *outbound;
-    int rc = -1;
-
-    if (sb_http_require_proxy(req->server, req->params[0], &record, err) != 0) goto done;
-    renderer_node(&record, &node);
-    outbound = sb_config_generate_outbound(&node, err);
-    if (!outbound) goto done;
-    sb_resp_json(resp, 200, outbound);
-    rc = 0;
-done:
+    sbj *outbound = NULL;
+    if (sb_http_require_proxy(req->server, req->params[0], &record, err) == 0) {
+        sb_proxy_node node = renderer_node_view(&record);
+        outbound = sb_config_generate_outbound(&node, err);
+    }
     sb_proxy_record_free(&record);
-    sb_proxy_node_free(&node);
-    return rc == 0 ? 0 : fail_json_aware(err);
+    if (!outbound) return sb_http_json_failure(err);
+    sb_resp_json(resp, 200, outbound);
+    return 0;
 }
 
 /* ====================================================================== */
@@ -917,6 +842,7 @@ done:
 void sb_http_register_admin_routes(sb_http_server *srv) {
     sb_http_route(srv, "GET", "/api/health", handle_health);
     sb_http_route(srv, "GET", "/api/system/status", handle_system_status);
+    sb_http_route(srv, "GET", "/api/system/dashboard", handle_dashboard);
     sb_http_route(srv, "GET", "/api/system/logs", handle_system_logs);
     sb_http_route(srv, "POST", "/api/system/migrate/wg-easy", handle_migrate_wg_easy);
     sb_http_route(srv, "GET", "/api/system/migrate/wg-easy", handle_wg_import_history);

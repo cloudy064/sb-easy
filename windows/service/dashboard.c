@@ -140,12 +140,17 @@ sbj *sbw_config_catalog(const sbj *snapshot) {
     sbj_set(result, "nodes", nodes); sbj_set(result, "rules", rules); sbj_set(result, "inbounds", inbounds);
     sbj_free(config); return result;
 }
-sbj *sbw_dashboard_snapshot(const sbj *connections, const sbj *proxies) {
-    sbj *result = sbj_object(), *rows = sbj_array(), *nodes = sbj_array();
-    const sbj *source_rows = sbj_get(connections, "connections"), *source_nodes = sbj_get(proxies, "proxies");
+sbj *sbw_dashboard_summary(const sbj *connections) {
+    sbj *result = sbj_object();
     sbj_set_int(result, "upload_total", counter(connections, "uploadTotal"));
     sbj_set_int(result, "download_total", counter(connections, "downloadTotal"));
-    sbj_set_int(result, "connection_count", (int64_t)sbj_arr_len(source_rows));
+    sbj_set_int(result, "connection_count", (int64_t)sbj_arr_len(sbj_get(connections, "connections")));
+    return result;
+}
+
+sbj *sbw_dashboard_snapshot(const sbj *connections, const sbj *proxies) {
+    sbj *result = sbw_dashboard_summary(connections), *rows = sbj_array(), *nodes = sbj_array();
+    const sbj *source_rows = sbj_get(connections, "connections"), *source_nodes = sbj_get(proxies, "proxies");
     for (size_t i = 0; i < sbj_arr_len(source_rows) && i < 128; ++i) {
         const sbj *source = sbj_arr_at(source_rows, i), *metadata = sbj_get(source, "metadata");
         sbj *row = sbj_object();

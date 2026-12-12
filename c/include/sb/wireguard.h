@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "sb/json.h"
+#include "sb/qr.h"
 #include "sb/store.h"
 #include "sb/util.h"
 
@@ -58,10 +59,6 @@ typedef struct {
 void sb_wireguard_peer_stats_vec_free(sb_wireguard_peer_stats_vec *v);
 /* JSON array of the stats objects. */
 sbj *sb_wireguard_peer_stats_vec_to_json(const sb_wireguard_peer_stats_vec *v);
-
-/* Builds a self-contained QR code SVG for enrollment and WireGuard exports.
- * malloc'd; NULL (err set) when the text does not fit a QR code. */
-char *sb_qr_svg_for_text(const char *text, sb_err *err);
 
 typedef struct sb_wireguard sb_wireguard;
 

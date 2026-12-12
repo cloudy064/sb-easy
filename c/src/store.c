@@ -10,6 +10,7 @@
 
 #include "sb/auth.h"
 #include "sb/tailscale.h"
+#include "auth_security_internal.h"
 #include "sqlite_internal.h"
 
 struct sb_store {
@@ -251,6 +252,7 @@ void sb_host_copy(sb_host *dst, const sb_host *src) {
     dst->last_seen = sb_strdup(src->last_seen);
     dst->singbox_state = sb_strdup(src->singbox_state);
     dst->enabled = src->enabled;
+    dst->can_operate = src->can_operate;
     dst->created_at = sb_strdup(S(src->created_at));
     dst->updated_at = sb_strdup(S(src->updated_at));
     dst->assigned_outbounds = src->assigned_outbounds;
@@ -491,12 +493,6 @@ sbj *sb_subscription_to_json(const sb_subscription *s) {
 }
 DEFINE_VEC(sb_subscription)
 
-static sbj *strvec_to_json(const sb_strvec *v) {
-    sbj *a = sbj_array();
-    for (size_t i = 0; i < v->len; ++i) sbj_arr_push(a, sbj_str(v->items[i]));
-    return a;
-}
-
 void sb_proxy_upsert_result_init(sb_proxy_upsert_result *r) { memset(r, 0, sizeof *r); }
 void sb_proxy_upsert_result_free(sb_proxy_upsert_result *r) {
     sb_strvec_free(&r->errors);
@@ -506,7 +502,7 @@ sbj *sb_proxy_upsert_result_to_json(const sb_proxy_upsert_result *r) {
     sbj *v = sbj_object();
     sbj_set(v, "added", sbj_uint(r->added));
     sbj_set(v, "updated", sbj_uint(r->updated));
-    sbj_set(v, "errors", strvec_to_json(&r->errors));
+    sbj_set(v, "errors", sbj_strings(&r->errors));
     return v;
 }
 void sb_subscription_fetch_result_init(sb_subscription_fetch_result *r) { memset(r, 0, sizeof *r); }
@@ -515,14 +511,20 @@ void sb_subscription_fetch_result_free(sb_subscription_fetch_result *r) {
     sbj_free(r->usage);
     memset(r, 0, sizeof *r);
 }
-sbj *sb_subscription_fetch_result_to_json(const sb_subscription_fetch_result *r) {
+/* The API calls the count "found", while stored summaries use "total". */
+static sbj *subscription_fetch_summary(const sb_subscription_fetch_result *r, const char *count_key) {
     sbj *v = sbj_object();
     sbj_set(v, "added", sbj_uint(r->added));
     sbj_set(v, "updated", sbj_uint(r->updated));
     sbj_set(v, "skipped", sbj_uint(r->skipped));
-    sbj_set(v, "found", sbj_uint(r->found));
+    sbj_set(v, count_key, sbj_uint(r->found));
+    sbj_set(v, "errors", sbj_strings(&r->errors));
+    return v;
+}
+
+sbj *sb_subscription_fetch_result_to_json(const sb_subscription_fetch_result *r) {
+    sbj *v = subscription_fetch_summary(r, "found");
     sbj_set(v, "usage", r->usage ? sbj_clone(r->usage) : sbj_object());
-    sbj_set(v, "errors", strvec_to_json(&r->errors));
     return v;
 }
 
@@ -742,13 +744,13 @@ static char *new_agent_token(void) {
     return sb_buf_detach(&b);
 }
 
-#define HOST_SELECT                                                                    \
+#define HOST_COLUMNS                                                                   \
     "\nSELECT h.id, h.name, h.agent_token, h.capabilities, h.profile_id,\n"            \
     "       h.wg_address, h.wg_public_key, h.wg_endpoint, h.clash_api,\n"              \
     "       h.clash_secret, h.last_seen, h.singbox_state, h.enabled,\n"                \
     "       h.created_at, h.updated_at,\n"                                             \
-    "       (SELECT COUNT(*) FROM host_outbounds o WHERE o.host_id = h.id), h.tailscale\n" \
-    "FROM hosts h\n"
+    "       (SELECT COUNT(*) FROM host_outbounds o WHERE o.host_id = h.id), h.tailscale\n"
+#define HOST_SELECT HOST_COLUMNS "FROM hosts h\n"
 
 #define WIREGUARD_PEER_SELECT                                                          \
     "\nSELECT id, name, private_key, public_key, preshared_key, address, dns,\n"       \
@@ -982,6 +984,10 @@ static char *fingerprint_of(const char *node_type, size_t type_len, const char *
         if ((r) < 0) {                                                                 \
             free_fn(&(rows));                                                          \
             return -1;                                                                 \
+        }                                                                              \
+        if (!(out)->items) {                                                           \
+            *(out) = (rows);                                                           \
+            return 0;                                                                  \
         }                                                                              \
         VEC_APPEND_MOVE((out), &(rows));                                               \
         return 0;                                                                      \
@@ -1829,16 +1835,10 @@ int sb_store_list_profiles(sb_store *s, sb_config_profile_vec *out, sb_err *err)
     sqlite3_stmt *st = sbq_prepare(H(s), PROFILE_SELECT "FROM config_profiles ORDER BY name", err);
     int r = st ? 0 : -1;
     while (st && (r = sbq_step_row(st, err)) == 1) {
-        sb_config_profile p;
-        sb_config_profile_init(&p);
-        if (read_profile(st, &p, err) != 0) {
-            sb_config_profile_free(&p);
+        if (read_profile(st, sb_config_profile_vec_push(&rows), err) != 0) {
             r = -1;
             break;
         }
-        sb_config_profile *slot = sb_config_profile_vec_push(&rows);
-        sb_config_profile_free(slot);
-        *slot = p;
     }
     sqlite3_finalize(st);
     UNLOCK(s);
@@ -1982,15 +1982,41 @@ static int reload_host(sqlite3 *h, const char *id, sb_host *out, sb_err *err) {
     return r == 1 ? 0 : -1;
 }
 
-int sb_store_list_hosts(sb_store *s, sb_host_vec *out, sb_err *err) {
+static int list_hosts(sb_store *s, const char *user_id, sb_host_vec *out, sb_err *err) {
+    const char *sql = user_id
+        ? HOST_COLUMNS ", " SB_AUTH_DEVICE_LEVEL
+          "FROM users u LEFT JOIN auth_user_scope s ON s.user_id=u.id "
+          "CROSS JOIN hosts h WHERE u.id=?1 ORDER BY h.created_at"
+        : HOST_SELECT " ORDER BY h.created_at";
     sb_host_vec rows = {0};
     LOCK(s);
-    sqlite3_stmt *st = sbq_prepare(H(s), HOST_SELECT " ORDER BY h.created_at", err);
+    sqlite3_stmt *st = sbq_prepare(H(s), sql, err);
+    if (st && user_id) sbq_bind_text(st, 1, user_id);
     int r = st ? 0 : -1;
-    while (st && (r = sbq_step_row(st, err)) == 1) read_host(st, sb_host_vec_push(&rows));
+    while (st && (r = sbq_step_row(st, err)) == 1) {
+        int64_t level = 0;
+        if (user_id) {
+            level = sbq_int(st, 17);
+            if (level != SB_DEVICE_VIEW && level != SB_DEVICE_OPERATE) continue;
+            const char *id = (const char *)sqlite3_column_text(st, 0);
+            if (!sb_auth_sec_token(id, 256) || strlen(id) != (size_t)sqlite3_column_bytes(st, 0)) continue;
+        }
+        sb_host *host = sb_host_vec_push(&rows);
+        read_host(st, host);
+        host->can_operate = level == SB_DEVICE_OPERATE;
+    }
     sqlite3_finalize(st);
     UNLOCK(s);
     FINISH_LIST(sb_host_vec_free, out, rows, r);
+}
+
+int sb_store_list_hosts(sb_store *s, sb_host_vec *out, sb_err *err) {
+    return list_hosts(s, NULL, out, err);
+}
+
+int sb_store_list_hosts_for_user(sb_store *s, const char *user_id, sb_host_vec *out, sb_err *err) {
+    if (!sb_auth_sec_token(user_id, 256)) return sb_fail(err, SB_ERR_FORBIDDEN, "Device access denied");
+    return list_hosts(s, user_id, out, err);
 }
 
 int sb_store_find_host(sb_store *s, const char *id, sb_host *out, sb_err *err) {
@@ -2616,22 +2642,32 @@ static int reload_proxy(sqlite3 *h, const char *id, sb_proxy_record *out, sb_err
     return r == 1 ? 0 : -1;
 }
 
+int sb_store_system_counts(sb_store *s, int64_t *nodes, int64_t *subscriptions, int64_t *peers, sb_err *err) {
+    LOCK(s);
+    sqlite3_stmt *st = sbq_prepare(H(s),
+        "SELECT (SELECT COUNT(*) FROM proxy_nodes), (SELECT COUNT(*) FROM subscriptions), "
+        "(SELECT COUNT(*) FROM wireguard_peers)", err);
+    int r = st ? sbq_step_row(st, err) : -1;
+    if (r == 1) {
+        *nodes = sbq_int(st, 0);
+        *subscriptions = sbq_int(st, 1);
+        *peers = sbq_int(st, 2);
+    }
+    sqlite3_finalize(st);
+    UNLOCK(s);
+    return r == 1 ? 0 : -1;
+}
+
 int sb_store_list_proxy_nodes(sb_store *s, sb_proxy_record_vec *out, sb_err *err) {
     sb_proxy_record_vec rows = {0};
     LOCK(s);
     sqlite3_stmt *st = sbq_prepare(H(s), PROXY_SELECT "FROM proxy_nodes ORDER BY node_type, tag", err);
     int r = st ? 0 : -1;
     while (st && (r = sbq_step_row(st, err)) == 1) {
-        sb_proxy_record rec;
-        sb_proxy_record_init(&rec);
-        if (read_proxy_record(st, &rec, err) != 0) {
-            sb_proxy_record_free(&rec);
+        if (read_proxy_record(st, sb_proxy_record_vec_push(&rows), err) != 0) {
             r = -1;
             break;
         }
-        sb_proxy_record *slot = sb_proxy_record_vec_push(&rows);
-        sb_proxy_record_free(slot);
-        *slot = rec;
     }
     sqlite3_finalize(st);
     UNLOCK(s);
@@ -3025,6 +3061,19 @@ int sb_store_list_subscriptions(sb_store *s, sb_subscription_vec *out, sb_err *e
     FINISH_LIST(sb_subscription_vec_free, out, rows, r);
 }
 
+int sb_store_due_subscription_ids(sb_store *s, int64_t now, sb_strvec *out, sb_err *err) {
+    sb_strvec rows = {0};
+    LOCK(s);
+    sqlite3_stmt *st = sbq_prepare(H(s),
+        "SELECT id FROM subscriptions WHERE enabled <> 0 AND next_refresh_at <= ?1 ORDER BY name", err);
+    int r = st ? 0 : -1;
+    if (st) sbq_bind_int(st, 1, now);
+    while (st && (r = sbq_step_row(st, err)) == 1) sb_strvec_push_take(&rows, sbq_text(st, 0));
+    sqlite3_finalize(st);
+    UNLOCK(s);
+    FINISH_LIST(sb_strvec_free, out, rows, r);
+}
+
 int sb_store_find_subscription(sb_store *s, const char *id, sb_subscription *out, sb_err *err) {
     LOCK(s);
     int r = find_subscription_locked(H(s), id, out, err);
@@ -3101,26 +3150,6 @@ int sb_store_delete_subscription(sb_store *s, const char *id, sb_err *err) {
                         binds);
 }
 
-int sb_store_record_subscription_fetch(sb_store *s, const char *id,
-                                       const sb_subscription_fetch_result *result, sb_err *err) {
-    sbj *metadata = sbj_object();
-    sbj_set(metadata, "added", sbj_uint(result->added));
-    sbj_set(metadata, "updated", sbj_uint(result->updated));
-    sbj_set(metadata, "skipped", sbj_uint(result->skipped));
-    sbj_set(metadata, "total", sbj_uint(result->found));
-    sbj_set(metadata, "errors", strvec_to_json(&result->errors));
-    char *text = dump_checked(metadata, err);
-    sbj_free(metadata);
-    if (!text) return -1;
-    const char *binds[] = {text, S(id)};
-    int rc = exec_changes(s,
-                          "UPDATE subscriptions SET last_fetched_at = datetime('now'), "
-                          "last_fetch_result = ?1 WHERE id = ?2",
-                          "Subscription not found", err, 2, binds);
-    free(text);
-    return rc;
-}
-
 /* Keep the source check, node writes and success marker in one transaction.
  * A slow response from an edited/deleted source must never replace its nodes. */
 static int subscription_unchanged(sqlite3 *h, const sb_subscription *expected,
@@ -3153,12 +3182,7 @@ int sb_store_apply_subscription_fetch(sb_store *s, const sb_subscription *expect
         result->added = upsert.added;
         result->updated = upsert.updated;
         result->found = count;
-        sbj *metadata = sbj_object();
-        sbj_set(metadata, "added", sbj_uint(result->added));
-        sbj_set(metadata, "updated", sbj_uint(result->updated));
-        sbj_set(metadata, "skipped", sbj_uint(result->skipped));
-        sbj_set(metadata, "total", sbj_uint(result->found));
-        sbj_set(metadata, "errors", strvec_to_json(&result->errors));
+        sbj *metadata = subscription_fetch_summary(result, "total");
         sqlite3_stmt *st = sbq_prepare(h,
             "UPDATE subscriptions SET last_fetched_at = datetime(?1, 'unixepoch'), "
             "last_attempt_at = datetime(?1, 'unixepoch'), last_fetch_result = ?2, "

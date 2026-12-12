@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real panel + two polling agents, isolated from the host's proxy and database."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.server
 import json
@@ -151,12 +152,22 @@ def run(args, root):
             api("/api/subscriptions/" + sub["id"], method="DELETE")
 
         paths = []
+        entered = {path: threading.Event() for path in ("/first", "/second", "/third")}
+        release = threading.Event()
+        duplicate = threading.Event()
+
         class SubscriptionSource(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
-                paths.append(self.path)
+                if self.path in entered:
+                    if entered[self.path].is_set() and not release.is_set():
+                        duplicate.set()
+                    entered[self.path].set()
+                    release.wait(timeout=5)
+                else:
+                    paths.append(self.path)
                 if self.path == "/dir%00tail/source":
                     self.send_response(302)
                     self.send_header("Location", "next?q=x")
@@ -168,7 +179,7 @@ def run(args, root):
                 self.end_headers()
                 self.wfile.write(content)
 
-        with http.server.HTTPServer(("127.0.0.1", 0), SubscriptionSource) as source:
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), SubscriptionSource) as source:
             thread = threading.Thread(target=source.serve_forever, daemon=True)
             thread.start()
             try:
@@ -178,12 +189,39 @@ def run(args, root):
                     fetched = api("/api/subscriptions/" + sub["id"] + "/fetch", {}, "POST")
                     assert fetched["found"] == 1
                     api("/api/subscriptions/" + sub["id"], method="DELETE")
+
+                # Hold two independent downloads open. A duplicate must wait even
+                # with a free slot, and a third source must wait when both are busy.
+                sources = {path: api("/api/subscriptions", {"name": path,
+                    "url": f"http://127.0.0.1:{source.server_port}" + path})["id"] for path in entered}
+
+                def refresh(path):
+                    return api("/api/subscriptions/" + sources[path] + "/fetch", {}, "POST")
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    try:
+                        jobs = [pool.submit(refresh, "/first")]
+                        assert entered["/first"].wait(2)
+                        jobs.append(pool.submit(refresh, "/first"))
+                        assert not duplicate.wait(0.1)
+                        jobs.append(pool.submit(refresh, "/second"))
+                        assert entered["/second"].wait(2)
+                        jobs.append(pool.submit(refresh, "/third"))
+                        assert not entered["/third"].wait(0.1)
+                    finally:
+                        release.set()
+                    for job in jobs:
+                        assert job.result()["found"] == 1
+                assert not duplicate.is_set() and entered["/third"].is_set()
+                for sub_id in sources.values():
+                    api("/api/subscriptions/" + sub_id, method="DELETE")
+                print("PASS: at most two concurrent subscriptions, one download per source at a time")
             finally:
                 source.shutdown()
                 thread.join(timeout=5)
         assert paths == ["/sub%00tail?q=x%00y", "/dir%00tail/source", "/dir%00tail/next?q=x"], paths
         for node in api("/api/proxy/nodes"):
-            if node["tag"] == "subscription-byte-test":
+            if node["tag"].startswith("subscription-byte-test"):
                 api("/api/proxy/nodes/" + node["id"], method="DELETE")
         print("PASS: subscription byte strings survive CRUD, default names, fetch paths and relative redirects")
         script = "function buildRules(context) { return [{domain_suffix:['left\0right'],outbound:'direct',hostLabel:context.host.name}]; }"

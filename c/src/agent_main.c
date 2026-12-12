@@ -759,8 +759,7 @@ typedef struct {
 
     pthread_mutex_t state_mutex;
     pthread_cond_t wakeup;
-    bool has_transform_options;
-    sb_agent_config_options transform_options; /* state_mutex */
+    sb_agent_config_options transform_options; /* Legacy defaults, immutable after startup. */
     char *last_etag;                           /* NULL == nullopt */
     int running;                               /* -1 == nullopt */
     char *last_cycle;
@@ -778,7 +777,7 @@ static void runtime_free(agent_runtime *rt) {
     sb_agent_sync_free(rt->config_sync);
     free(rt->applied_state_hash);
     sb_singbox_supervisor_free(rt->supervisor); /* stops a managed child */
-    if (rt->has_transform_options) sb_agent_config_options_free(&rt->transform_options);
+    sb_agent_config_options_free(&rt->transform_options);
     sb_strvec_free(&rt->reload_command);
     sb_strvec_free(&rt->restart_command);
     free(rt->singbox_bin);
@@ -853,7 +852,6 @@ static int runtime_init(agent_runtime *rt, sb_err *err) {
             sb_agent_config_options_free(&defaults);
             if (rc) { free(path); free(scope); goto fail; }
         }
-        rt->has_transform_options = true;
         /* A previous settings file or explicit environment override is a
          * one-time migration source, never a second configuration authority. */
         bool explicit_settings = sb_file_exists(rt->settings_path) ||
@@ -1019,29 +1017,9 @@ static int validate_with_singbox(const char *temporary, void *user, sb_err *err)
     return rc;
 }
 
-static int apply_config(agent_runtime *rt, const sb_agent_config_response *config, sb_err *err) {
-    sb_agent_config_options options;
-    pthread_mutex_lock(&rt->state_mutex);
-    sb_agent_config_options_copy(&options, &rt->transform_options);
-    pthread_mutex_unlock(&rt->state_mutex);
-    char *prepared = sb_prepare_agent_config(config->body, strlen(config->body), &options, err);
-    sb_agent_config_options_free(&options);
-    if (!prepared) return -1;
-    size_t prepared_len = strlen(prepared);
+static int apply_unmanaged(agent_runtime *rt, const char *prepared, size_t prepared_len, sb_err *err) {
     int rc = -1;
     char *previous = NULL;
-
-    if (rt->singbox_managed) {
-        if (sb_singbox_supervisor_apply_config(rt->supervisor, prepared, prepared_len, err) != 0)
-            goto out;
-        set_running(rt, sb_singbox_supervisor_running(rt->supervisor));
-        set_etag(rt, config->etag);
-        set_rule_source(rt, config->rule_source);
-        printf("applied config %s\n", config->etag);
-        rc = 0;
-        goto out;
-    }
-
     size_t previous_len = 0;
     int had_previous = read_existing(rt->config_path, &previous, &previous_len, err);
     if (had_previous < 0) goto out;
@@ -1067,15 +1045,27 @@ static int apply_config(agent_runtime *rt, const sb_agent_config_response *confi
         goto out;
     }
     free(reloaded.detail);
-    set_running(rt, true);
-    set_etag(rt, config->etag);
-    set_rule_source(rt, config->rule_source);
-    printf("applied config %s\n", config->etag);
     rc = 0;
 out:
     free(previous);
-    free(prepared);
     return rc;
+}
+
+static int apply_config(agent_runtime *rt, const sb_agent_config_response *config,
+                        const sb_agent_config_options *options, sb_err *err) {
+    char *prepared = sb_prepare_agent_config(config->body, strlen(config->body), options, err);
+    if (!prepared) return -1;
+    size_t length = strlen(prepared);
+    int rc = rt->singbox_managed
+        ? sb_singbox_supervisor_apply_config(rt->supervisor, prepared, length, err)
+        : apply_unmanaged(rt, prepared, length, err);
+    free(prepared);
+    if (rc != 0) return -1;
+    set_running(rt, !rt->singbox_managed || sb_singbox_supervisor_running(rt->supervisor));
+    set_etag(rt, config->etag);
+    set_rule_source(rt, config->rule_source);
+    printf("applied config %s\n", config->etag);
+    return 0;
 }
 
 /* Reload or restart through the supervisor (managed) or the configured
@@ -1092,7 +1082,7 @@ static process_result run_runtime_command(agent_runtime *rt, bool restart) {
         return result;
     }
     result.success = sb_singbox_supervisor_running(rt->supervisor);
-    result.detail = sb_strdup(sb_singbox_supervisor_running(rt->supervisor)
+    result.detail = sb_strdup(result.success
                                   ? (restart ? "restarted" : "reloaded")
                                   : "sing-box did not start");
     return result;
@@ -1209,23 +1199,25 @@ static int reconcile_selectors(agent_runtime *rt, sb_err *err) {
     return 0;
 }
 
-static int apply_confirmed_state(agent_runtime *rt, const sbj *snapshot, sb_err *err) {
+/* The caller owns this private snapshot. Reuse its configuration for hashing
+ * and selector edits without cloning it again on each poll. */
+static int apply_confirmed_state(agent_runtime *rt, sbj *snapshot, sb_err *err) {
     if (sbj_get_int(snapshot, "base_version", 0) == 0) return 0;
-    const sbj *settings = sbj_get(snapshot, "server_agent_settings");
-    sbj *input = sbj_clone(sbj_get(snapshot, "config"));
     sbj *signature = sbj_object();
-    sbj_set(signature, "config", sbj_clone(input));
-    sbj_set(signature, "settings", sbj_clone(settings));
-    char *text = sbj_dump(signature, -1); sbj_free(signature);
+    sbj_set(signature, "config", sbj_take(snapshot, "config"));
+    sbj_set(signature, "settings", sbj_take(snapshot, "server_agent_settings"));
+    char *text = sbj_dump(signature, -1);
     char *hash = sb_sha256_hex(text, strlen(text)); free(text);
     if (rt->applied_state_hash && strcmp(hash, rt->applied_state_hash) == 0) {
         set_rule_source(rt, sbj_get_str(snapshot, "rule_source", "profile"));
         const char *etag = sbj_get_str(snapshot, "etag", "");
         if (*etag) set_etag(rt, etag);
-        free(hash); sbj_free(input); return reconcile_selectors(rt, err);
+        free(hash); sbj_free(signature); return reconcile_selectors(rt, err);
     }
+    const sbj *settings = sbj_get(signature, "settings");
+    sbj *input = sbj_get(signature, "config");
     sb_agent_config_options options;
-    if (confirmed_options(settings, &options, err)) { free(hash); sbj_free(input); return -1; }
+    if (confirmed_options(settings, &options, err)) { free(hash); sbj_free(signature); return -1; }
     const sbj *selections = sbj_get(settings, "selector_selections");
     sbj *outbounds = sbj_get(input, "outbounds");
     const char *group; const sbj *selection;
@@ -1237,41 +1229,28 @@ static int apply_confirmed_state(agent_runtime *rt, const sbj *snapshot, sb_err 
             const sbj *candidate;
             if (sbj_string_is(sbj_get(outbound, "type"), "selector")) {
                 SBJ_ARR_FOREACH(sbj_get(outbound, "outbounds"), k, candidate) {
-                    if (sbj_equal(candidate, selection)) matched = true;
+                    if (sbj_equal(candidate, selection)) { matched = true; break; }
                 }
             }
             if (matched) sbj_set(outbound, "default", sbj_clone(selection));
         }
         if (!matched) {
-            sb_agent_config_options_free(&options); sbj_free(input); free(hash);
+            sb_agent_config_options_free(&options); sbj_free(signature); free(hash);
             return sb_fail(err, SB_ERR_VALIDATION, "Saved selector choice is absent from the current server configuration");
         }
     }
-    pthread_mutex_lock(&rt->state_mutex);
-    sb_agent_config_options previous;
-    sb_agent_config_options_copy(&previous, &rt->transform_options);
-    sb_agent_config_options_free(&rt->transform_options); rt->transform_options = options;
-    pthread_mutex_unlock(&rt->state_mutex);
     sb_agent_config_response response = {0};
-    response.modified = true;
-    response.body = sbj_dump(input, 2); sbj_free(input);
+    response.body = sbj_dump(input, 2); sbj_free(signature);
     response.etag = sb_strdup(sbj_get_str(snapshot, "etag", ""));
     if (!*response.etag) { free(response.etag); response.etag = sb_config_etag(rt->identity.host_id, response.body, ""); }
     response.rule_source = sb_strdup(sbj_get_str(snapshot, "rule_source", "profile"));
-    int rc = apply_config(rt, &response, err);
+    int rc = apply_config(rt, &response, &options, err);
+    sb_agent_config_options_free(&options);
     sb_agent_config_response_free(&response);
-    if (rc) {
-        pthread_mutex_lock(&rt->state_mutex);
-        sb_agent_config_options_free(&rt->transform_options); rt->transform_options = previous;
-        pthread_mutex_unlock(&rt->state_mutex);
-        free(hash);
-    } else {
-        sb_agent_config_options_free(&previous);
-        free(rt->applied_state_hash); rt->applied_state_hash = hash;
-        rt->selector_reconcile_pending = true;
-        rc = reconcile_selectors(rt, err);
-    }
-    return rc;
+    if (rc) { free(hash); return rc; }
+    free(rt->applied_state_hash); rt->applied_state_hash = hash;
+    rt->selector_reconcile_pending = true;
+    return reconcile_selectors(rt, err);
 }
 
 /* Network I/O never holds state_mutex. Acknowledgement preserves edits queued
@@ -1284,8 +1263,8 @@ static int sync_configuration(agent_runtime *rt, sb_err *err) {
     if (state && sb_agent_sync_observe(rt->config_sync, state, err)) {
         pthread_mutex_unlock(&rt->state_mutex); sbj_free(state); return -1;
     }
-    sbj *snapshot = sb_agent_sync_snapshot(rt->config_sync);
     sbj *request = state ? sb_agent_sync_request(rt->config_sync) : NULL;
+    sbj *snapshot = request ? NULL : sb_agent_sync_snapshot(rt->config_sync);
     pthread_mutex_unlock(&rt->state_mutex);
     sbj_free(state);
     if (network_rc && network_error.code == SB_ERR_NOT_FOUND && sbj_get_int(snapshot, "base_version", 0) == 0) {
@@ -1295,7 +1274,7 @@ static int sync_configuration(agent_runtime *rt, sb_err *err) {
         char *etag = copy_etag(rt); sb_agent_config_response response;
         int rc = sb_agent_client_poll_config(rt->client, etag, &response, err); free(etag);
         if (!rc) {
-            if (response.modified) rc = apply_config(rt, &response, err);
+            if (response.modified) rc = apply_config(rt, &response, &rt->transform_options, err);
             else set_rule_source(rt, response.rule_source);
             sb_agent_config_response_free(&response);
         }
@@ -1309,7 +1288,7 @@ static int sync_configuration(agent_runtime *rt, sb_err *err) {
             int rc = sb_agent_sync_acknowledge(rt->config_sync, request, ack, err);
             pthread_mutex_unlock(&rt->state_mutex);
             sbj_free(ack);
-            if (rc) { sbj_free(snapshot); sbj_free(request); return -1; }
+            if (rc) { sbj_free(request); return -1; }
         } else if (network_error.code == SB_ERR_CONFLICT) {
             sb_err refresh_error = {0};
             sbj *latest = sb_agent_client_config_state(rt->client, NULL, &refresh_error);
@@ -1318,10 +1297,10 @@ static int sync_configuration(agent_runtime *rt, sb_err *err) {
                 int rc = sb_agent_sync_observe(rt->config_sync, latest, &refresh_error);
                 pthread_mutex_unlock(&rt->state_mutex);
                 sbj_free(latest);
-                if (rc) { *err = refresh_error; sbj_free(snapshot); sbj_free(request); return -1; }
+                if (rc) { *err = refresh_error; sbj_free(request); return -1; }
             }
         }
-        sbj_free(request); sbj_free(snapshot);
+        sbj_free(request);
         pthread_mutex_lock(&rt->state_mutex);
         snapshot = sb_agent_sync_snapshot(rt->config_sync);
         pthread_mutex_unlock(&rt->state_mutex);
@@ -1434,11 +1413,7 @@ static sbj *ui_status(void *user, sb_err *err) {
     sbj_set(status, "pending", pending);
     sbj_set(status, "telemetry", sbj_clone(rt->last_telemetry));
     sbj_set(status, "proxy_users", sb_proxy_runtime_status(rt->proxy_runtime));
-    sbj *snapshot = sb_agent_sync_snapshot(rt->config_sync), *sync = sbj_object();
-    const char *sync_keys[] = {"base_version", "patch_version", "local_version", "pending", "conflict"};
-    for (size_t i = 0; i < sizeof sync_keys / sizeof sync_keys[0]; ++i)
-        sbj_set(sync, sync_keys[i], sbj_clone(sbj_get(snapshot, sync_keys[i])));
-    sbj_set(status, "config_sync", sync); sbj_free(snapshot);
+    sbj_set(status, "config_sync", sb_agent_sync_status(rt->config_sync));
     pthread_mutex_unlock(&rt->state_mutex);
     return status;
 }
@@ -1488,19 +1463,18 @@ static sbj *ui_update_settings(const sbj *value, void *user, sb_err *err) {
             }
         }
     }
-    sbj *settings = sbj_clone(sbj_get(snapshot, "agent_settings"));
+    sbj *settings = sbj_get(snapshot, "agent_settings");
     const char *key; const sbj *entry;
     SBJ_OBJ_FOREACH(value, i, key, entry) {
         if (strcmp(key, "expected") && strcmp(key, "_sync_version")) sbj_set(settings, key, sbj_clone(entry));
     }
     sb_agent_config_options updated;
     int rc = confirmed_options(settings, &updated, err);
-    sbj_set(snapshot, "agent_settings", settings);
     sbj *result = NULL;
     if (!rc) {
         if (!sb_agent_sync_queue(rt->config_sync, snapshot, err)) {
             result = sb_agent_config_options_to_json(&updated);
-            sbj *queued = sb_agent_sync_snapshot(rt->config_sync);
+            sbj *queued = sb_agent_sync_status(rt->config_sync);
             settings_sync_version(result, queued); sbj_free(queued);
             rt->refresh_requested = true; pthread_cond_signal(&rt->wakeup);
         }
@@ -1569,16 +1543,11 @@ static sbj *ui_proxies(void *user, sb_err *err) {
     const sbj *outbound;
     SBJ_ARR_FOREACH(outbounds, i, outbound) {
         if (!sbj_is_object(outbound)) continue;
-        const char *tag = NULL, *type_or_unknown = NULL, *type = NULL;
+        const char *tag = NULL, *type = NULL;
         if (value_string(outbound, "tag", "", &tag, err) != 0) goto fail;
         if (!*tag) continue;
-        if (value_string(outbound, "type", "unknown", &type_or_unknown, err) != 0) goto fail;
+        if (value_string(outbound, "type", "unknown", &type, err) != 0) goto fail;
         sbj *proxy = sbj_object();
-        sbj_set_str(proxy, "type", type_or_unknown);
-        if (value_string(outbound, "type", "", &type, err) != 0) {
-            sbj_free(proxy);
-            goto fail;
-        }
         if (strcmp(type, "selector") == 0 || strcmp(type, "urltest") == 0) {
             sbj_set_str(proxy, "type", strcmp(type, "selector") == 0 ? "Selector" : "URLTest");
             const sbj *all = sbj_get(outbound, "outbounds");
@@ -1589,7 +1558,7 @@ static sbj *ui_proxies(void *user, sb_err *err) {
                 goto fail;
             }
             sbj_set_str(proxy, "now", now);
-        }
+        } else sbj_set_str(proxy, "type", type);
         sbj_set(proxies, tag, proxy);
     }
     sbj_free(config);

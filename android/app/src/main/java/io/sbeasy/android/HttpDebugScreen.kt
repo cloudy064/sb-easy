@@ -88,7 +88,7 @@ internal fun HttpDebugScreen() {
             if (state.caFingerprint.isNotBlank()) Text("CA SHA-256：${state.caFingerprint}", style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(value = domains, onValueChange = { domains = it }, enabled = !state.attached && !busy,
                 label = { Text("调试域名，以空格或换行分隔") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
-            Text("仅捕获所选域名（含子域名）的 TCP 80/443。中心、私网/WireGuard及已设置应用分流的应用继续遵循原规则，不参与 HTTPS 拦截。浏览器域名出口保持不变。所选域名的 UDP/443 会拒绝，依赖 HTTP/3 且不能回退的应用可能失败。", style = MaterialTheme.typography.bodySmall)
+            Text("仅捕获所选域名（含子域名）的 TCP 80/443。中心、私网（含已配置的 Tailscale 内网）及已设置应用分流的应用继续遵循原规则，不参与 HTTPS 拦截。浏览器域名出口保持不变。所选域名的 UDP/443 会拒绝，依赖 HTTP/3 且不能回退的应用可能失败。", style = MaterialTheme.typography.bodySmall)
             Button(enabled = !busy && state.phase == "running" && !state.attached && domains.isNotBlank(), onClick = { action { HttpDebug.attach(domains) } }) { Text("开始调试所选域名") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !busy && state.phase == "running", onClick = { action { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.url))) } }) { Text("会话窗口") }

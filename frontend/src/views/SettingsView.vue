@@ -10,7 +10,12 @@
     <div class="section-stack">
       <!-- WireGuard Interface (read-only — managed internally) -->
       <div class="card">
-        <h3 class="section-title">WireGuard Interface</h3>
+        <div class="flex-between">
+          <h3 class="section-title">WireGuard</h3>
+          <button class="btn-secondary btn-sm" :aria-expanded="clientsOpen" @click="clientsOpen = !clientsOpen">
+            {{ clientsOpen ? text('收起客户端', 'Hide clients') : text('管理客户端', 'Manage clients') }}
+          </button>
+        </div>
         <p class="text-sm text-muted mb-4">
           Interface lifecycle and iptables rules are handled internally by sb-easy.
           Set these via environment variables at startup.
@@ -28,6 +33,8 @@
           <code>WG_MTU</code> environment variables and restart.
         </p>
       </div>
+
+      <ClientsView v-if="clientsOpen" />
 
       <!-- Sing-box Connection -->
       <div class="card">
@@ -90,12 +97,14 @@
 
 <script setup lang="ts">
 import { useI18n } from '../composables/i18n'
-const { t } = useI18n()
+const { t, text } = useI18n()
 import { ref, onMounted } from 'vue'
 import client from '../api/client'
+import ClientsView from './ClientsView.vue'
 import WgMigrationPanel from '../components/WgMigrationPanel.vue'
 import { ARCHIVE_LIMIT, encryptArchive, decryptArchive } from '../lib/secureArchive'
 
+const clientsOpen = ref(false)
 const wg = ref({ interface: '—', listen_port: 0, address: '—', mtu: 0 })
 const sb = ref({ api_url: 'http://127.0.0.1:9090', secret: '' })
 const general = ref({ external_hostname: '', one_time_link_expiry_minutes: 5 })

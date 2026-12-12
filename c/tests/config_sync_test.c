@@ -154,6 +154,26 @@ TEST(legacy_profile_migrates_without_losing_personalization) {
     sbj_free(legacy); sb_test_response_free(&r); sb_test_server_stop(&t);
 }
 
+TEST(unchanged_config_poll_is_read_only_and_preserves_the_migrated_patch) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0); sb_err err = {0};
+    sb_database *db = sb_store_database(t.store);
+    int64_t version = sb_config_sync_source_version(db, &err);
+    sbj *base = sbj_parse_cstr("{\"log\":{\"level\":\"info\"}}");
+    sbj *legacy = sbj_parse_cstr("{\"extra\":null}");
+    CHECK(!sb_config_sync_get(db, "self", base, legacy, version, &err));
+    CHECK_EQ_INT(err.code, SB_ERR_CONFLICT);
+    CHECK_EQ_INT(sb_config_sync_exists(db, "self", &err), 0);
+    sbj_set_str(legacy, "extra", "custom");
+    sbj *first = sb_config_sync_get(db, "self", base, legacy, version, &err); REQUIRE(first);
+    CHECK(sbj_get_int(first, "patch_version", -1) > 0);
+    CHECK(sbj_equal(sbj_get(first, "config"), legacy));
+    REQUIRE(sb_database_execute(db, "PRAGMA query_only=ON", &err) == 0);
+    sbj *again = sb_config_sync_get(db, "self", base, NULL, version, &err);
+    REQUIRE(sb_database_execute(db, "PRAGMA query_only=OFF", &err) == 0);
+    CHECK(sbj_equal(first, again));
+    sbj_free(again); sbj_free(first); sbj_free(legacy); sbj_free(base); sb_test_server_stop(&t);
+}
+
 TEST(rendered_runtime_change_gets_a_new_timestamp_without_sql_change) {
     sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0); sb_err err = {0};
     sb_database *db = sb_store_database(t.store); int64_t version = sb_config_sync_source_version(db, &err);

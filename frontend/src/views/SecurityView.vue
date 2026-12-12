@@ -56,8 +56,7 @@ import client from '../api/client'
 import { useAuthStore } from '../stores/auth'
 import { useI18n } from '../composables/i18n'
 interface Session { id: string; method: string; client_label: string; created_at: number; last_seen_at: number; current: boolean; revoked_at: number | null }
-const auth = useAuthStore(), router = useRouter(), { locale } = useI18n()
-const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
+const auth = useAuthStore(), router = useRouter(), { text } = useI18n()
 const busy = ref(false), error = ref(''), message = ref('')
 const mfa = ref({ enabled: false, pending: false, recovery_codes_remaining: 0 })
 const sessions = ref<Session[]>([]), pending = ref<{ secret: string; otpauth_uri: string } | null>(null), recoveryCodes = ref<string[]>([])

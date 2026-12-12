@@ -2,8 +2,8 @@
   <div>
     <div class="page-header flex-between">
       <div>
-        <h2>{{ t('page.clients.title') }}</h2>
-        <p class="text-sm text-muted" style="margin-top:0.25rem">{{ t('page.clients.desc') }}</p>
+        <h2>{{ text('WireGuard 客户端', 'WireGuard clients') }}</h2>
+        <p class="text-sm text-muted" style="margin-top:0.25rem">{{ text('管理独立客户端。受管设备请在设备页编辑。', 'Manage standalone clients. Edit managed devices on the Devices page.') }}</p>
       </div>
       <div class="flex-center gap-3">
         <button class="btn-secondary btn-sm" @click="syncConfig">Sync Config</button>
@@ -14,7 +14,7 @@
     <div v-if="store.loading" class="loading-center"><div class="spinner"></div></div>
 
     <div
-      v-else-if="store.peers.length === 0"
+      v-else-if="clients.length === 0"
       class="empty-state"
     >
       <span class="empty-icon">+</span>
@@ -22,7 +22,7 @@
     </div>
 
     <div v-else class="peer-grid">
-      <article v-for="peer in store.peers" :key="peer.id" class="card peer-card">
+      <article v-for="peer in clients" :key="peer.id" class="card peer-card">
         <div class="peer-card-top">
           <div class="peer-info">
             <h3 class="peer-name">
@@ -137,13 +137,14 @@
 
 <script setup lang="ts">
 import { useI18n } from '../composables/i18n'
-const { t } = useI18n()
-import { ref, onMounted } from 'vue'
+const { text } = useI18n()
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useWireGuardStore } from '../stores/wireguard'
 import type { WireGuardPeer } from '../types'
 import client from '../api/client'
 
 const store = useWireGuardStore()
+const clients = computed(() => store.peers.filter(peer => !peer.host_id))
 const showCreate = ref(false)
 const editTarget = ref<WireGuardPeer | null>(null)
 const deleteTarget = ref<WireGuardPeer | null>(null)
@@ -155,6 +156,7 @@ const form = ref({ name: '', address: '', dns: '10.59.32.1', persistent_keepaliv
 const editForm = ref({ name: '', dns: '', persistent_keepalive: 25, quota_gb: 0, allowed_ips: '', notes: '' })
 
 onMounted(() => store.fetchPeers())
+onBeforeUnmount(closeQr)
 
 async function doCreate() {
   const { quota_gb, ...rest } = form.value
@@ -211,7 +213,10 @@ async function doDelete() {
 function showQr(peer: WireGuardPeer) {
   qrPeer.value = peer
   qrSrc.value = ''
-  store.fetchQR(peer.id).then(url => { qrSrc.value = url })
+  store.fetchQR(peer.id).then(url => {
+    if (qrPeer.value?.id === peer.id) qrSrc.value = url
+    else URL.revokeObjectURL(url)
+  })
 }
 function closeQr() {
   if (qrSrc.value) { window.URL.revokeObjectURL(qrSrc.value); qrSrc.value = '' }

@@ -52,14 +52,10 @@ int sb_agent_config_options_from_json(const sbj *value,
                                       const sb_agent_config_options *defaults,
                                       sb_agent_config_options *out, sb_err *err);
 
-/* Loads persisted settings, returning the supplied defaults when the file does
- * not exist. Same *out contract as from_json. */
+/* Imports legacy UI settings, returning the supplied defaults when the file
+ * does not exist. New edits are persisted by sb_agent_sync. */
 int sb_agent_config_options_load(const char *path, const sb_agent_config_options *defaults,
                                  sb_agent_config_options *out, sb_err *err);
-
-/* Persists a complete settings object using an atomic replacement. */
-int sb_agent_config_options_save(const char *path, const sb_agent_config_options *options,
-                                 sb_err *err);
 
 #ifdef __cplusplus
 }

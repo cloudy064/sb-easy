@@ -52,14 +52,14 @@ flowchart TD
   Windows --> Core
 ```
 
-当前原生服务代码以 `c/`、`windows/` 为准；`cpp/`、Rust `backend/` 和 `agent/` 是历史参考，不应将其未实现项或旧 bug 直接算到当前版本。参见 [C 开发约定](../c/CONVENTIONS.md)。
+当前原生服务代码以 `c/`、`windows/` 为准；旧 C++ 和 Rust 实现可在 Git 历史中查阅。参见 [C 开发约定](../c/CONVENTIONS.md)。
 
 | 能力 | 已核实状态 | 代码 / 文档证据 |
 | --- | --- | --- |
 | 多主机、配置模板、QuickJS | 已有 managed/full 配置、脚本测试和结果来源；不能列为缺失 | [config_renderer.c](../c/src/config_renderer.c)、[script_engine.c](../c/src/script_engine.c)、[ProfilesView.vue](../frontend/src/views/ProfilesView.vue) |
 | 设备注册与撤销 | 一次性注册、每设备 token、主机禁用和 token 轮换已有 | [http_routes_hosts.c:806](../c/src/http_routes_hosts.c#L806)、[注册接口](../c/src/http_routes_hosts.c#L907) |
-| 中心观测 | WebSocket 流量/连接/日志、代理组切换、配置漂移、命令 API 已有 | [clash_websocket.c](../c/src/clash_websocket.c)、[MonitorView.vue](../frontend/src/views/MonitorView.vue)、[命令接口](../c/src/http_routes_hosts.c#L633) |
-| WireGuard 用户管理 | Peer、二维码、握手/流量、配额、到期、主机网络已有；这不是代理协议账号的跨节点配额体系 | [wireguard.c](../c/src/wireguard.c)、[ClientsView.vue](../frontend/src/views/ClientsView.vue) |
+| 中心观测 | WebSocket 流量/连接/日志、代理组切换、配置漂移、命令 API 已有 | [clash_websocket.c](../c/src/clash_websocket.c)、[DeviceDetailView.vue](../frontend/src/views/DeviceDetailView.vue)、[命令接口](../c/src/http_routes_hosts.c#L633) |
+| WireGuard 用户管理 | Peer、二维码、握手/流量、配额、到期、主机网络已有；这不是代理协议账号的跨节点配额体系 | [wireguard.c](https://github.com/cloudy064/sb-easy/blob/d1878796e7035387d231d2ce42b6fb4b1a56d528/c/src/wireguard.c)、[ClientsView.vue](https://github.com/cloudy064/sb-easy/blob/d1878796e7035387d231d2ce42b6fb4b1a56d528/frontend/src/views/ClientsView.vue) |
 | 基础平台管理 | admin/viewer、审计、备份/恢复、中英文、深色模式已有 | [http_routes_admin.c](../c/src/http_routes_admin.c)、[UsersView.vue](../frontend/src/views/UsersView.vue) |
 | 配置候选与回滚 | Android 和 Windows 均有校验、候选/当前配置、失败保留或恢复；不是应用二进制升级回滚 | [AtomicConfigStore.kt](../android/core/src/main/java/io/sbeasy/android/core/AtomicConfigStore.kt)、[controller.c:410](../windows/service/controller.c#L410) |
 | Android 网络可靠性 | Always-on 声明、sticky 服务、切网防抖、reset/重建、watchdog 已有；真机覆盖仍应单独验收 | [Manifest:65](../android/app/src/main/AndroidManifest.xml#L65)、[SbEasyVpnService.kt:107](../android/libbox-bridge/src/main/java/io/sbeasy/android/libbox/SbEasyVpnService.kt#L107)、[恢复逻辑](../android/libbox-bridge/src/main/java/io/sbeasy/android/libbox/SbEasyVpnService.kt#L324) |
@@ -164,9 +164,9 @@ P0 表示面向更广泛用户发布前的门槛；P1 表示当前核心体验�
 | P1 | 内核与发布版本分散，缺完整自更新流程 | 建立统一 release manifest、平台/架构/应用/内核/协议版本矩阵；先做更新提醒与可信下载，再做签名验证、配置迁移、灰度及二进制回滚 | 四处 1.13.12 固定版本；MSI 升级能力不等于应用内更新器；上游 1.14 迁移说明 |
 | P2 | 中心下发不等于本地偏好同步；自定义组/节点选择/本地订阅各端独立保存 | 可加密导入导出、本地配置漫游、冲突提示和按端排除；不能覆盖设备专属路由与凭据 | [LocalRoutingStore.kt](../android/core/src/main/java/io/sbeasy/android/core/LocalRoutingStore.kt)、[subscriptions.c:75](../windows/service/subscriptions.c#L75)；Karing/FlClash |
 | P2 | 插件是固定可信目录下载器，已有 SHA256 校验，但不具备完整升级/撤销体系 | 签名目录、版本/宿主兼容范围、原位升级/回滚/撤销；进一步隔离高权限 worker。现状不应描述成“完全没有校验”或已证实提权漏洞 | [extension_store.c:10](../windows/service/extension_store.c#L10)、[已存在目录拒绝](../windows/service/extension_store.c#L89)、[extension_process.c:37](../windows/service/extension_process.c#L37) |
-| P2 | 历史统计、告警和运维集成不足；已有实时监控和部分本机历史统计 | Prometheus、节点/设备失联与同步失败告警、统计保留/采样精度说明；中心展示各端当前版本、最近成功配置与失败原因 | [MonitorView.vue](../frontend/src/views/MonitorView.vue)、[DeviceDetailView.vue](../frontend/src/views/DeviceDetailView.vue)；wg-easy/管理面板 |
+| P2 | 历史统计、告警和运维集成不足；已有实时监控和部分本机历史统计 | Prometheus、节点/设备失联与同步失败告警、统计保留/采样精度说明；中心展示各端当前版本、最近成功配置与失败原因 | [DeviceDetailView.vue](../frontend/src/views/DeviceDetailView.vue)；wg-easy/管理面板 |
 | P2，定位相关 | Apple/普通 Linux 桌面覆盖空白 | 短期优先评估可撤销的兼容订阅/配置导出与一键导入现有客户端；不导出中心管理员或 Agent 控制面凭据。按需求再决定自研原生客户端 | sing-box 官方、Karing/Hiddify/Clash Mi/Stash 平台覆盖 |
-| P2，定位相关 | 若面向共享代理运营，缺独立代理用户的跨节点配额/到期/设备限制/领取页 | 将代理账号与 WG Peer 分开建模；用户自助订阅、额度重置、失效与设备撤销。若只面向自用/团队，不必引入计费体系 | 当前 [WG 配额实现](../c/src/wireguard.c)；3x-ui/Marzban/S-UI/Hiddify Manager |
+| P2，定位相关 | 若面向共享代理运营，缺独立代理用户的跨节点配额/到期/设备限制/领取页 | 将代理账号与 WG Peer 分开建模；用户自助订阅、额度重置、失效与设备撤销。若只面向自用/团队，不必引入计费体系 | 当时的 [WG 配额实现](https://github.com/cloudy064/sb-easy/blob/d1878796e7035387d231d2ce42b6fb4b1a56d528/c/src/wireguard.c)；3x-ui/Marzban/S-UI/Hiddify Manager |
 
 另有明确未完成入口：`POST /api/system/migrate/wg-easy` 返回 `not_implemented`，不能宣传一键迁移已支持。见 [http_routes_admin.c:234](../c/src/http_routes_admin.c#L234)。
 

@@ -189,9 +189,12 @@ TEST(http_scopes_filter_hosts_and_deny_global_secrets_and_controller_fallback) {
     CHECK(!strstr(r.body, f.other_id)); CHECK(!strstr(r.body, "remote-secret")); CHECK(!strstr(r.body, "agent_token"));
     for (size_t i = 0; i < sbj_arr_len(r.json); ++i) CHECK(!sbj_get_bool(sbj_get(sbj_arr_at(r.json, i), "access"), "operate", true));
     sb_test_response_free(&r);
-    const char *blocked[] = {"/api/settings", "/api/proxies", "/api/subscriptions", "/api/users", "/api/device-groups", "/api/system/status", "/api/system/logs", "/api/config", "/api/profiles"};
+    const char *blocked[] = {"/api/settings", "/api/proxies", "/api/subscriptions", "/api/users",
+        "/api/device-groups", "/api/system/status", "/api/system/dashboard", "/api/system/logs",
+        "/api/config", "/api/profiles"};
     for (size_t i = 0; i < sizeof blocked / sizeof blocked[0]; ++i)
         expect_status(&t, "GET", blocked[i], NULL, viewer, 403);
+    expect_status(&t, "GET", "/api/system/dashboard", NULL, operator_token, 403);
     expect_status(&t, "GET", "/api/system/status", NULL, "", 401);
     char *path = sb_asprintf("/api/hosts/%s", f.other_id);
     expect_status(&t, "GET", path, NULL, viewer, 403); free(path);

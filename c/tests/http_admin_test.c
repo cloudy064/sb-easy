@@ -260,6 +260,81 @@ TEST(health_and_protected_system_routes) {
     sb_test_server_stop(&t);
 }
 
+TEST(dashboard_reports_counts_and_bounded_public_previews) {
+    sb_test_server t;
+    sb_test_response r = {0};
+    REQUIRE(sb_test_server_start(&t) == 0);
+    call(&t, &r, "GET", "/api/system/dashboard", NULL, NO_AUTH);
+    CHECK_EQ_INT(r.status, 401);
+    call(&t, &r, "GET", "/api/system/dashboard", NULL, ADMIN);
+    REQUIRE(r.status == 200);
+    CHECK_STR(str_of(r.json, "version"), SB_EASY_VERSION);
+    CHECK_EQ_INT(sbj_get_int(r.json, "node_count", -1), 0);
+    CHECK_EQ_INT(sbj_get_int(r.json, "protocol_count", -1), 0);
+    CHECK_EQ_INT(sbj_get_int(r.json, "subscription_count", -1), 0);
+    CHECK_EQ_INT(sbj_get_int(r.json, "enabled_subscription_count", -1), 0);
+    CHECK(sbj_is_array(sbj_get(r.json, "fastest_nodes")));
+    CHECK_EQ_INT(sbj_arr_len(sbj_get(r.json, "fastest_nodes")), 0);
+
+    CHECK_EQ_INT(sbj_get_int(r.json, "device_count", -1), 1);
+    CHECK_EQ_INT(sbj_get_int(r.json, "online_device_count", -1), 1);
+    sb_err err = {0};
+    REQUIRE(sb_database_execute(sb_store_database(t.store),
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<10) "
+        "INSERT INTO hosts(id,name,agent_token,capabilities,last_seen) SELECT 'h'||i,'Host '||i,"
+        "'private-'||i,'{\"platform\":\"android\",\"install_id\":\"private-device\"}',"
+        "datetime('now','-'||(i*20)||' seconds') FROM ids;"
+        "INSERT INTO subscriptions (id,name,url,enabled) VALUES "
+        "('s1','one','private-url-1',1),('s2','two','private-url-2',0);"
+        "WITH sample(id,tag,type,latency) AS (VALUES "
+        "('a','a','socks',12),('b','b','http',12),('c','c','http',12),"
+        "('d','d'||char(0)||'tag','http',0),('e','e','socks',10.5),"
+        "('f','f','socks',18),('g','g','socks',60),('h','h','socks',17),"
+        "('i','i','socks',19),('j','j','trojan',NULL)) "
+        "INSERT INTO proxy_nodes(id,tag,node_type,enabled,server,server_port,fingerprint,latency) "
+        "SELECT id,tag,type,id<>'a','private-server',80,id,latency FROM sample", &err) == 0);
+    call(&t, &r, "GET", "/api/system/dashboard", NULL, ADMIN);
+    REQUIRE(r.status == 200);
+    CHECK_EQ_INT(sbj_obj_len(r.json), 10);
+    CHECK_EQ_INT(sbj_get_int(r.json, "node_count", -1), 10);
+    CHECK_EQ_INT(sbj_get_int(r.json, "protocol_count", -1), 3);
+    CHECK_EQ_INT(sbj_get_int(r.json, "subscription_count", -1), 2);
+    CHECK_EQ_INT(sbj_get_int(r.json, "enabled_subscription_count", -1), 1);
+    CHECK(!strstr(r.body, "private-"));
+    const sbj *nodes = sbj_get(r.json, "fastest_nodes");
+    const char *ids[] = {"d", "e", "b", "c", "a", "h", "f", "i"};
+    REQUIRE(sbj_arr_len(nodes) == 8);
+    for (size_t i = 0; i < 8; ++i) {
+        const sbj *node = sbj_arr_at(nodes, i);
+        CHECK_EQ_INT(sbj_obj_len(node), 4);
+        CHECK_STR(str_of(node, "id"), ids[i]);
+        CHECK(sbj_has(node, "tag") && sbj_has(node, "node_type") && sbj_has(node, "latency"));
+    }
+    CHECK(sbj_get_double(sbj_arr_at(nodes, 1), "latency", -1) == 10.5);
+    const sbj *tag = sbj_get(sbj_arr_at(nodes, 0), "tag");
+    CHECK(sbj_is_string(tag) && tag->v.str.len == 5 && memcmp(tag->v.str.ptr, "d\0tag", 5) == 0);
+    REQUIRE(sb_database_execute(sb_store_database(t.store),
+        "UPDATE proxy_nodes SET latency=200 WHERE id='g';"
+        "UPDATE proxy_nodes SET latency=500 WHERE id='i';"
+        "UPDATE proxy_nodes SET last_latency_test=datetime('now') WHERE id='j';", &err) == 0);
+    call(&t, &r, "GET", "/api/system/dashboard", NULL, ADMIN);
+    REQUIRE(r.status == 200);
+    CHECK_EQ_INT(sbj_get_int(r.json, "device_count", -1), 11);
+    CHECK_EQ_INT(sbj_get_int(r.json, "online_device_count", -1), 3);
+    const sbj *devices = sbj_get(r.json, "recent_devices");
+    REQUIRE(sbj_arr_len(devices) == 8);
+    CHECK_STR(str_of(sbj_arr_at(devices, 0), "platform"), "android");
+    CHECK_STR(str_of(sbj_arr_at(devices, 7), "id"), "h8");
+    CHECK(sbj_get_bool(sbj_arr_at(devices, 1), "online", false));
+    CHECK(!sbj_get_bool(sbj_arr_at(devices, 2), "online", true));
+    CHECK(!strstr(r.body, "private-"));
+    sbj *expected = sbj_parse_cstr("{\"fast\":7,\"normal\":1,\"high\":1,\"dead\":1,\"untested\":0}");
+    CHECK(sbj_equal(expected, sbj_get(r.json, "latency")));
+    sbj_free(expected);
+    sb_test_response_free(&r);
+    sb_test_server_stop(&t);
+}
+
 /* ======================================================================
  * /api/auth/...
  * ====================================================================== */

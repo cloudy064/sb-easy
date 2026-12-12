@@ -16,12 +16,6 @@
 
 static const char default_delay_url[] = "https://www.gstatic.com/generate_204";
 
-static sbj *success_body(void) {
-    sbj *body = sbj_object();
-    sbj_set_bool(body, "success", true);
-    return body;
-}
-
 /* trim(request->getParameter(name)); malloc'd, never NULL. */
 static char *trimmed_query_param(const sb_http_req *req, const char *name) {
     char *raw = sb_req_query_param(req, name);
@@ -34,13 +28,6 @@ static char *trimmed_query_param(const sb_http_req *req, const char *name) {
 static char *query_param_or_empty(const sb_http_req *req, const char *name) {
     char *raw = sb_req_query_param(req, name);
     return raw ? raw : sb_strdup("");
-}
-
-/* A parser exception that C++ lets escape is an nlohmann json::exception,
- * which handle_response() turns into 400 "Invalid JSON request: <what>". */
-static int parser_failure(sb_err *err) {
-    if (err && strncmp(err->msg, "[json.exception.", 16) == 0) err->code = SB_ERR_BAD_JSON;
-    return -1;
 }
 
 /* ---- Clash targets (resolve_clash_target / request_clash / call_clash) ---- */
@@ -194,7 +181,7 @@ static int h_clash_proxy_put(sb_http_req *req, sb_http_resp *resp, sb_err *err) 
     sb_clash_response_free(&response);
     if (status < 200 || status >= 300)
         return sb_fail(err, SB_ERR_VALIDATION, "sing-box returned HTTP %d", status);
-    sb_resp_json(resp, 200, success_body());
+    sb_resp_success(resp);
     return 0;
 }
 
@@ -259,12 +246,6 @@ static int h_clash_close_connection(sb_http_req *req, sb_http_resp *resp, sb_err
 }
 
 /* ---- /api/proxy/nodes ----------------------------------------------------- */
-
-static sbj *strvec_json(const sb_strvec *values) {
-    sbj *array = sbj_array();
-    for (size_t i = 0; i < values->len; ++i) sbj_arr_push(array, sbj_str(values->items[i]));
-    return array;
-}
 
 /* required_port(): "<field> must be an integer" / "... between 1 and 65535".
  * A number_unsigned beyond INT64_MAX wraps negative in get<int64_t>(). */
@@ -404,18 +385,15 @@ static int h_nodes_import(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
         goto done;
     }
     if (sb_parse_outbound_config(config, &parsed, err) != 0) {
-        parser_failure(err);
+        sb_http_json_failure(err);
         goto done;
     }
     if (sb_store_upsert_proxy_nodes(req->server->store, parsed.nodes.items, parsed.nodes.len, NULL, &result,
                                     err) != 0)
         goto done;
-    sbj *out = sbj_object();
+    sbj *out = sb_proxy_upsert_result_to_json(&result);
     sbj_set(out, "found", sbj_uint(parsed.nodes.len));
-    sbj_set(out, "added", sbj_uint(result.added));
-    sbj_set(out, "updated", sbj_uint(result.updated));
-    sbj_set(out, "skipped", strvec_json(&parsed.skipped));
-    sbj_set(out, "errors", strvec_json(&result.errors));
+    sbj_set(out, "skipped", sbj_strings(&parsed.skipped));
     sb_resp_json(resp, 200, out);
     rc = 0;
 done:
@@ -562,7 +540,7 @@ done:
 
 static int h_node_delete(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     if (sb_store_delete_proxy_node(req->server->store, req->params[0], err) != 0) return -1;
-    sb_resp_json(resp, 200, success_body());
+    sb_resp_success(resp);
     return 0;
 }
 
@@ -673,17 +651,6 @@ static int subscription_from_update_request(const sbj *body, sb_subscription *su
     return refresh_interval(body, sub->refresh_interval, &sub->refresh_interval, err);
 }
 
-/* fetch_subscription(): download, parse, upsert the nodes under the
- * subscription and record the fetch metadata. Download failures become
- * ValidationError "Failed to fetch subscription: <reason>". */
-static int fetch_subscription(sb_http_server *srv, const sb_subscription *sub, sb_subscription_fetch_result *result,
-                              sb_err *err) {
-    int rc = sb_subscription_service_fetch(srv->subscriptions, sub->id, result, err);
-    if (rc != 0 && err && err->code == SB_ERR_GENERIC && sb_starts_with(err->msg, "[json.exception."))
-        return parser_failure(err);
-    return rc;
-}
-
 static int h_subscriptions_list(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_subscription_vec subs = {0};
     if (sb_store_list_subscriptions(req->server->store, &subs, err) != 0) return -1;
@@ -729,11 +696,11 @@ static int h_subscriptions_fetch_all(sb_http_req *req, sb_http_resp *resp, sb_er
         sbj *entry = sbj_object();
         sbj_set_str(entry, "id", sub->id);
         sbj_set(entry, "name", sbj_strn(sub->name, sub->name_len));
-        if (fetch_subscription(srv, sub, &result, &fetch_err) == 0) {
+        if (sb_subscription_service_fetch(srv->subscriptions, sub->id, &result, &fetch_err) == 0) {
             sbj_set(entry, "added", sbj_uint(result.added));
             sbj_set(entry, "updated", sbj_uint(result.updated));
             sbj_set(entry, "found", sbj_uint(result.found));
-            sbj_set(entry, "errors", strvec_json(&result.errors));
+            sbj_set(entry, "errors", sbj_strings(&result.errors));
         } else {
             sbj_set_str(entry, "error", fetch_err.msg);
         }
@@ -778,21 +745,17 @@ done:
 
 static int h_subscription_delete(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     if (sb_store_delete_subscription(req->server->store, req->params[0], err) != 0) return -1;
-    sb_resp_json(resp, 200, success_body());
+    sb_resp_success(resp);
     return 0;
 }
 
 static int h_subscription_fetch(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
-    sb_subscription sub;
-    sb_subscription_init(&sub);
     sb_subscription_fetch_result result;
     sb_subscription_fetch_result_init(&result);
-    int rc = require_subscription(req->server, req->params[0], &sub, err);
-    if (rc == 0) rc = fetch_subscription(req->server, &sub, &result, err);
+    int rc = sb_subscription_service_fetch(req->server->subscriptions, req->params[0], &result, err);
     if (rc == 0) sb_resp_json(resp, 200, sb_subscription_fetch_result_to_json(&result));
     sb_subscription_fetch_result_free(&result);
-    sb_subscription_free(&sub);
-    return rc;
+    return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
 /* ---- registration ------------------------------------------------------- */

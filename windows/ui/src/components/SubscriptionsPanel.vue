@@ -44,6 +44,6 @@ const reasons: Record<string, string> = {
         <div v-if="removing === sub.id" class="subscription-confirm"><p>删除本机订阅及其节点？正在使用的节点需先切换到其他出口。</p><button class="text-button" :disabled="disabled" @click="emit('remove', sub.id); removing = ''">确认删除</button><button class="text-button" @click="removing = ''">取消</button></div>
       </article>
     </div>
-    <p v-if="!summary?.local.length" class="collection-note">还没有本机订阅。添加后可在“连接”页面选择节点；首次导入即可使用独立模式。</p>
+    <p v-if="!summary?.local.length" class="collection-note">首次导入即可使用独立模式，添加后可到“连接概览”选择节点。</p>
   </section>
 </template>

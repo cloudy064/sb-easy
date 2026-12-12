@@ -1,231 +1,217 @@
+import NetworkExtension
 import SwiftUI
 
 @main struct SBEasyApp: App {
     @StateObject private var model = VPNController()
+    @Environment(\.scenePhase) private var phase
+
     var body: some Scene {
         WindowGroup {
             Dashboard(model: model)
-                .onOpenURL { url in NotificationCenter.default.post(name: .enrollmentLink, object: url.absoluteString) }
+                .tint(Brand.blue)
+                .onAppear { model.setForeground(phase == .active) }
+                .onChange(of: phase) { model.setForeground($0 == .active) }
+                #if os(macOS)
+                .frame(minWidth: 470, minHeight: 560)
+                #endif
         }
     }
 }
-extension Notification.Name { static let enrollmentLink = Notification.Name("io.sbeasy.enrollment") }
 
+private enum Page: Hashable { case home, nodes, profiles }
+private struct ImportRequest: Identifiable {
+    let id = UUID()
+    var link = ""
+}
+
+@MainActor
 struct Dashboard: View {
     @ObservedObject var model: VPNController
-    @State private var importSheet = false
-    @State private var preferencesSheet = false
-    @State private var removeConfirmation = false
-    @State private var enrollment = ""
+    @State private var page = Page.home
+    @State private var request: ImportRequest?
+
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(model.statusText).font(.title2.bold())
-                            Text(model.selected?.name ?? "添加管理配置或独立订阅").foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(model.active ? "断开" : "连接") { model.active ? model.disconnect() : model.connect() }
-                            .disabled(model.busy || model.selected == nil || model.status == .disconnecting)
-                    }
-                    if model.rollback { Text("更新未通过，当前使用上次成功配置").foregroundStyle(.orange) }
-                    if let live = model.live {
-                        if live.traffic_available {
-                            HStack {
-                                Label(ByteCountFormatter.string(fromByteCount: live.upload_total, countStyle: .binary), systemImage: "arrow.up")
-                                Spacer()
-                                Label(ByteCountFormatter.string(fromByteCount: live.download_total, countStyle: .binary), systemImage: "arrow.down")
-                            }
-                        }
-                        Text("活动连接 \(live.connections) · 内存 \(ByteCountFormatter.string(fromByteCount: live.memory_bytes, countStyle: .memory))")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else if model.status == .connected { Text("正在读取实时状态…").foregroundStyle(.secondary) }
-                    if model.busy { ProgressView() }
-                    if let error = model.error { Text(error).foregroundStyle(.red) }
-                }
-                Section("配置") {
-                    ForEach(model.state.profiles) { profile in
-                        Button { model.selectProfile(profile.id) } label: {
-                            HStack {
-                                Image(systemName: profile.id == model.state.selectedID ? "checkmark.circle.fill" : "circle")
-                                Text(profile.name); Spacer(); Text(profile.mode == .managed ? "管理模式" : "独立模式").foregroundStyle(.secondary)
-                            }
-                        }.disabled(model.active || model.busy)
-                    }
-                    Button { importSheet = true } label: { Label("添加配置或订阅", systemImage: "plus") }.disabled(model.busy)
-                    if model.selected != nil {
-                        Button { model.refresh() } label: { Label("刷新配置与订阅", systemImage: "arrow.clockwise") }.disabled(model.busy)
-                        Button { preferencesSheet = true } label: { Label("本地默认节点与域名分组", systemImage: "point.3.connected.trianglepath.dotted") }.disabled(model.active || model.busy)
-                        Button("删除当前配置", role: .destructive) { removeConfirmation = true }.disabled(model.active || model.busy)
-                    }
-                }
-                if let groups = model.live?.groups {
-                    ForEach(groups) { group in
-                        Section(group.tag) {
-                            ForEach(group.items) { item in
-                                Button { model.select(group: group.tag, target: item.tag) } label: {
-                                    HStack {
-                                        Image(systemName: group.selected == item.tag ? "checkmark.circle.fill" : "circle")
-                                        Text(item.tag); Spacer()
-                                        if let delay = item.delay_ms, delay > 0 { Text("\(delay) ms").foregroundStyle(.secondary) }
-                                    }
-                                }.disabled(!group.selectable || model.busy)
-                            }
-                            Button("测量此组延迟") { model.probe(group.tag) }.disabled(model.busy)
-                        }
-                    }
+        TabView(selection: $page) {
+            Screen(model: model, title: "sb-easy", symbol: nil) {
+                ConnectionCard(model: model, add: add)
+                if let live = model.live {
+                    TrafficPanel(live: live)
+                } else if model.status == .connected {
+                    ProgressView("正在读取实时状态…")
                 }
                 if let profile = model.selected {
-                    if profile.mode == .managed {
-                        Section("配置同步") {
-                            Text(profile.configSync?.conflict == true ? "服务器与本机修改冲突，待提交修改已保留" : profile.configSync?.pendingPolicy != nil ? "修改待同步到服务器" : "配置由服务器保存，未修改字段继承默认配置")
-                            if let error = profile.configSyncError { Text(error).foregroundStyle(.orange) }
-                            if let sync = profile.configSync, sync.conflict {
-                                DisclosureGroup("核对服务器版本") { Text(sync.remote ?? "").font(.caption) }
-                                Button("保留本机修改并重试") {
-                                    model.run { try await Repository.shared.resolveConfig(profileID: profile.id, expectedRevision: profile.revision, keepLocal: true) }
-                                }.disabled(model.busy)
-                                Button("采用服务器版本") {
-                                    model.run { try await Repository.shared.resolveConfig(profileID: profile.id, expectedRevision: profile.revision, keepLocal: false) }
-                                }.disabled(model.busy)
-                            }
-                        }
-                    }
-                    Section("订阅") {
-                        ForEach(profile.subscriptions) { subscription in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(subscription.name).font(.headline)
-                                Text("\(subscription.report.imported) 个节点 · 跳过 \(subscription.report.skipped) 项").font(.caption)
-                                if let warnings = subscription.report.warnings, !warnings.isEmpty {
-                                    DisclosureGroup("未导入条目") { ForEach(Array(warnings.enumerated()), id: \.offset) { entry in Text(entry.element).font(.caption) } }
-                                }
-                                if let success = subscription.lastSuccess { Text("更新于 \(success.formatted())").font(.caption).foregroundStyle(.secondary) }
-                                if let error = subscription.lastError { Text(error).foregroundStyle(.orange) }
-                                if subscription.remote {
-                                    Picker("自动刷新", selection: Binding(get: { subscription.refreshMinutes }, set: { minutes in
-                                        model.run { try await Repository.shared.refreshInterval(profileID: profile.id, subscriptionID: subscription.id, minutes: minutes) }
-                                    })) { Text("关闭").tag(0); Text("每小时").tag(60); Text("每六小时").tag(360); Text("每天").tag(1440) }.disabled(model.busy)
-                                }
-                                if subscription.metadata.available {
-                                    if let used = subscription.metadata.used_bytes {
-                                        Text("已用 \(ByteCountFormatter.string(fromByteCount: Int64(used), countStyle: .binary))").font(.caption)
-                                    }
-                                    if let remaining = subscription.metadata.remaining_bytes { Text("剩余 \(ByteCountFormatter.string(fromByteCount: Int64(remaining), countStyle: .binary))").font(.caption) }
-                                    if let expires = subscription.metadata.expires_at, expires > 0 {
-                                        Text("到期 \(Date(timeIntervalSince1970: expires).formatted(date: .abbreviated, time: .omitted))").font(.caption)
-                                        if expires <= Date().timeIntervalSince1970 { Text("订阅已到期").foregroundStyle(.orange) }
-                                    }
-                                    if subscription.metadata.quota_exhausted == true { Text("订阅流量已耗尽").foregroundStyle(.orange) }
-                                } else { Text("服务未提供流量与到期信息").font(.caption).foregroundStyle(.secondary) }
-                                Button("移除此订阅", role: .destructive) {
-                                    model.run { try await Repository.shared.removeSubscription(profileID: profile.id, subscriptionID: subscription.id) }
-                                }.disabled(model.active || model.busy)
-                            }
-                        }
-                    }
+                    shortcuts(profile)
+                } else {
+                    Text("使用管理端的注册链接，或导入自己的 HTTPS 订阅和离线节点。")
+                        .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("sb-easy")
-            .sheet(isPresented: $importSheet) { ImportView(model: model, enrollment: enrollment) }
-            .sheet(isPresented: $preferencesSheet) { PreferencesView(model: model) }
-            .confirmationDialog("删除当前配置和本机凭据？", isPresented: $removeConfirmation) {
-                Button("删除配置", role: .destructive) { model.removeProfile() }
+            .tabItem { Label("首页", systemImage: "house") }.tag(Page.home)
+
+            Screen(model: model, title: "节点", symbol: "network") {
+                Nodes(model: model)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .enrollmentLink)) { event in
-                if let raw = event.object as? String { enrollment = raw; importSheet = true }
+            .tabItem { Label("节点", systemImage: "network") }.tag(Page.nodes)
+
+            Screen(model: model, title: "配置", symbol: "slider.horizontal.3") {
+                Profiles(model: model, add: add)
+            }
+            .tabItem { Label("配置", systemImage: "slider.horizontal.3") }.tag(Page.profiles)
+        }
+        .onOpenURL { url in request = ImportRequest(link: url.absoluteString) }
+        .sheet(item: $request) { input in ImportView(model: model, enrollment: input.link) }
+    }
+
+    private func add() { request = ImportRequest() }
+
+    private func shortcuts(_ profile: Profile) -> some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("常用操作").font(.headline)
+                Spacer()
+                Button(action: model.refresh) {
+                    Label("刷新配置", systemImage: "arrow.clockwise").font(.subheadline)
+                }.disabled(model.busy)
+            }
+            Button { page = .nodes } label: {
+                Shortcut(title: "切换节点与测速", icon: "network",
+                         detail: model.live.map { "\($0.groups.count) 个策略组" } ?? "连接后可查看节点和延迟")
+            }
+            Button { page = .profiles } label: {
+                Shortcut(title: "配置与订阅", icon: "square.stack.3d.up",
+                         detail: "\(profile.modeTitle) · \(profile.subscriptions.count) 个订阅")
             }
         }
+        .buttonStyle(.plain)
     }
 }
 
-struct ImportView: View {
-    @Environment(\.dismiss) private var dismiss
+@MainActor
+private struct Screen<Content: View>: View {
     @ObservedObject var model: VPNController
-    var enrollment: String
-    @State private var kind = 0
-    @State private var name = ""
-    @State private var content = ""
-    @State private var addToCurrent = false
+    let title: String
+    let symbol: String?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Picker("导入方式", selection: $kind) {
-                    Text("注册链接").tag(0); Text("HTTPS 订阅").tag(1); Text("离线订阅").tag(2)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    if let symbol {
+                        Image(systemName: symbol).foregroundStyle(Brand.blue).font(.title2)
+                    } else { BrandMark() }
+                    Text(title).font(.title.bold()).foregroundStyle(scheme == .dark ? Color.white : Brand.ink)
+                    Spacer()
+                    if model.busy { ProgressView().accessibilityLabel("操作中") }
                 }
-                TextField("名称", text: $name)
-                #if os(tvOS)
-                TextField(kind == 0 ? "sbeasy://enroll…" : "订阅地址或内容", text: $content)
-                #else
-                TextEditor(text: $content).frame(minHeight: 160).font(.body.monospaced())
-                #endif
-                if kind != 0 && model.selected != nil { Toggle("添加到当前配置", isOn: $addToCurrent) }
-                Text(kind == 0 ? "由管理端生成一次性注册链接。" : "支持 URI、Clash YAML 与 sing-box JSON；只导入代理节点。远程订阅每六小时刷新，VPN 运行时由扩展检查。")
-                    .foregroundStyle(.secondary)
-                Button("导入") {
-                    let value = content.trimmingCharacters(in: .whitespacesAndNewlines)
-                    model.run {
-                        if kind == 0 { try await Repository.shared.enroll(value, name: name) }
-                        else if addToCurrent, let id = model.selected?.id {
-                            try await Repository.shared.addSubscription(profileID: id, name: name, content: value, remote: kind == 1)
-                        } else { try await Repository.shared.createIndependent(name: name, content: value, remote: kind == 1) }
-                        dismiss()
-                    }
-                }.disabled(content.isEmpty || model.busy || (addToCurrent && model.active))
-                if model.busy { ProgressView() }
-                if let error = model.error { Text(error).foregroundStyle(.red) }
-            }.navigationTitle("添加配置").toolbar { Button("关闭") { dismiss() } }
-            .onAppear { if !enrollment.isEmpty { content = enrollment; kind = 0 } }
+                if model.rollback {
+                    Label("更新未通过，正在使用上次成功的配置。", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
+                if let error = model.error {
+                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                }
+                content()
+            }
+            .padding(20)
+            .frame(maxWidth: 780)
+            .frame(maxWidth: .infinity)
         }
+        .background(scheme == .dark ? Brand.ink : Brand.mist)
     }
 }
 
-struct PreferencesView: View {
-    @Environment(\.dismiss) private var dismiss
+@MainActor
+private struct ConnectionCard: View {
     @ObservedObject var model: VPNController
-    @State private var preferences = Preferences()
-    @State private var nodes: [String] = []
-    @State private var groupName = ""
-    @State private var domains = ""
-    @State private var target = ""
+    let add: () -> Void
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Picker("默认节点", selection: Binding(get: { preferences.selected_tag ?? "" }, set: { preferences.selected_tag = $0.isEmpty ? nil : $0 })) {
-                    Text("跟随策略组").tag("")
-                    ForEach(nodes, id: \.self) { Text($0).tag($0) }
-                }
-                Section("本地域名分组") {
-                    ForEach(preferences.local_groups) { group in
-                        VStack(alignment: .leading) {
-                            Text(group.name); Text(group.domains.joined(separator: ", ")).font(.caption)
-                            Text(group.outbound).font(.caption).foregroundStyle(.secondary)
-                            Button("删除分组", role: .destructive) { preferences.local_groups.removeAll { $0.id == group.id } }
-                        }
-                    }
-                    TextField("分组名称", text: $groupName)
-                    TextField("域名，以逗号分隔", text: $domains)
-                    Picker("分组节点", selection: $target) { Text("选择节点").tag(""); ForEach(nodes, id: \.self) { Text($0).tag($0) } }
-                    Button("添加分组") {
-                        let values = domains.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map { $0.lowercased() }
-                        preferences.local_groups.append(LocalGroup(name: groupName, domains: values, outbound: target))
-                        groupName = ""; domains = ""
-                    }.disabled(groupName.isEmpty || domains.isEmpty || target.isEmpty)
-                    Text("域名分组也用于 DNS 出口。管理端的精确地址、私有网络与保护规则保持优先。").font(.caption).foregroundStyle(.secondary)
-                }
-                Button("保存") {
-                    guard let id = model.selected?.id else { return }
-                    model.run { try await Repository.shared.preferences(preferences, profileID: id); dismiss() }
-                }.disabled(model.busy || model.active)
-                if let error = model.error { Text(error).foregroundStyle(.red) }
-            }.navigationTitle("本地设置").toolbar { Button("关闭") { dismiss() } }
-            .task {
-                guard let profile = model.selected else { return }
-                preferences = profile.preferences
-                if let (_, credentials) = try? await SecureStore.shared.profile(profile.id),
-                   let runtime = try? Core.runtime(profile, credentials: credentials) { nodes = (try? Core.outboundTags(runtime)) ?? [] }
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(model.status == .connected ? Brand.green : Color.white.opacity(0.75))
+                    .frame(width: 10, height: 10)
+                    .padding(4).background(Color.white.opacity(0.85), in: Circle())
+                    .accessibilityHidden(true)
+                Text(model.selected == nil ? "添加首个配置" : model.statusText)
+                    .font(.title.bold())
             }
+            Label(model.selected?.name ?? "还没有可用的 VPN 配置", systemImage: "shield")
+                .font(.subheadline).lineLimit(2)
+            Button(action: toggle) {
+                Label(buttonTitle, systemImage: model.selected == nil ? "plus" : "power")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .foregroundStyle(Brand.blue)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .disabled(model.busy || model.status == .disconnecting)
         }
+        .foregroundStyle(.white)
+        .padding(22)
+        .background(LinearGradient(colors: [Brand.blue, Color(red: 0.12, green: 0.23, blue: 0.78)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var buttonTitle: String {
+        if model.active { return "断开连接" }
+        return model.selected == nil ? "添加配置" : "连接 VPN"
+    }
+
+    private func toggle() {
+        if model.active { model.disconnect() }
+        else if model.selected == nil { add() }
+        else { model.connect() }
+    }
+}
+
+private struct TrafficPanel: View {
+    let live: LiveSnapshot
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 12)], alignment: .leading, spacing: 18) {
+            if live.traffic_available {
+                metric("上传", "arrow.up.circle", ByteCountFormatter.string(fromByteCount: live.upload_total, countStyle: .binary))
+                metric("下载", "arrow.down.circle", ByteCountFormatter.string(fromByteCount: live.download_total, countStyle: .binary))
+            }
+            metric("活动连接", "link", String(live.connections))
+            metric("内存", "memorychip", ByteCountFormatter.string(fromByteCount: live.memory_bytes, countStyle: .memory))
+        }
+        .panel()
+    }
+
+    private func metric(_ title: String, _ icon: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.headline).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct Shortcut: View {
+    let title: String
+    let icon: String
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.title3).foregroundStyle(Brand.blue)
+                .padding(10).background(Brand.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        }
+        .panel()
+        .contentShape(Rectangle())
     }
 }

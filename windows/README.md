@@ -131,13 +131,11 @@ This is not a completed or signed VPN release.
   distinguish response success from observed core connection/rule evidence;
   unavailable DNS or public-exit-IP observations are labeled unobserved.
 
-- Windows accepts managed WireGuard endpoints using sing-box's userspace engine,
-  preserves per-device keys/peers and the server's intranet route, and includes
-  endpoints in the node catalog without exposing keys. The center device must
-  have `capabilities.embedded_wireguard=true`; older center enrollment handlers
-  do not infer this from `platform=windows`. Enabling it on the correct host
-  causes the next config fetch to provision its own peer. No separate Windows
-  WireGuard service is needed. Unknown endpoint types remain unsupported.
+- A device with Tailscale enabled in the center receives its own Tailscale
+  endpoint and tailnet routes. Its identity is stored in the service's
+  private core directory and survives config refreshes. Local routing groups
+  preserve incoming connections from other tailnet devices and outgoing
+  traffic to the tailnet.
 
 - Service Routing supports persisted local exit choices for the default route,
   GPT/Codex, Claude, and other supported domain groups discovered in the center
@@ -197,18 +195,16 @@ This is not a completed or signed VPN release.
   active ETag commit, last-good rollback and monitoring while the GUI is closed.
 - Job Object process supervision, bounded graceful stop with forced termination
   fallback, cancellation and cleanup of private temporary configurations.
-- Packaged WebView2 UI, system light/dark theme, real service availability,
-  registration, candidate summary, connection diagnostics, close-to-tray and UI exit.
-- Desktop dashboard with overview, proxies, connections, profiles, rules, activity
-  and settings pages. Light/dark/system theme and automatic refresh preferences
-  persist locally; the bounded activity timeline stays in UI memory only.
-- Authorized `config.inspect` returns separate candidate/active display catalogs;
-  `runtime.snapshot` reads real core connections, totals, proxy groups and existing
-  delay history. The C service pins the API listener to its owned process before
-  sending the private secret. No raw config, proxy credentials or local API secret
-  are passed to WebView2. The UI derives rates from timed counter differences.
-- Native state/protocol/pipe/HTTP/controller/storage/identity/core tests, frontend tests,
-  Windows CI and actual WebView2-to-service screenshot smoke tests.
+- The tray opens a local web dashboard with device registration, connection
+  controls, live traffic, routing, subscriptions, profiles, rules and diagnostics.
+  Display preferences persist locally. The activity timeline stays in memory.
+- The overview uses the authorized `runtime.summary` method to read totals and
+  runtime identity. It calculates rates between samples without fetching proxy
+  groups or sending individual connections to the browser. Older services fall
+  back to `runtime.snapshot`. The active node list and connection details use
+  `runtime.snapshot`. The downloaded node list uses `config.inspect` only.
+- Native state, protocol, pipe, HTTP, controller, storage, identity and core
+  tests run alongside frontend tests and Windows CI.
 
 After enrollment the service reports `STOPPED`. Downloaded configurations remain
 candidates even after a successful core check. **启动连接** adapts and checks the
@@ -462,16 +458,15 @@ download or run sing-box.
 
 The service owns state. The GUI is a presentation client and never receives an
 Agent token. IPC uses 32-bit little-endian length-prefixed UTF-8 JSON, capped at
-1 MiB. Network logons and remote pipe clients are rejected. The WebView2 bridge
-forwards only twelve explicitly allowed methods: `protocol.hello`, `status.get`,
-`enrollment.status`, `enrollment.apply`, `enrollment.forget`, `config.summary`,
-`config.refresh`, `config.validate`, `connection.start`, `connection.stop`,
-`config.inspect` and `runtime.snapshot`. Before sending a registration code, the
-desktop verifies the pipe server's executable file identity and SCM registration
-or matching development user.
-Only admins or the active console session may mutate state; the same authorization protects private runtime
-connections and config catalogs. Display projections bound nodes/connections/rules
-to 128 each, group members to 16, API JSON to 256 KiB, and each API request to 1.5 seconds.
+1 MiB. Network logons and remote pipe clients are rejected. The local web
+bridge forwards only methods listed in `ui-host/tray_bridge.c`. Before sending
+a registration code, the desktop verifies the pipe server's executable file
+identity and SCM registration or matching development user.
+Only admins or the active console session may mutate state. The same authorization
+protects runtime totals, connection details and config catalogs. The dashboard
+can show up to 1,024 nodes, 128 connections, 128 rules and 16 members per group.
+The overview counts all connections reported by the core. Dashboard requests
+to the core have a 256 KiB response limit and a 1.5 second timeout.
 Long rule conditions are abbreviated; unsupported predicates are visibly marked.
 Tokens and raw candidate
 configuration never appear in IPC responses. WinHTTP preserves normal TLS validation,

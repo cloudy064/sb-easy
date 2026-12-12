@@ -29,12 +29,8 @@ const router = createRouter({
         // Hosts and Clients are both folded into the unified Devices view.
         { path: 'hosts', redirect: '/devices' },
         { path: 'clients', redirect: '/devices' },
-        // The proxy node list is the primary "Proxies" page; the live Clash
-        // selector view becomes "Proxy Groups".
         { path: 'proxies', name: 'Proxies', component: () => import('../views/NodesView.vue') },
         { path: 'nodes', redirect: '/proxies' },
-        // Proxy Groups (live manual node-switching) is obsolete under the
-        // simplified node+rules model — redirect any old links to the node list.
         { path: 'proxy-groups', redirect: '/proxies' },
         { path: 'subscriptions', name: 'Subscriptions', component: () => import('../views/SubscriptionsView.vue') },
         { path: 'users', name: 'Users', component: () => import('../views/UsersView.vue') },
@@ -49,11 +45,11 @@ const router = createRouter({
 
 router.beforeEach((to, _from, next) => {
   const auth = useAuthStore()
-  if (to.meta.requiresAuth && !auth.token) {
+  if (to.meta.requiresAuth && !auth.isAuthenticated) {
     next('/login')
-  } else if (to.path === '/login' && auth.token) {
+  } else if (to.path === '/login' && auth.isAuthenticated) {
     next('/')
-  } else if (auth.role !== 'admin' && ['Dashboard', 'Users', 'ProxyUsers', 'Settings', 'Profiles', 'Proxies', 'Subscriptions', 'ServerLogs', 'Observability'].includes(String(to.name))) {
+  } else if (!auth.isAdmin && ['Dashboard', 'Users', 'ProxyUsers', 'Settings', 'Profiles', 'Proxies', 'Subscriptions', 'ServerLogs', 'Observability'].includes(String(to.name))) {
     next('/devices')
   } else {
     next()

@@ -62,8 +62,7 @@ interface User { id: string; username: string; role: string }
 interface Group { id: string; name: string; host_ids: string[] }
 interface Link { issuer: string; subject: string }
 const props = defineProps<{ users: User[] }>(), emit = defineEmits<{ changed: [] }>()
-const { locale } = useI18n(), auth = useAuthStore()
-const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
+const { text } = useI18n(), auth = useAuthStore()
 const busy = ref(false), error = ref(''), message = ref('')
 const groups = ref<Group[]>([]), hosts = ref<{ id: string; name: string }[]>([])
 const groupId = ref(''), groupName = ref(''), groupHosts = ref<string[]>([])

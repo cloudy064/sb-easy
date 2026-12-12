@@ -22,7 +22,7 @@ object EnrollmentUriParser {
         return server to code.lowercase()
     }
 
-    /** Inspection shows an eligible local HTTP link without authorizing a request. */
+    /** Inspection shows an HTTP link without authorizing a request. */
     fun inspect(raw: String): Pair<String, String> = parse(raw, allowInsecureLocalHttp = true)
 
     fun normalizeServer(raw: String, allowInsecureLocalHttp: Boolean = false): String =

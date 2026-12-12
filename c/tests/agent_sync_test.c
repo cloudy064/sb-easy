@@ -43,11 +43,24 @@ TEST(agent_outbox_survives_restart_and_rejects_stale_edits) {
 TEST(agent_sync_conflicts_keep_pending_and_require_reviewed_resolution) {
     char *path = new_path(); sb_err err = {0};
     sb_agent_sync *sync = sb_agent_sync_new(path, "device", NULL, &err); REQUIRE(sync);
+    sbj *status = sb_agent_sync_status(sync);
+    CHECK_EQ_INT(sbj_obj_len(status), 5);
+    CHECK_EQ_INT(sbj_get_int(status, "base_version", -1), 0);
+    CHECK_EQ_INT(sbj_get_int(status, "patch_version", -1), 0);
+    CHECK_EQ_INT(sbj_get_int(status, "local_version", -1), 0);
+    CHECK(!sbj_get_bool(status, "conflict", true)); CHECK(!sbj_get_bool(status, "pending", true));
+    sbj_free(status);
     sbj *first = state(100, 0, "{}", "{}"); REQUIRE(sb_agent_sync_observe(sync, first, &err) == 0);
     sbj *change = edit(sync, "{\"dns\":null}"); REQUIRE(sb_agent_sync_queue(sync, change, &err) == 0);
     sbj *other = state(101, 102, "{\"route\":{\"final\":\"Proxy\"}}", "{}");
     REQUIRE(sb_agent_sync_observe(sync, other, &err) == 0);
     sbj *snapshot = sb_agent_sync_snapshot(sync);
+    status = sb_agent_sync_status(sync);
+    const char *keys[] = {"base_version", "patch_version", "local_version", "pending", "conflict"};
+    CHECK_EQ_INT(sbj_obj_len(status), 5);
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; ++i)
+        CHECK(sbj_equal(sbj_get(status, keys[i]), sbj_get(snapshot, keys[i])));
+    sbj_free(status);
     CHECK(sbj_get_bool(snapshot, "conflict", false)); CHECK(sbj_get_bool(snapshot, "pending", false));
     CHECK(sbj_is_null(sbj_get(sbj_get(snapshot, "patch"), "dns")));
     CHECK(sbj_has(sbj_get(snapshot, "server_patch"), "route"));

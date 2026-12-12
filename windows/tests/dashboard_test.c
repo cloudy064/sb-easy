@@ -37,9 +37,16 @@ int main(void) {
     CHECK(sb_streq(sbj_get_str(sbj_arr_at(sbj_get(result, "connections"), 0), "process", ""), "app.exe"));
     CHECK(sbj_get_int(sbj_arr_at(sbj_get(result, "nodes"), 0), "delay", 0) == 42);
     char *serialized = sbj_dump(result, -1); CHECK(!strstr(serialized, "private-user")); free(serialized); sbj_free(result);
+    result = sbw_dashboard_summary(connections);
+    CHECK(sbj_obj_len(result) == 3 && sbj_get_int(result, "connection_count", 0) == 1);
+    CHECK(sbj_get_int(result, "upload_total", 0) == 1024 && sbj_get_int(result, "download_total", 0) == 2048);
+    test_redacted(result); sbj_free(result);
     /* Bounds stay below a frame even with maximal rows, nested/secret extras. */
     sbj *rows = sbj_get(connections, "connections");
     for (size_t i = 0; i < 300; ++i) sbj_arr_push(rows, sbj_clone(sbj_arr_at(rows, 0)));
+    result = sbw_dashboard_summary(connections);
+    CHECK(sbj_obj_len(result) == 3 && sbj_get_int(result, "connection_count", 0) == 301);
+    sbj_free(result);
     result = sbw_dashboard_snapshot(connections, proxies);
     CHECK(sbj_get_int(result, "connection_count", 0) == 301 && sbj_arr_len(sbj_get(result, "connections")) == 128);
     serialized = sbj_dump(result, -1); CHECK(strlen(serialized) < 1048576); free(serialized);
@@ -49,7 +56,13 @@ int main(void) {
     CHECK(!sbw_controller_dispatch(controller, "runtime.snapshot", params, false, &error) && sb_streq(error.code, "FORBIDDEN"));
     result = sbw_controller_dispatch(controller, "runtime.snapshot", params, true, &error);
     CHECK(result && !sbj_get_bool(result, "running", true)); test_redacted(result); sbj_free(result);
+    CHECK(!sbw_controller_dispatch(controller, "runtime.summary", params, false, &error) && sb_streq(error.code, "FORBIDDEN"));
+    result = sbw_controller_dispatch(controller, "runtime.summary", params, true, &error);
+    CHECK(result && !sbj_get_bool(result, "running", true) && sbj_get_int(result, "connection_count", -1) == 0);
+    CHECK(!sbj_get(result, "connections") && !sbj_get(result, "nodes"));
+    test_redacted(result); sbj_free(result);
     sbj_set_str(params, "path", "/arbitrary-endpoint");
+    CHECK(!sbw_controller_dispatch(controller, "runtime.summary", params, true, &error) && sb_streq(error.code, "INVALID_REQUEST"));
     CHECK(!sbw_controller_dispatch(controller, "runtime.snapshot", params, true, &error) && sb_streq(error.code, "INVALID_REQUEST"));
     sbj_free(params); sbw_controller_free(controller); test_data_free(&data);
     puts("Dashboard projections, redaction, collection bounds and authorization passed."); return 0;

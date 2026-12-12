@@ -1,16 +1,18 @@
 # sb-easy Android
 
-## 开发预览：Android 1.4.0（版本码 29）/ sing-box 1.14.3
+## 本地开发版
+
+总览页显示 VPN 开关、默认代理、实时流量与配置同步状态。点默认代理可以搜索和选择节点，节点名称旁会显示本地订阅来源。代理页可逐个调整服务分组。订阅、诊断和设置有独立入口。窄屏使用底部导航，宽度达到 720 dp 时改用侧栏。
 
 当前应用版本从统一的 [`client-releases.json`](../config/client-releases.json) 读取，为 `1.4.1` / `30`；内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。1.4.0 已随 [1.1.0 开发预览](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.1) 提供五种测试签名 APK、对应源码和校验值；未经真机/模拟器验收。公开发布的 1.3.4 与本次签名相同，但实际系统覆盖安装仍待验证。
 
 新版原生验证覆盖本地健康 API 的鉴权/TLS/截止时间，以及 Claude/GPT/自定义/默认分流和 DNS 出口、FakeIP/IPv6、HTTPS/SVCB 地址提示、核心重启映射和直连切换。IPv4-only TUN 通过显式 A 查询与 AAAA 空答案保留原行为，不再使用 `strategy` DNS 规则字段；1.14 已按服务器隔离 DNS 缓存，因此移除旧 `independent_cache`。
 
-受管注册、配置、命令、状态与诊断请求默认要求 HTTPS，并拒绝 HTTP 重定向和注册响应更换服务器地址。开发/局域网测试可在注册页明确允许当前内网或回环 IP 的 HTTP 中心；不接受域名、公共 IP 或链路本地地址作为例外。该授权和设备令牌一起加密保存，不随偏好导出；已有 HTTP 注册默认不授权，可在停止 VPN 后到“设置 → 设备与中心”明确启用合格的局域网地址，或使用 HTTPS 重新注册。使用反向代理时应把中心公开地址配置为二维码所用的最终 HTTPS 地址。
+受管注册支持 HTTP 和 HTTPS。对 HTTP 域名或 IP，注册页显示中心地址与明文风险；点击“使用 HTTP 注册并同步”即授权此中心。后续受管请求沿用该授权，拒绝重定向和更换中心地址。旧注册不会自动授权，可在停止 VPN 后到“设置 → 设备与中心”开启。HTTP 不保护注册码和设备令牌，仅适合可信网络；正式部署建议使用 HTTPS。
 
 ## 开发预览：应用分组与健康策略
 
-“代理 → 编辑规则”支持搜索已安装应用或填写包名，分组允许只匹配应用、只匹配域名或两者任选。域名与应用按 **OR** 匹配，同一包名不能落入多个组；Android 官方 Claude/ChatGPT 开关兼容旧配置。数据连接和 DNS 都跟随同一组，中心地址与受管 WireGuard 网络/DNS 保持优先，之后应用规则优先于普通目的域名。中心更新不会清除包名列表。
+“代理 → 编辑规则”支持搜索已安装应用或填写包名，分组允许只匹配应用、只匹配域名或两者任选。域名与应用按 **OR** 匹配，同一包名不能落入多个组；Android 官方 Claude/ChatGPT 开关兼容旧配置。数据连接和 DNS 都跟随同一组，中心地址与内网隧道及其 DNS 保持优先，之后应用规则优先于普通目的域名。中心更新不会清除包名列表。
 
 每组及默认代理可以选择固定节点，或在用户确认的候选池内启用自动模式（1–32 个节点，不含直连）。健康设置包括 HTTPS 探测 URL、间隔 30–86400 秒、超时 500–30000 ms、择优容差 0–10000 ms；默认“仅故障切换”，也可选择“改善超过容差才择优切换”。固定节点故障只提示，不更换出口；全部候选失败时保持当前出口，不回退直连。固定节点被中心移除、或自动池的节点全部被移除时，生成显式数据拒绝和 DNS REFUSED 规则，保留中心/私网的既有例外。独立订阅更新仍优先保留上次可用节点，要求用户先调整已移除的固定出口。
 
@@ -34,7 +36,7 @@
 
 “诊断 → 可选流量采集”恢复实验入口，默认关闭，每次必须明确启用本次会话；进程重启、VPN 停止或切换模式后清除授权。旧设置不会自动恢复采集。PCAP 保留在本机，独立模式禁止上传；受管模式仍须单独选择自动上传或手动上传。会话停止保留已有 PCAP 文件。
 
-HTTPS 调试需要另外构建并安装 1.0.1 或更新的同签名插件。入口通过系统文件选择器读取 APK，检查包名、最低版本和主应用签名后交给 Android 安装；不自动下载旧版插件。使用 `extensions/http-debug/build-android.sh` 构建 arm64/x86_64 插件；需要与主应用相同的签名身份。仅对明确指定的域名及 TCP 80/443 截获，管理地址、WireGuard 网络/解析器和应用专属分流保留原优先级。回程 HTTP 入口与插件入口仅绑定 loopback，并分别要求每次生成的凭据。被截获的连接从原有域名分流选择出口；应用分组优先的流量不被调试覆盖。
+HTTPS 调试需要另外构建并安装 1.0.1 或更新的同签名插件。入口通过系统文件选择器读取 APK，检查包名、最低版本和主应用签名后交给 Android 安装；不自动下载旧版插件。使用 `extensions/http-debug/build-android.sh` 构建 arm64/x86_64 插件；需要与主应用相同的签名身份。仅对明确指定的域名及 TCP 80/443 截获，管理地址、内网隧道及其解析器和应用专属分流保留原优先级。回程 HTTP 入口与插件入口仅绑定 loopback，并分别要求每次生成的凭据。被截获的连接从原有域名分流选择出口；应用分组优先的流量不被调试覆盖。
 
 停止调试先撤销拦截，再释放插件；插件异常断开撤销拦截并保留错误。正常退出删除插件本地 CA 私钥与会话，崩溃遗留文件在下一次插件启动前删除。已导出的 CA/HAR/PCAP 文件由用户管理。Android 普通应用不能卸载用户已安装的系统 CA：界面保留所有已导出证书的指纹与系统安全设置入口，实际读取信任存储确认这些 CA 都不存在后才能清除提醒。重新开始生成新 CA，旧 CA 需在系统设置移除。参考 [Android KeyChain](https://developer.android.com/reference/android/security/KeyChain) 与 [DevicePolicyManager](https://developer.android.com/reference/android/app/admin/DevicePolicyManager)。
 
@@ -44,7 +46,7 @@ JVM 测试覆盖会话授权、回程鉴权、路由优先级与退出配置；�
 
 “设置 → 加密偏好备份与中心漫游”支持系统文件选择器导出/导入、Android 设备之间迁移以及中心私有槽位同步。文件采用共同 `sb-easy.preferences` v1 格式：PBKDF2-HMAC-SHA256（600000 次、16 字节随机盐、32 字节密钥）与 AES-256-GCM（12 字节随机 nonce、16 字节 tag、固定用途 AAD）。口令按 UTF-8 编码、不做 Unicode 归一化，至少 12 字节，不保存或上传；加密文件限制 1 MiB。丢失口令无法由中心恢复。
 
-内容只包含本机订阅来源/缓存节点及独立、受管模式的一般域名/出口/健康偏好。手动粘贴来源重新生成为已接受节点的 JSON，丢弃原文中未采用的 WireGuard、路由或脚本内容。中心 Agent token、WireGuard 密钥、设备绑定、应用包名/应用专属规则、采集授权与 CA 没有对应的可导出字段。纯应用组不导出；混合组只导出域名部分。导入保留目标设备应用规则；节点/分组/应用出口冲突会拒绝导入，必须先调整本机设置。两种模式与中心注册保持不变。解密后先验证内容与核心配置并显示替换预览，VPN 运行时拒绝导入；预览后本机变更会要求重新预览，磁盘失败回滚原订阅/策略/配置。
+内容只包含本机订阅来源/缓存节点及独立、受管模式的一般域名/出口/健康偏好。手动粘贴来源重新生成为已接受节点的 JSON，丢弃原文中未采用的 WireGuard、路由或脚本内容。中心 Agent token、内网身份密钥、设备绑定、应用包名/应用专属规则、采集授权与 CA 没有对应的可导出字段。纯应用组不导出；混合组只导出域名部分。导入保留目标设备应用规则；节点/分组/应用出口冲突会拒绝导入，必须先调整本机设置。两种模式与中心注册保持不变。解密后先验证内容与核心配置并显示替换预览，VPN 运行时拒绝导入；预览后本机变更会要求重新预览，磁盘失败回滚原订阅/策略/配置。
 
 中心漫游使用单独的 HTTPS 账户登录与 MFA 动态码/恢复码，保留登录流程绑定 cookie，完全不使用设备 Agent token。会话只留在此页面的内存中，退出账户会请求撤销会话。用户显式点击时才传输加密文件；中心只存密文。默认私有槽位 `android-personal`，读到的 revision 通过 `If-Match` 传入写入/删除，409 显示冲突并拒绝覆盖。删除后保留递增版本，旧设备不能用版本 0 恢复已删除的旧内容。当前 Android 拒绝其他平台的 payload，通用 envelope 不代表跨平台路由转换已经实现。
 
@@ -157,7 +159,7 @@ DNS interception still run first. Non-matching apps retain these exceptions and
 the established domain/default policy. All application DNS rules now precede
 all group-domain and management DNS rules, so a ChatGPT-owned lookup for a Claude
 hostname uses GPT's DNS/FakeIP policy, regardless of group ordering. Bootstrap
-DNS for proxy nodes remains explicitly direct to avoid resolver loops. The preview custom-application implementation above restores management/WireGuard exceptions ahead of app matching.
+DNS for proxy nodes remains explicitly direct to avoid resolver loops. The preview custom-application implementation above restores management and private-network routes ahead of app matching.
 
 Browser traffic continues to match service domains. External browser login
 belongs to the browser, not the originating app; unidentified owners fall back

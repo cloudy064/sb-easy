@@ -167,8 +167,8 @@ jobs:
       - run: npm ci
       - name: Type-check
         run: npx vue-tsc --noEmit
-      - name: Encrypted archive interoperability and rejection tests
-        run: node --experimental-strip-types --test tests/secureArchive.test.mjs
+      - name: Frontend unit tests
+        run: node --experimental-strip-types --test tests/*.test.mjs
       - name: Build
         run: npm run build
 

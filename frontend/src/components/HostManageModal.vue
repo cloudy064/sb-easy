@@ -1,7 +1,7 @@
 <template>
   <div class="modal-overlay" @click.self="$emit('close')">
     <div class="modal modal-wide">
-      <h3>{{ isCreate ? t('devices.add.device') : t('hosts.edit') + ' — ' + (host?.name || '') }}</h3>
+      <h3>{{ t('hosts.edit') }} — {{ host.name }}</h3>
 
       <div class="hm-body">
         <!-- Settings -->
@@ -10,21 +10,19 @@
           <div class="form-group"><input v-model="f.name" required placeholder="e.g. edge-hk-01" /></div>
           <p class="text-xs text-muted">{{ locale === 'zh' ? '使用共享 Default 基础配置；设备专属修改在设备详情的配置 patch 中保存。旧 Profile 会在首次同步时迁移为设备差异。' : 'Uses the shared Default. Save device changes as a patch in device details. Existing profiles migrate on first sync.' }}</p>
           <div class="cap-checks">
-            <label class="chk"><input type="checkbox" v-model="f.caps.runs_singbox" /> {{ t('hosts.cap.singbox') }}</label>
-            <label class="chk"><input type="checkbox" v-model="f.caps.is_wg_member" /> {{ t('hosts.cap.wg') }}</label>
+            <label class="chk"><input type="checkbox" v-model="f.runs_singbox" :disabled="host.capabilities.is_self" /> {{ t('hosts.cap.singbox') }}</label>
           </div>
-          <div class="grid2">
-            <div v-if="isCreate" class="form-group"><label>{{ t('hosts.wgaddr') }}</label><input v-model="f.wg_address" placeholder="10.59.32.10/32" /></div>
-            <div class="form-group"><label>{{ t('hosts.clash') }}</label><input v-model="f.clash_api" placeholder="http://10.59.32.10:9090" /></div>
-          </div>
-          <div class="form-group"><label>{{ t('hosts.endpoint') }}</label><input v-model="f.wg_endpoint" placeholder="203.0.113.10:51820" /></div>
-          <p class="text-xs text-muted" style="margin-top:-0.4rem">{{ t('hosts.endpoint.hint') }}</p>
+          <button v-if="host.capabilities.is_wg_member && host.wg_address && !host.capabilities.is_self"
+            class="btn-secondary btn-sm" @click="store.downloadWgConfig(host)">
+            {{ locale === 'zh' ? '下载 WireGuard 配置' : 'Download WireGuard config' }}
+          </button>
+          <div class="form-group"><label>{{ t('hosts.clash') }}</label><input v-model="f.clash_api" placeholder="http://100.64.0.10:9090" /></div>
         </div>
 
-        <TailscaleSettings v-model="tailscale" />
+        <p v-if="host.capabilities.is_self" class="text-sm text-muted">{{ t('tailscale.center') }}</p>
+        <TailscaleSettings v-else v-model="tailscale" />
 
-        <!-- Proxy assignment (existing hosts only) -->
-        <div v-if="!isCreate" class="section-block">
+        <div v-if="selectedNodes" class="section-block">
           <h4>{{ t('hosts.proxies') }}</h4>
           <p class="text-xs text-muted" style="margin-top:-0.3rem">{{ t('hosts.proxies.hint') }}</p>
           <div class="proxy-pick">
@@ -41,8 +39,7 @@
           </div>
         </div>
 
-        <!-- Agent install (non-self existing hosts) -->
-        <div v-if="!isCreate && host && !host.capabilities.is_self" class="section-block">
+        <div v-if="!host.capabilities.is_self" class="section-block">
           <h4>{{ t('hosts.install') }}</h4>
           <p class="text-xs text-muted" style="margin-top:-0.3rem">{{ t('hosts.install.hint') }}</p>
           <div class="cmd-box" v-if="installCommand"><code>{{ installCommand }}</code></div>
@@ -56,12 +53,11 @@
       <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
       <div class="modal-actions hm-actions">
         <div class="flex-center gap-2">
-          <button v-if="!isCreate && host && host.capabilities.is_wg_member && host.wg_address" class="btn-ghost btn-sm" @click="store.downloadWgConfig(host)">{{ t('hosts.wgconfig') }}</button>
-          <button v-if="!isCreate && host && !host.capabilities.is_self" class="btn-danger btn-sm" @click="doDelete">{{ t('action.delete') }}</button>
+          <button v-if="!host.capabilities.is_self" class="btn-danger btn-sm" @click="doDelete">{{ t('action.delete') }}</button>
         </div>
         <div class="flex-center gap-2">
           <button class="btn-secondary" @click="$emit('close')">{{ t('action.close') }}</button>
-          <button class="btn-primary" :disabled="saving" @click="save">{{ isCreate ? t('hosts.create') : t('action.save') }}</button>
+          <button class="btn-primary" :disabled="saving" @click="save">{{ t('action.save') }}</button>
         </div>
       </div>
     </div>
@@ -69,7 +65,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import { isAxiosError } from 'axios'
 import TailscaleSettings from './TailscaleSettings.vue'
 import { tailscaleForm, tailscaleUpdate } from '../lib/tailscale'
@@ -78,35 +74,33 @@ import { useHostsStore } from '../stores/hosts'
 import { useProxyNodesStore } from '../stores/proxyNodes'
 import type { Host } from '../types'
 
-const props = defineProps<{ host: Host | null }>()
+const props = defineProps<{ host: Host }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
 
 const { t, locale } = useI18n()
 const store = useHostsStore()
 const nodesStore = useProxyNodesStore()
 
-const isCreate = computed(() => !props.host)
-const selectedNodes = ref<string[]>([])
+const selectedNodes = ref<string[] | null>(null)
 const installCommand = ref('')
 const copied = ref(false)
 const saving = ref(false)
 const saveError = ref('')
-const tailscale = ref(tailscaleForm(props.host?.tailscale))
+const tailscale = ref(tailscaleForm(props.host.tailscale))
 
 const f = ref({
-  name: props.host?.name ?? '',
-  caps: {
-    runs_singbox: props.host?.capabilities.runs_singbox ?? true,
-    is_wg_member: props.host?.capabilities.is_wg_member ?? true,
-  },
-  wg_address: '',
-  wg_endpoint: props.host?.wg_endpoint ?? '',
-  clash_api: props.host?.clash_api ?? '',
+  name: props.host.name,
+  runs_singbox: props.host.capabilities.runs_singbox ?? true,
+  clash_api: props.host.clash_api ?? '',
 })
 
 onMounted(async () => {
-  await Promise.all([store.fetchProfiles(), nodesStore.fetchNodes()])
-  if (props.host) selectedNodes.value = await store.getOutbounds(props.host.id)
+  try {
+    const [ids] = await Promise.all([store.getOutbounds(props.host.id), nodesStore.fetchNodes()])
+    selectedNodes.value = ids
+  } catch {
+    saveError.value = locale.value === 'zh' ? '无法加载代理分配。' : 'Could not load proxy assignments.'
+  }
 })
 
 async function save() {
@@ -116,33 +110,18 @@ async function save() {
     saveError.value = t('hosts.name.required')
     return
   }
-  if (tailscale.value.enabled && !f.value.caps.runs_singbox) {
+  if (!props.host.capabilities.is_self && tailscale.value.enabled && !f.value.runs_singbox) {
     saveError.value = t('tailscale.requires_singbox')
     return
   }
   saving.value = true
   try {
-    if (isCreate.value) {
-      await store.createHost({
-        name: f.value.name.trim(),
-        profile_id: 'default',
-        capabilities: { ...f.value.caps },
-        wg_address: f.value.wg_address || undefined,
-        wg_endpoint: f.value.wg_endpoint || undefined,
-        clash_api: f.value.clash_api || undefined,
-        tailscale: tailscaleUpdate(tailscale.value),
-      })
-    } else if (props.host) {
-      const caps = { ...props.host.capabilities, ...f.value.caps }
-      await store.updateHost(props.host.id, {
-        name: f.value.name.trim(),
-        capabilities: caps,
-        wg_endpoint: f.value.wg_endpoint,
-        clash_api: f.value.clash_api,
-        tailscale: tailscaleUpdate(tailscale.value),
-      })
-      await store.fetchHosts()
-    }
+    await store.updateHost(props.host.id, {
+      name: f.value.name.trim(),
+      capabilities: { ...props.host.capabilities, runs_singbox: f.value.runs_singbox },
+      clash_api: f.value.clash_api,
+      ...(props.host.capabilities.is_self ? {} : { tailscale: tailscaleUpdate(tailscale.value) }),
+    })
     tailscale.value.auth_key = ''
     emit('saved')
   } catch (error) {
@@ -155,12 +134,11 @@ async function save() {
 }
 
 async function saveOutbounds() {
-  if (!props.host) return
+  if (!selectedNodes.value) return
   await store.setOutbounds(props.host.id, selectedNodes.value)
 }
 
 async function revealInstall() {
-  if (!props.host) return
   const enrollment = await store.createEnrollment(props.host.id)
   installCommand.value = buildCommand(enrollment.server, enrollment.code)
   copied.value = false
@@ -176,7 +154,6 @@ function copyInstall() {
 }
 
 async function doDelete() {
-  if (!props.host) return
   await store.deleteHost(props.host.id)
   emit('saved')
 }
@@ -187,7 +164,6 @@ async function doDelete() {
 .hm-body { max-height: 60vh; overflow-y: auto; padding-right: 0.25rem; }
 .section-block { border: 1px solid var(--paper-border); border-radius: var(--radius-sm); padding: 0.9rem; margin-bottom: 1rem; }
 .section-block h4 { font-size: 0.8rem; font-weight: 650; color: var(--ink-primary); margin: 0 0 0.6rem; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 .cap-checks { display: flex; gap: 1.25rem; margin-bottom: 0.85rem; }
 .chk { display: flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; color: var(--ink-secondary); }
 .chk input { width: auto; }

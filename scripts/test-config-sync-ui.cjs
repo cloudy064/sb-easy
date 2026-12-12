@@ -51,14 +51,24 @@ async function main() {
     browser = await chromium.launch({ headless: true, ...(process.env.SB_EASY_CHROMIUM ? { executablePath: process.env.SB_EASY_CHROMIUM } : {}) })
     const page = await browser.newPage({ viewport: { width: 1365, height: 1000 } })
     const errors = []
+    const overviewRequests = []
     page.on('pageerror', error => errors.push(error.message))
+    function trackOverview(request) {
+      const path = new URL(request.url()).pathname
+      if (['/api/hosts', '/api/subscriptions', '/api/proxy/nodes', '/api/system/dashboard'].includes(path))
+        overviewRequests.push(path)
+    }
+    page.on('request', trackOverview)
     await page.addInitScript(() => localStorage.setItem('sb-easy-locale', 'en'))
     await page.goto(origin + '/login')
     await page.locator('input[type=password]').fill(password)
     await page.locator('button[type=submit]').click()
     await page.waitForURL(origin + '/')
-    await page.goto(origin + '/devices')
+    await page.getByRole('link', { name: /Config sync browser fixture/ }).waitFor()
+    page.off('request', trackOverview)
+    assert.deepEqual(overviewRequests, ['/api/system/dashboard'])
     await page.getByRole('button', { name: 'Add device', exact: true }).click()
+    await page.waitForURL(url => url.pathname === '/devices')
     const enrollment = page.locator('.enrollment-modal')
     await enrollment.locator('input').first().fill('Shared default with Tailscale')
     await enrollment.locator('.tailscale-settings input[type=checkbox]').first().check()

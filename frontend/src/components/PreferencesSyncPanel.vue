@@ -23,8 +23,7 @@ import { useI18n, setLocale } from '../composables/i18n'
 import { useTheme, applyTheme } from '../composables/theme'
 import { ARCHIVE_LIMIT, decryptArchive, encryptArchive, type SecureEnvelope } from '../lib/secureArchive'
 interface Preferences { locale: 'zh' | 'en'; theme: 'light' | 'dark' }
-const { locale } = useI18n(), { theme } = useTheme()
-const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
+const { locale, text } = useI18n(), { theme } = useTheme()
 const path = '/auth/preferences/web-personal'
 const busy = ref(false), error = ref(''), message = ref(''), passphrase = ref('')
 const fileInput = ref<HTMLInputElement | null>(null), pending = ref<Preferences | null>(null)

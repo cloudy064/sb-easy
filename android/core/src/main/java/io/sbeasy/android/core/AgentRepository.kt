@@ -99,7 +99,7 @@ class AgentRepository internal constructor(
         check(mode == ClientMode.MANAGED) { "仅受管模式可以设置中心连接授权" }
         check(RuntimeBridge.control == null && VpnRuntimeState.state.value.phase in setOf(VpnPhase.DISCONNECTED, VpnPhase.ERROR)) { "请先停止 VPN 再更改中心连接授权" }
         val current = requireNotNull(mutableState.value.enrollment) { "设备尚未注册" }
-        if (allowed) require(ManagedTransportPolicy.canAllowLocalHttp(current.server)) { "仅可允许使用内网或回环 IP 的局域网 HTTP 中心" }
+        if (allowed) require(ManagedTransportPolicy.canAllowLocalHttp(current.server)) { "中心地址不是有效的 HTTP 地址" }
         val next = current.copy(allowInsecureLocalHttp = allowed)
         withContext(Dispatchers.IO) { secureStore.save(next) }
         mutableState.value = mutableState.value.copy(enrollment = next, lastError = null)
@@ -811,7 +811,7 @@ class AgentRepository internal constructor(
             append("将以 ${merged.subscriptions.size} 个订阅、${merged.subscriptions.sumOf { it.nodes.size }} 个缓存节点替换本机订阅。")
             append("\n独立模式 ${merged.standaloneRouting?.groups?.size ?: 0} 个分组；受管模式 ${merged.managedRouting?.groups?.size ?: 0} 个分组。")
             append("\n导入一般域名、出口及健康偏好，保留本机应用规则。当前模式与中心注册不变。")
-            append("\n中心令牌、WireGuard 密钥、设备绑定、采集授权与 CA 不在文件中。")
+            append("\n中心令牌、内网身份密钥、设备绑定、采集授权与 CA 不在文件中。")
         })
     }
 

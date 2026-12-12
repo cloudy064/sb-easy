@@ -1,6 +1,6 @@
 # sb-easy Windows service and local web management
 
-## 0.9.0 development version
+## 0.9.0 preview
 
 The tray shows current status and the default outbound. Right-click to connect,
 disconnect or select a node from the editable default group. The menu lists up
@@ -50,13 +50,15 @@ tray restarts, reopen the page from the tray to obtain its new session.
 
 ### Installation and upgrades
 
-Install the **0.8.2 MSI** with administrator rights. An upgrade replaces the old
-desktop host with the tray/web launcher, removes its packaged WebView2 loader
-and desktop shortcut, and preserves `%ProgramData%\sb-easy` device data. The
-background service is restarted during installation. The Start menu shortcut
-opens local web management; the service remains automatic and independent of
-the browser. A shared Microsoft WebView2 installation is left alone because
-other applications may use it.
+Exit the tray and install the **0.9.0 MSI** with administrator rights.
+The installer preserves device data in `%ProgramData%\sb-easy` and restarts
+the background service, which may briefly interrupt connections. The Start menu
+shortcut opens local web management. The service starts automatically and runs
+independently of the browser.
+
+When upgrading from the older desktop host, the installer replaces it with the
+tray and web launcher. It removes the bundled WebView2 loader and old desktop
+shortcut while keeping the shared Microsoft WebView2 installation.
 
 Do not uninstall the old MSI first just to remove its window: the old product
 contains both the desktop host and the service. Upgrade it in place. A normal
@@ -93,11 +95,11 @@ The application version comes from `development.windows.version` in
 **0.9.0** with sing-box **1.14.3**. Unsigned development binaries report
 `0.9.0-dev`. The local page uses the version reported by its service.
 
-The [Windows 0.8.2 preview](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.8.2-preview.1)
-provides unsigned ZIP and MSI packages with the tray activation fix.
-The 0.9.0 controls require a new build.
-The signed updater and signed extension catalog require 0.7.0 or later; install
-the first trusted updater-capable build manually when it becomes available.
+The [Windows 0.9.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.2.0-preview.1)
+provides unsigned ZIP and MSI packages with the tray controls and per-group
+health checks. Both packages include the tray activation fix from 0.8.2.
+The signed updater and signed extension catalog require 0.7.0 or later.
+Install the first trusted updater-capable build manually when it becomes available.
 
 ### HTTP(S) debugging extension
 

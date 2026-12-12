@@ -29,8 +29,8 @@ and [configuration rollout and recovery guide](docs/config-sync.md).
 The manual download page offers separate regular and preview channels.
 [Android 1.4.1](https://github.com/cloudy064/sb-easy/releases/tag/android-v1.4.1)
 uses a test certificate. The verified previews include
-[Windows 0.8.2](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.8.2-preview.1)
-and [Android 1.4.2 and Linux 0.1.1](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.2).
+[Windows 0.9.0 and Android 1.5.0](https://github.com/cloudy064/sb-easy/releases/tag/v1.2.0-preview.1)
+and [Linux 0.1.1](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.2).
 Windows and Linux preview packages are unsigned. Apple clients are source only.
 [Refresh the verified download list](docs/client-releases.md) after publishing.
 

@@ -4,7 +4,7 @@
 
 总览页显示 VPN 开关、默认代理、实时流量与配置同步状态。点默认代理可以搜索和选择节点，节点名称旁会显示本地订阅来源。代理页可逐个调整服务分组。订阅、诊断和设置有独立入口。窄屏使用底部导航，宽度达到 720 dp 时改用侧栏。
 
-当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[第二次预览发布](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.2) 提供 1.4.2 的五种测试签名 APK、对应源码和校验值。下列分组探测、网络偏好和通知增强在此预览之后加入。
+当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.5.0 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.2.0-preview.1) 提供五种测试签名 APK、对应源码和校验值。此版沿用 1.4.2 的测试证书，包含分组探测、网络偏好和通知增强。
 
 新版原生验证覆盖本地健康 API 的鉴权/TLS/截止时间，以及 Claude/GPT/自定义/默认分流和 DNS 出口、FakeIP/IPv6、HTTPS/SVCB 地址提示、核心重启映射和直连切换。IPv4-only TUN 通过显式 A 查询与 AAAA 空答案保留原行为，不再使用 `strategy` DNS 规则字段；1.14 已按服务器隔离 DNS 缓存，因此移除旧 `independent_cache`。
 

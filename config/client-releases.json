@@ -160,32 +160,32 @@
       "channel": "unsigned-preview"
     },
     "windows": {
-      "version": "0.11.2",
-      "tag": "windows-v0.11.2-preview.1",
-      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.11.2-preview.1",
-      "commit": "b9fdb4477507eae423fe73aef135853fc0b1e061",
+      "version": "0.11.3",
+      "tag": "windows-v0.11.3-preview.1",
+      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.11.3-preview.1",
+      "commit": "38dfcd0b8a8af045edd1530e4147af2edfa4f1e7",
       "verified_at": "2026-12-12",
-      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.2-preview.1/sb-easy-windows-v0.11.2-preview.1-source.tar.gz",
-      "source_sha256": "58e1fad136d12cf96bb134cda27217d80f7a523f9e5a8e581e10fea4d5c57daa",
-      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.2-preview.1/SHA256SUMS.txt",
-      "checksums_sha256": "ac773546f65e882f8d94174f415207e9cbd5527cb3d12deb914c65c60bd5cdb7",
+      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.3-preview.1/sb-easy-windows-v0.11.3-preview.1-source.tar.gz",
+      "source_sha256": "ca34cb7e1500e2db490ff87a189b0a33768c3356e20778c53c3a534ea8a0c050",
+      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.3-preview.1/SHA256SUMS.txt",
+      "checksums_sha256": "8d81734621a41952bf39fd6602d11598d19bf414f0434b3e20bace28cbe12630",
       "core_version": "1.14.3",
       "artifacts": [
         {
-          "name": "sb-easy-0.11.2-windows-x64.msi",
+          "name": "sb-easy-0.11.3-windows-x64.msi",
           "format": "msi",
           "architecture": "x64",
-          "size": 25141248,
-          "sha256": "80bdc4b90164cb99c09b7d1c72b99955b4e4b30c9634185149f5d39f4d298fd9",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.2-preview.1/sb-easy-0.11.2-windows-x64.msi"
+          "size": 25145344,
+          "sha256": "5cd1ea78b2a2b244b0dc5cecbeab58ff23becef87b7253e46caf6505419ae868",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.3-preview.1/sb-easy-0.11.3-windows-x64.msi"
         },
         {
-          "name": "sb-easy-0.11.2-windows-x64-portable.zip",
+          "name": "sb-easy-0.11.3-windows-x64-portable.zip",
           "format": "zip",
           "architecture": "x64",
-          "size": 33797781,
-          "sha256": "2dbc367750fc74cc8c1a608e22d17ed31d3b845793e2401c6f6c0d5c6774eb8c",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.2-preview.1/sb-easy-0.11.2-windows-x64-portable.zip"
+          "size": 33807014,
+          "sha256": "479356462bde076e2ea8a2f4f62fb4194f7154772d768dda4743da6478d3479b",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.3-preview.1/sb-easy-0.11.3-windows-x64-portable.zip"
         }
       ],
       "channel": "unsigned-preview"

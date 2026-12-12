@@ -62,6 +62,7 @@
           <dt>sing-box</dt><dd class="truncate">{{ singboxState(d) || '—' }}</dd>
           <dt>Clash API</dt><dd class="truncate" :title="d.clash_api || ''">{{ d.clash_api || '—' }}</dd>
         </dl>
+        <DeviceReceipts v-if="commandIds.has(d.id)" :host-id="d.id" :focus-id="commandIds.get(d.id)" compact />
         <!-- Actions -->
         <div class="device-actions">
           <router-link :to="'/devices/' + encodeURIComponent(d.id)">{{ locale === 'zh' ? '详情' : 'Details' }} <Icon name="next" :size="14" /></router-link>
@@ -220,6 +221,7 @@ import { ref, computed } from 'vue'
 import Icon from '../components/Icon.vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from '../composables/i18n'
+import DeviceReceipts from '../components/DeviceReceipts.vue'
 import { usePolling } from '../composables/polling'
 import { useAuthStore } from '../stores/auth'
 import { useHostsStore } from '../stores/hosts'
@@ -399,10 +401,11 @@ async function toggle(d: Host) {
 }
 
 // ── host commands ──
+const commandIds = ref(new Map<string, string>())
 async function cmd(d: Host, command: 'reload' | 'restart') {
   try {
-    await hostsStore.enqueueCommand(d.id, command)
-    notify(t('hosts.cmd.queued'))
+    const queued = await hostsStore.enqueueCommand(d.id, command)
+    commandIds.value.set(d.id, queued.id)
   } catch {
     notify(t('hosts.cmd.failed'), false)
   }

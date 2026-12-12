@@ -174,6 +174,15 @@ def run(args, root):
         return server_api.request(path, {"base_version": state["base_version"], "patch_version": state["patch_version"],
                                         "patch": patch, "agent_settings": settings or {}}, "PUT")
 
+    def receipt(agent):
+        return next(row for row in server_api.request("/api/observability")["hosts"]
+                    if row["host_id"] == agent["id"])
+
+    def confirmed(agent, state):
+        row = receipt(agent)
+        return (row["target_since"] > 0 and not row["last_error"] and row["running"]
+                and row["target_etag"] == row["applied_etag"] == state["etag"])
+
     def local_put(ui, state, patch, resolve=None):
         body = {key: state[key] for key in ("base_version", "patch_version", "local_version")}
         body.update(patch=patch, agent_settings=state["agent_settings"])
@@ -206,7 +215,7 @@ def run(args, root):
                        SINGBOX_VALIDATE_CONFIG="false", RELOAD_CMD="/bin/true", RESTART_CMD="/bin/true", AGENT_INTERVAL="1")
             process = start(args.agent, env, f"agent-{index}")
             login(ui)
-            agents.append({"ui": ui, "env": env, "process": process, "config": config,
+            agents.append({"id": host["id"], "ui": ui, "env": env, "process": process, "config": config,
                            "path": f'/api/hosts/{host["id"]}/config-state', "controller": controller})
 
         def applied(agent, level, timestamp):
@@ -242,10 +251,23 @@ def run(args, root):
         wait(lambda: applied(a, "warn", True) and not ui.request("/api/config-state")["pending"])
         print("PASS local edits upload and clearing patch restores latest default")
 
-        # A selector's local cached choice must not defeat server-owned policy.
+        # A settings-only update must be visible, and a rejected selector must
+        # never be counted as applied even if the file was already installed.
         current = server_api.request(a["path"])
-        update(a["path"], current, current["patch"], {"selector_selections": {"Choice": "alternate"}})
+        wait(lambda: confirmed(a, current))
+        assert receipt(a)["app_version"] and not receipt(a)["core_version"]
+        with a["controller"].lock:
+            a["controller"].reject_next = 100
+        changed = update(a["path"], current, current["patch"], {"selector_selections": {"Choice": "alternate"}})
+        assert changed["config"] == current["config"] and changed["etag"] != current["etag"]
+        wait(lambda: receipt(a)["last_error"] == "Node selection pending: check the local controller.")
+        failed = receipt(a)
+        assert failed["target_etag"] == changed["etag"] and failed["applied_etag"] == current["etag"]
+        with a["controller"].lock:
+            a["controller"].reject_next = 0
+        wait(lambda: confirmed(a, changed))
         wait(lambda: a["controller"].is_selected("alternate") and b["controller"].is_selected("direct"))
+        print("PASS settings-only delivery, redacted selector failure and confirmed recovery")
         current = server_api.request(a["path"])
         update(a["path"], current, current["patch"], {})
         wait(lambda: a["controller"].is_selected("direct"))
@@ -291,7 +313,9 @@ def run(args, root):
         local_put(ui, ui.request("/api/config-state"), {"log": {"level": "error"}})
         stop(a["process"])
         server = start_server()
-        update(a["path"], server_api.request(a["path"]), {"log": {"level": "warn"}})
+        previous = receipt(a)["target_etag"]
+        changed = update(a["path"], server_api.request(a["path"]), {"log": {"level": "warn"}})
+        assert previous != changed["etag"] and receipt(a)["target_etag"] == previous
         a["process"] = start(args.agent, a["env"], "agent-0")
         login(ui)
         wait(lambda: ui.request("/api/config-state")["conflict"])
@@ -300,6 +324,7 @@ def run(args, root):
         assert server_api.request(a["path"])["patch"] == {"log": {"level": "warn"}}
         local_put(ui, conflict, conflict["server_patch"], "use_server")
         wait(lambda: not ui.request("/api/config-state")["pending"] and applied(a, "warn", True))
+        wait(lambda: confirmed(a, changed))
         print("PASS concurrent server edit preserves both versions and explicit resolution converges")
     finally:
         for process in reversed(processes):

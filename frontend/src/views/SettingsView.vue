@@ -3,7 +3,7 @@
     <div class="page-header">
       <h2>{{ t('page.settings.title') }}</h2>
       <p class="text-sm text-muted" style="margin-top:0.25rem">
-        Interface and firewall rules are managed internally. Configure sing-box connection and general preferences below.
+        {{ text('管理中心的连接、通用设置和备份。', 'Manage center connections, preferences and backups.') }}
       </p>
     </div>
 
@@ -38,46 +38,48 @@
 
       <!-- Sing-box Connection -->
       <div class="card">
-        <h3 class="section-title">Sing-box Connection</h3>
-        <p class="text-sm text-muted mb-4">Clash API endpoint for latency testing and status queries.</p>
+        <h3 class="section-title">{{ text('sing-box 连接', 'Sing-box Connection') }}</h3>
+        <p class="text-sm text-muted mb-4">{{ text('Clash API 用于测速和查询运行状态。', 'Clash API endpoint for latency testing and status queries.') }}</p>
         <div class="settings-grid">
-          <div class="form-group"><label>Clash API URL</label><input v-model="sb.api_url" placeholder="http://10.168.1.5:9090" /></div>
-          <div class="form-group"><label>API Secret</label><input v-model="sb.secret" type="password" placeholder="Optional" /></div>
+          <div class="form-group"><label>{{ text('Clash API 地址', 'Clash API URL') }}</label><input v-model="sb.api_url" placeholder="http://10.168.1.5:9090" /></div>
+          <div class="form-group"><label>{{ text('API 密钥', 'API Secret') }}</label><input v-model="sb.secret" type="password" :placeholder="text('可选', 'Optional')" /></div>
         </div>
-        <p class="text-xs text-muted">The sing-box instance must have <code>experimental.clash_api</code> enabled.</p>
+        <p class="text-xs text-muted">{{ text('请在 sing-box 中启用 experimental.clash_api。', 'Enable experimental.clash_api in sing-box.') }}</p>
       </div>
 
       <!-- General -->
       <div class="card">
-        <h3 class="section-title">General</h3>
+        <h3 class="section-title">{{ text('通用设置', 'General') }}</h3>
         <div class="settings-grid">
-          <div class="form-group"><label>External Hostname</label><input v-model="general.external_hostname" placeholder="39.108.98.208" /></div>
-          <div class="form-group"><label>One-Time Link Expiry (min)</label><input v-model.number="general.one_time_link_expiry_minutes" type="number" /></div>
+          <div class="form-group"><label>{{ text('对外主机名', 'External Hostname') }}</label><input v-model="general.external_hostname" placeholder="39.108.98.208" /></div>
+          <div class="form-group"><label>{{ text('一次性链接有效期（分钟）', 'One-Time Link Expiry (min)') }}</label><input v-model.number="general.one_time_link_expiry_minutes" type="number" /></div>
         </div>
         <p class="text-xs text-muted">Hostname used as <code>Endpoint</code> in WireGuard client configs.</p>
       </div>
 
       <!-- Backup & Restore -->
       <WgMigrationPanel />
+      <DatabaseBackupPanel />
 
       <div class="card">
-        <h3 class="section-title">Backup &amp; Restore</h3>
+        <h3 class="section-title">{{ text('部分资源导入与导出 · JSON', 'Import and export selected resources · JSON') }}</h3>
         <p class="text-sm text-muted mb-4">
-          Export all nodes, clients, subscriptions and settings as a JSON file, or restore from one.
-          Restore upserts records and never deletes data the backup doesn't mention.
+          {{ text('导出节点、订阅和部分应用设置。此文件不含共享默认配置、设备个性设置或账号。导入会更新匹配记录，保留文件中未列出的记录。',
+                  'Exports nodes, subscriptions and selected app settings. Shared defaults, device overrides and accounts are excluded. Import updates matching records and preserves entries omitted from the file.') }}
         </p>
-        <label class="text-sm"><input v-model="encryptedBackup" type="checkbox" style="width:auto" /> Encrypt exported backup</label>
-        <div class="form-group" style="max-width:420px;margin-top:1rem"><label>Backup passphrase (for encrypted exports and imports)</label><input v-model="backupPassphrase" type="password" autocomplete="off" /></div>
+        <label class="text-sm"><input v-model="encryptedBackup" type="checkbox" style="width:auto" /> {{ text('加密导出的文件', 'Encrypt exported backup') }}</label>
+        <div class="form-group" style="max-width:420px;margin-top:1rem"><label>{{ text('加密导出与导入所用的口令', 'Backup passphrase (for encrypted exports and imports)') }}</label><input v-model="backupPassphrase" type="password" autocomplete="off" /></div>
         <div class="flex-center gap-3">
-          <button class="btn-secondary btn-sm" :disabled="backupBusy" @click="exportBackup">Export backup</button>
-          <button class="btn-secondary btn-sm" :disabled="backupBusy" @click="fileInput?.click()">Import backup…</button>
+          <button class="btn-secondary btn-sm" :disabled="backupBusy" @click="exportBackup">{{ text('导出 JSON', 'Export backup') }}</button>
+          <button class="btn-secondary btn-sm" :disabled="backupBusy" @click="fileInput?.click()">{{ text('导入 JSON…', 'Import backup…') }}</button>
           <input ref="fileInput" type="file" accept="application/json" style="display:none" @change="importBackup" />
           <span v-if="restoreMsg" class="text-xs text-muted" role="status">{{ restoreMsg }}</span>
         </div>
         <div v-if="pendingBackup" style="margin-top:1rem">
-          <p>Import preview: {{ pendingBackup.proxy_nodes?.length || 0 }} nodes, {{ pendingBackup.subscriptions?.length || 0 }} subscriptions, {{ pendingBackup.wireguard_peers?.length || 0 }} WireGuard peers. Matching records will be updated.</p>
-          <button class="btn-primary" :disabled="backupBusy" @click="applyBackup">Apply this backup</button>
-          <button class="btn-ghost" @click="pendingBackup = null">Cancel</button>
+          <p>{{ text(`即将导入 ${pendingBackup.proxy_nodes?.length || 0} 个节点、${pendingBackup.subscriptions?.length || 0} 个订阅。`,
+            `Importing ${pendingBackup.proxy_nodes?.length || 0} nodes and ${pendingBackup.subscriptions?.length || 0} subscriptions.`) }}</p>
+          <button class="btn-primary" :disabled="backupBusy" @click="applyBackup">{{ text('确认导入', 'Apply this backup') }}</button>
+          <button class="btn-ghost" @click="pendingBackup = null">{{ text('取消', 'Cancel') }}</button>
         </div>
       </div>
 
@@ -86,17 +88,18 @@
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:0.4rem">
             <path d="M8 1l5 5v7H1V1h7z" stroke-linejoin="round"/><path d="M9 1v5h5"/>
           </svg>
-          Save Settings
+          {{ text('保存设置', 'Save Settings') }}
         </button>
       </div>
     </div>
 
-    <div v-if="saved" class="toast"><div class="toast-item toast-success">Settings saved</div></div>
+    <div v-if="saved" class="toast"><div class="toast-item toast-success">{{ text('已保存设置', 'Settings saved') }}</div></div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useI18n } from '../composables/i18n'
+import DatabaseBackupPanel from '../components/DatabaseBackupPanel.vue'
 const { t, text } = useI18n()
 import { ref, onMounted } from 'vue'
 import client from '../api/client'
@@ -150,10 +153,10 @@ async function importBackup(event: Event) {
   if (!file) return
   backupBusy.value = true; restoreMsg.value = ''; pendingBackup.value = null
   try {
-    if (file.size > ARCHIVE_LIMIT) throw new Error('Backup exceeds 1 MiB')
+    if (file.size > ARCHIVE_LIMIT) throw new Error(text('文件超过 1 MiB。', 'Backup exceeds 1 MiB'))
     const value = JSON.parse(await file.text())
     const payload: any = value?.format === 'sb-easy.backup' ? await decryptArchive(value, backupPassphrase.value, 'backup') : value
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || (!Array.isArray(payload.proxy_nodes) && !Array.isArray(payload.subscriptions) && !Array.isArray(payload.wireguard_peers) && !payload.app_settings)) throw new Error('Invalid backup file')
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || (!Array.isArray(payload.proxy_nodes) && !Array.isArray(payload.subscriptions) && !Array.isArray(payload.wireguard_peers) && !payload.app_settings)) throw new Error(text('文件格式错误。', 'Invalid backup file'))
     pendingBackup.value = payload; backupPassphrase.value = ''
   } catch (error: any) { restoreMsg.value = error.response?.data?.error || error.message }
   finally { input.value = ''; backupBusy.value = false }
@@ -164,7 +167,8 @@ async function applyBackup() {
   try {
     const { data } = await client.post('/settings/restore', pendingBackup.value)
     const result = data.restored || {}
-    restoreMsg.value = `Restored ${result.proxy_nodes || 0} nodes, ${result.subscriptions || 0} subscriptions, ${result.app_settings || 0} settings.`
+    restoreMsg.value = text(`已导入 ${result.proxy_nodes || 0} 个节点、${result.subscriptions || 0} 个订阅、${result.app_settings || 0} 条设置。`,
+      `Restored ${result.proxy_nodes || 0} nodes, ${result.subscriptions || 0} subscriptions, ${result.app_settings || 0} settings.`)
     pendingBackup.value = null
   } catch (error: any) { restoreMsg.value = error.response?.data?.error || error.message }
   finally { backupBusy.value = false }

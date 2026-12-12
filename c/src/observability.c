@@ -74,7 +74,10 @@ int sb_observability_target(sb_database *database, const char *host, const char 
     if (!database || !host || !etag || !*etag || strlen(etag) > 256 || !valid_time(now))
         return sb_fail(err, SB_ERR_VALIDATION, "Invalid configuration target");
     sb_database_lock(database); sqlite3 *db = sb_database_handle(database);
-    sqlite3_stmt *st = sbq_prepare(db, "INSERT INTO observability_hosts(host_id,target_etag,target_since) VALUES(?,?,?) ON CONFLICT(host_id) DO UPDATE SET target_since=CASE WHEN target_etag!=excluded.target_etag THEN excluded.target_since ELSE target_since END,target_etag=excluded.target_etag", err);
+    sqlite3_stmt *st = sbq_prepare(db,
+        "INSERT INTO observability_hosts(host_id,target_etag,target_since) VALUES(?,?,?) "
+        "ON CONFLICT(host_id) DO UPDATE SET target_etag=excluded.target_etag,target_since=excluded.target_since "
+        "WHERE target_etag!=excluded.target_etag", err);
     int rc = -1;
     if (st) { sbq_bind_text(st, 1, host); sbq_bind_text(st, 2, etag); sbq_bind_int(st, 3, now); rc = finish(st, err); }
     sb_database_unlock(database); return rc;
@@ -223,7 +226,7 @@ sbj *sb_observability_hosts(sb_database *database, int64_t now, sb_err *err) {
         "SELECT h.id,h.name,h.enabled,h.singbox_state,COALESCE(o.sampled_at,0),COALESCE(o.observed_up,0),COALESCE(o.observed_down,0),"
         "COALESCE(o.counter_resets,0),COALESCE(o.status_at,0),COALESCE(o.target_etag,''),COALESCE(o.applied_etag,''),COALESCE(o.applied_at,0),"
         "COALESCE(s.up_average,0),COALESCE(s.down_average,0),COALESCE(s.connections_max,0),"
-        "(SELECT offline_seconds FROM observability_settings WHERE id=1) "
+        "(SELECT offline_seconds FROM observability_settings WHERE id=1),COALESCE(o.target_since,0) "
         "FROM hosts h LEFT JOIN observability_hosts o ON o.host_id=h.id LEFT JOIN observability_samples s ON s.host_id=h.id AND s.bucket=(o.sampled_at/60)*60 ORDER BY h.name,h.id", err);
     sbj *out = NULL;
     if (st) {
@@ -242,8 +245,18 @@ sbj *sb_observability_hosts(sb_database *database, int64_t now, sb_err *err) {
             sbj_set(item, "down_average", sbj_float(sqlite3_column_double(st, 13)));
             sbj_set_int(item, "connections_max", sbq_int(st, 14));
             sbj_set_bool(item, "online", sbq_int(st, 2) && sbq_int(st, 8) > 0 && now - sbq_int(st, 8) < sbq_int(st, 15));
-            sbj_set_str(item, "app_version", sbj_get_str(runtime, "app_version", ""));
-            sbj_set_str(item, "core_version", sbj_get_str(runtime, "version", ""));
+            sbj_set_int(item, "target_since", sbq_int(st, 16));
+            /* Historical C agents sent their own identity in singbox_version.
+             * It is not a version of the embedded or external proxy engine. */
+            static const char agent_prefix[] = "sb-easy-cpp-agent/";
+            const char *app = sbj_get_str(runtime, "app_version", "");
+            const char *core = sbj_get_str(runtime, "version", "");
+            if (sb_starts_with(core, agent_prefix)) {
+                if (!*app) app = core + sizeof agent_prefix - 1;
+                core = "";
+            }
+            sbj_set_str(item, "app_version", app);
+            sbj_set_str(item, "core_version", core);
             sbj_set_str(item, "last_error", sbj_get_str(runtime, "last_error", ""));
             sbj_set_bool(item, "running", sbj_get_bool(runtime, "running", false)); sbj_free(runtime);
             sbj_arr_push(out, item);

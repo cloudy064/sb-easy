@@ -175,14 +175,13 @@ libraries can be built using `--target runtime`; no compiler is installed in
 that image.
 
 ## Backup & restore
-- DB lives at `./data/sb-easy.db`. Online backup with rotation:
-  ```sh
-  ./scripts/backup.sh           # writes ./backups/sb-easy-<ts>.db.gz
-  ```
-  Schedule via cron (see the script header). The Users/Settings UI also has a
-  full export/import.
-- Restore: stop the container, `gunzip` a backup over `./data/sb-easy.db`
-  (remove `-wal`/`-shm` first), start again.
+
+Run `./scripts/backup.sh` from the Compose project directory for a verified,
+online SQLite backup of `./data/sb-easy.db`. Run `./scripts/backup.sh status` to
+check the latest copy. Archives contain credentials and are unencrypted.
+The Settings page exports selected resources to JSON. Use a full snapshot to
+recover shared defaults, device settings and accounts. See the
+[backup guide](docs/database-backup.md) for scheduling, isolated restore and rollback.
 
 ## Health
 - The container has a healthcheck on `/api/health`; `restart: unless-stopped`

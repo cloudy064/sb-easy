@@ -159,7 +159,7 @@ Default 更新后，未被设备 patch 覆盖的字段在下次同步时生效�
 ## 五、运维
 - **凭据**：服务器 `/root/workspace/sb-easy/.env`（JWT_SECRET / ADMIN_PASSWORD）。首次登录后在
   Users 页改密码。
-- **备份**：DB 在 `./data/sb-easy.db`；`scripts/backup.sh`（在线备份+轮转，见脚本头 cron 示例）。
+- 在项目根目录运行 `./scripts/backup.sh` 在线备份 `./data/sb-easy.db`。定时任务、校验与恢复步骤见[整库备份指南](database-backup.md)。
 - **安全**：随机 `JWT_SECRET`；强 admin 密码；Clash API 监听 `127.0.0.1`；公网部署收紧
   `CORS_ORIGINS` 与防火墙。
 - **健康**：容器 healthcheck + `restart: unless-stopped`，重启/宕机自恢复。

@@ -409,10 +409,16 @@ int sb_agent_client_acknowledge_command(sb_agent_client *client, const char *id,
 
 int sb_agent_client_report_status(sb_agent_client *client, const char *version,
                                   const bool *running, const char *etag, sb_err *err) {
+    return sb_agent_client_report_status_ex(client, version, running, etag, NULL, err);
+}
+
+int sb_agent_client_report_status_ex(sb_agent_client *client, const char *version,
+                                     const bool *running, const char *etag, const char *failure, sb_err *err) {
     sbj *body = sbj_object();
     sbj_set_str(body, "singbox_version", version);
     sbj_set(body, "singbox_running", running ? sbj_bool(*running) : sbj_null());
     sbj_set(body, "config_etag", sbj_str(etag));
+    if (failure) sbj_set_str(body, "last_error", failure);
     sbj_set(body, "capabilities", client->proxy_capability ? sb_proxy_runtime_capabilities() : sbj_array());
     int rc = post_expect_success(client, "/api/agent/status", body, err);
     sbj_free(body);

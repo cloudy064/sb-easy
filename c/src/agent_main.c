@@ -764,6 +764,7 @@ typedef struct {
     int running;                               /* -1 == nullopt */
     char *last_cycle;
     char *last_error;
+    const char *config_error; /* Static, public summary. Local diagnostics stay on the device. */
     sbj *last_telemetry;
     char *last_rule_source;
     bool refresh_requested, reload_requested, restart_requested;
@@ -929,11 +930,19 @@ static void set_running(agent_runtime *rt, bool value) {
     pthread_mutex_unlock(&rt->state_mutex);
 }
 
-static int get_running(agent_runtime *rt) {
+/* Both the poller and the proxy lease service send status. A capability
+ * heartbeat must not erase a failed application or disclose local logs. */
+static int report_status(agent_runtime *rt, sb_agent_client *client, sb_err *err) {
     pthread_mutex_lock(&rt->state_mutex);
-    int value = rt->running;
+    int state = rt->running;
+    char *etag = sb_strdup(rt->last_etag);
+    const char *failure = rt->config_error;
     pthread_mutex_unlock(&rt->state_mutex);
-    return value;
+    bool running = state > 0;
+    int rc = sb_agent_client_report_status_ex(client, AGENT_VERSION, state < 0 ? NULL : &running,
+                                               etag, failure, err);
+    free(etag);
+    return rc;
 }
 
 static void record_error(sb_strvec *errors, const char *operation, const char *message) {
@@ -947,10 +956,9 @@ static int agent_proxy_exchange(void *context, const char *request, size_t lengt
     agent_runtime *rt = context;
     int64_t now = sb_monotonic_ms();
     if (now >= rt->proxy_capability_due_ms) {
-        int state = get_running(rt); bool running = state > 0; char *etag = copy_etag(rt); sb_err ignored = {0};
-        if (!sb_agent_client_report_status(rt->proxy_client, AGENT_VERSION, state < 0 ? NULL : &running, etag, &ignored))
+        sb_err ignored = {0};
+        if (!report_status(rt, rt->proxy_client, &ignored))
             rt->proxy_capability_due_ms = sb_monotonic_ms() + 60000;
-        free(etag);
     }
     return sb_agent_client_proxy_exchange(rt->proxy_client, request, length, response, response_length, err);
 }
@@ -1062,7 +1070,6 @@ static int apply_config(agent_runtime *rt, const sb_agent_config_response *confi
     free(prepared);
     if (rc != 0) return -1;
     set_running(rt, !rt->singbox_managed || sb_singbox_supervisor_running(rt->supervisor));
-    set_etag(rt, config->etag);
     set_rule_source(rt, config->rule_source);
     printf("applied config %s\n", config->etag);
     return 0;
@@ -1142,8 +1149,12 @@ static int run_commands(agent_runtime *rt, sb_err *err) {
         if (changes_running_state)
             set_running(rt, rt->singbox_managed ? sb_singbox_supervisor_running(rt->supervisor)
                                                 : result.success);
+        /* Managed engine failures can quote paths and node credentials. */
+        const char *summary = result.detail;
+        if (changes_running_state && rt->singbox_managed && !result.success)
+            summary = "Proxy engine command failed. Check the local agent log.";
         rc = sb_agent_client_acknowledge_command(rt->client, commands.items[i].id, result.success,
-                                                 result.detail, err);
+                                                 summary, err);
         free(result.detail);
         if (rc != 0) break;
     }
@@ -1200,8 +1211,10 @@ static int apply_confirmed_state(agent_runtime *rt, sbj *snapshot, sb_err *err) 
     if (rt->applied_state_hash && strcmp(hash, rt->applied_state_hash) == 0) {
         set_rule_source(rt, sbj_get_str(snapshot, "rule_source", "profile"));
         const char *etag = sbj_get_str(snapshot, "etag", "");
-        if (*etag) set_etag(rt, etag);
-        free(hash); sbj_free(signature); return reconcile_selectors(rt, err);
+        free(hash); sbj_free(signature);
+        int rc = reconcile_selectors(rt, err);
+        if (!rc && *etag) set_etag(rt, etag);
+        return rc;
     }
     const sbj *settings = sbj_get(signature, "settings");
     sbj *input = sbj_get(signature, "config");
@@ -1214,11 +1227,16 @@ static int apply_confirmed_state(agent_runtime *rt, sbj *snapshot, sb_err *err) 
     response.rule_source = sb_strdup(sbj_get_str(snapshot, "rule_source", "profile"));
     int rc = apply_config(rt, &response, &options, err);
     sb_agent_config_options_free(&options);
+    if (!rc) {
+        free(rt->applied_state_hash); rt->applied_state_hash = hash;
+        rt->selector_reconcile_pending = true;
+        /* A freshly installed file may still be using yesterday's cached
+         * selector. Acknowledge only after the core accepted every choice. */
+        rc = reconcile_selectors(rt, err);
+        if (!rc) set_etag(rt, response.etag);
+    } else free(hash);
     sb_agent_config_response_free(&response);
-    if (rc) { free(hash); return rc; }
-    free(rt->applied_state_hash); rt->applied_state_hash = hash;
-    rt->selector_reconcile_pending = true;
-    return reconcile_selectors(rt, err);
+    return rc;
 }
 
 /* Network I/O never holds state_mutex. Acknowledgement preserves edits queued
@@ -1242,8 +1260,10 @@ static int sync_configuration(agent_runtime *rt, sb_err *err) {
         char *etag = copy_etag(rt); sb_agent_config_response response;
         int rc = sb_agent_client_poll_config(rt->client, etag, &response, err); free(etag);
         if (!rc) {
-            if (response.modified) rc = apply_config(rt, &response, &rt->transform_options, err);
-            else set_rule_source(rt, response.rule_source);
+            if (response.modified) {
+                rc = apply_config(rt, &response, &rt->transform_options, err);
+                if (!rc) set_etag(rt, response.etag);
+            } else set_rule_source(rt, response.rule_source);
             sb_agent_config_response_free(&response);
         }
         return rc;
@@ -1282,13 +1302,29 @@ static int sync_configuration(agent_runtime *rt, sb_err *err) {
     return 0;
 }
 
+/* Errors from the core can contain node credentials, paths and private URLs.
+ * Only these fixed messages may leave the agent over the status API. */
+static const char *config_error_summary(const agent_runtime *rt, const sb_err *err) {
+    if (err->code == SB_ERR_CONFLICT) return "Configuration conflict: review pending edits.";
+    if (err->code == SB_ERR_VALIDATION || err->code == SB_ERR_BAD_JSON)
+        return "Configuration validation failed.";
+    if (err->code == SB_ERR_IO) return "Configuration file or process error.";
+    if (rt->selector_reconcile_pending) return "Node selection pending: check the local controller.";
+    if (err->code == SB_ERR_UPSTREAM) return "Configuration synchronization failed.";
+    return "Configuration could not be applied. Check the local agent log.";
+}
+
 static bool run_cycle(agent_runtime *rt) {
     sb_strvec errors = {0};
+    const char *failure = NULL;
     queued_actions actions = take_queued_actions(rt);
     {
         sb_err error = {0};
         int rc = sync_configuration(rt, &error);
-        if (rc != 0) record_error(&errors, "config poll/apply", error.msg);
+        if (rc != 0) {
+            failure = config_error_summary(rt, &error);
+            record_error(&errors, "config poll/apply", error.msg);
+        }
     }
     {
         sb_err error = {0};
@@ -1300,6 +1336,8 @@ static bool run_cycle(agent_runtime *rt) {
         set_running(rt, sb_singbox_supervisor_running(rt->supervisor));
         const char *last_error = sb_singbox_supervisor_last_error(rt->supervisor);
         if (last_error) {
+            if (!failure && !sb_singbox_supervisor_running(rt->supervisor))
+                failure = "Proxy engine failed to start.";
             char *line = sb_asprintf("managed sing-box: %s", last_error);
             fprintf(stderr, "%s\n", line);
             sb_strvec_push_take(&errors, line);
@@ -1324,13 +1362,11 @@ static bool run_cycle(agent_runtime *rt) {
     }
     {
         sb_err error = {0};
-        int running = get_running(rt);
-        bool running_value = running > 0;
-        char *etag = copy_etag(rt);
-        if (sb_agent_client_report_status(rt->client, AGENT_VERSION,
-                                          running < 0 ? NULL : &running_value, etag, &error) != 0)
+        pthread_mutex_lock(&rt->state_mutex);
+        rt->config_error = failure;
+        pthread_mutex_unlock(&rt->state_mutex);
+        if (report_status(rt, rt->client, &error) != 0)
             record_error(&errors, "status report", error.msg);
-        free(etag);
     }
     finish_cycle(rt, &errors);
     bool ok = errors.len == 0;

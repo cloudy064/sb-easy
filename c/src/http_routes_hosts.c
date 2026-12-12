@@ -1025,9 +1025,16 @@ static int handle_config_state(sb_http_req *req, sb_http_resp *resp, sb_err *err
     state = host_config_state(req->server, &host, agent, body, err);
     if (!state) goto done;
 
-    /* Only the state API needs this metadata. Downloads hash their own body,
-     * which may include a subscription envelope. */
+    /* A device can change just its selector or routing settings without changing
+     * the rendered JSON. Keep the legacy download hash when there are no such
+     * settings. Otherwise hash both complete JSON objects in a fixed order. */
     char *text = sbj_dump(sbj_get(state, "config"), 2);
+    const sbj *settings = sbj_get(state, "agent_settings");
+    if (sbj_obj_len(settings)) {
+        char *extra = sbj_dump(settings, -1);
+        char *both = sb_asprintf("%s\n%s", text, extra);
+        free(text); free(extra); text = both;
+    }
     char *etag = sb_config_etag(host.id, text, req->server->opts.config_hash_seed);
     free(text);
     if (!etag) {
@@ -1041,6 +1048,10 @@ static int handle_config_state(sb_http_req *req, sb_http_resp *resp, sb_err *err
     if (sb_http_require_profile(req->server, "default", &profile, err) == 0)
         sbj_set(state, "profile_name", sbj_strn(S(profile.name), profile.name_len));
     sb_config_profile_free(&profile);
+    /* Only a successful device request counts as delivery. Admin edits and
+     * previews must not start the unacknowledged-configuration timer. */
+    if (agent && sb_observability_target(sb_store_database(req->server->store), host.id,
+                                         etag, sb_unix_now(), err) != 0) goto done;
     sb_resp_header(resp, "Cache-Control", "no-store");
     sb_resp_header(resp, "ETag", etag);
     sb_resp_json(resp, 200, state); state = NULL; rc = 0;

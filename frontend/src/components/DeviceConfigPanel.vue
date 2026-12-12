@@ -36,6 +36,7 @@ import client from '../api/client'
 import { useI18n } from '../composables/i18n'
 
 interface ConfigState {
+  etag?: string
   base_version: number
   patch_version: number
   base: Record<string, unknown>
@@ -44,7 +45,7 @@ interface ConfigState {
   agent_settings: Record<string, unknown>
 }
 const props = withDefaults(defineProps<{ hostId: string; runtimeSettings?: boolean }>(), { runtimeSettings: true })
-const emit = defineEmits<{ (e: 'updated', config: Record<string, unknown>): void }>()
+const emit = defineEmits<{ (e: 'updated', config: Record<string, unknown>, etag?: string): void }>()
 const { locale } = useI18n()
 const zh = computed(() => locale.value === 'zh')
 const state = ref<ConfigState | null>(null)
@@ -61,7 +62,7 @@ function accept(value: ConfigState) {
   latest.value = null
   draft.value = pretty(value.patch)
   settingsDraft.value = pretty(value.agent_settings)
-  emit('updated', value.config)
+  emit('updated', value.config, value.etag)
 }
 async function refresh() {
   const requested = ++generation

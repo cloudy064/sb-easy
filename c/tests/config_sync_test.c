@@ -1,5 +1,6 @@
 #include "test.h"
 #include "http_test_support.h"
+#include "sb/config_etag.h"
 #include "sb/config_sync.h"
 #include "sb/tailscale.h"
 
@@ -49,7 +50,11 @@ TEST(http_sync_cas_fanout_reset_and_legacy_download) {
     sb_test_request_ex(&t, "PUT", "/api/agent/config-state", body, "legacy-self-token", NULL, &r);
     CHECK_EQ_INT(r.status, 409); sb_test_response_free(&r); free(body); sbj_free(write);
     sb_test_request_ex(&t, "GET", "/api/agent/config", NULL, "legacy-self-token", NULL, &r);
-    CHECK_EQ_INT(r.status, 200); CHECK(sbj_equal(r.json, effective)); CHECK_STR(r.etag, etag);
+    CHECK_EQ_INT(r.status, 200); CHECK(sbj_equal(r.json, effective));
+    /* This download contains only the config. It cannot confirm application
+     * of the Android settings that were included in the state response. */
+    char *download_etag = sb_config_etag("self", r.body, "contract-seed");
+    CHECK_STR(r.etag, download_etag); CHECK(!sb_streq(r.etag, etag)); free(download_etag);
     sb_test_response_free(&r);
     sb_test_request_ex(&t, "GET", "/api/config/sing-box/full", NULL, NULL, NULL, &r);
     CHECK_EQ_INT(r.status, 200); CHECK(sbj_equal(r.json, effective));

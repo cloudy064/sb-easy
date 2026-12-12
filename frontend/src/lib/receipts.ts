@@ -1,0 +1,44 @@
+export interface DeviceReceipt {
+  host_id: string
+  online: boolean
+  running: boolean
+  target_etag: string
+  applied_etag: string
+  applied_at: number
+  status_at: number
+  last_error: string
+}
+
+// A snapshot describes one revision. Do not infer success from a heartbeat,
+// or attribute a previous revision's failure to a newly saved draft.
+export function progress(host?: DeviceReceipt, expected = host?.target_etag) {
+  if (!host || !expected) return 'unknown'
+  if (host.target_etag !== expected) return 'waiting'
+  if (!host.online) return 'offline'
+  if (host.last_error) return 'failed'
+  if (host.applied_etag !== expected || !host.applied_at) return 'received'
+  return host.running ? 'applied' : 'stopped'
+}
+
+export const stages = {
+  unknown: ['尚无下发记录', 'No delivery recorded', 'gray'],
+  waiting: ['已保存，待设备领取', 'Saved, waiting for device', 'blue'],
+  offline: ['已领取，等待设备上线确认', 'Delivered, awaiting device status', 'yellow'],
+  failed: ['设备报告错误', 'Device reported an error', 'red'],
+  received: ['已领取，待确认生效', 'Delivered, awaiting confirmation', 'blue'],
+  stopped: ['已应用，内核未运行', 'Applied, engine not running', 'yellow'],
+  applied: ['已生效', 'Applied and running', 'green'],
+} as const
+
+const deviceErrors: Record<string, string> = {
+  'Configuration conflict: review pending edits.': '配置有冲突，请核对设备上待提交的修改。',
+  'Configuration validation failed.': '配置未通过校验。',
+  'Configuration file or process error.': '配置文件或进程异常。',
+  'Node selection pending: check the local controller.': '节点选择尚未生效，请检查本地控制器。',
+  'Configuration synchronization failed.': '同步配置失败。',
+  'Configuration could not be applied. Check the local agent log.': '无法应用配置，请检查本地客户端日志。',
+  'Proxy engine failed to start.': '代理内核启动失败。',
+}
+export function deviceError(message: string, locale: string) {
+  return locale === 'zh' && Object.hasOwnProperty.call(deviceErrors, message) ? deviceErrors[message] : message
+}

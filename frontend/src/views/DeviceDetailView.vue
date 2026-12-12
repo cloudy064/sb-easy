@@ -18,6 +18,8 @@
       </div>
     </div>
 
+    <DeviceReceipts v-if="host" :key="id" :host-id="id" :local="isSelf"
+      :expected="auth.isAdmin && !isSelf && tab === 'config' ? expected : undefined" :focus-id="commandId" />
     <div class="tabs">
       <button v-for="tb in tabs" :key="tb.key" :class="['tab', { active: tab === tb.key }]" @click="tab = tb.key">{{ tb.label }}</button>
     </div>
@@ -37,7 +39,7 @@
 
     <!-- CONFIG -->
     <div v-if="tab === 'config'">
-      <DeviceConfigPanel v-if="auth.isAdmin" :host-id="id" :runtime-settings="!isSelf" @updated="config = $event" />
+      <DeviceConfigPanel v-if="auth.isAdmin" :host-id="id" :runtime-settings="!isSelf" :key="id" @updated="showConfig" />
       <div class="flex-between mb-3">
         <span class="text-xs text-muted">{{ t('device.tab.config.hint') }}</span>
         <div class="flex-center gap-2">
@@ -183,6 +185,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from '../composables/i18n'
+import DeviceReceipts from '../components/DeviceReceipts.vue'
 import { usePolling } from '../composables/polling'
 import { useAuthStore } from '../stores/auth'
 import { useHostsStore } from '../stores/hosts'
@@ -214,6 +217,12 @@ const tabs = computed(() => [
 const host = computed(() => hostsStore.hosts.find(h => h.id === id.value))
 const isSelf = computed(() => !!host.value?.capabilities?.is_self)
 const config = ref<any>(null)
+const commandId = ref(''), expected = ref('')
+function showConfig(value: Record<string, unknown>, etag = '') {
+  config.value = value
+  expected.value = etag
+}
+watch(id, () => { commandId.value = ''; expected.value = ''; config.value = null })
 const configPretty = computed(() => (config.value ? JSON.stringify(config.value, null, 2) : ''))
 const copied = ref(false)
 const showManage = ref(false)
@@ -339,7 +348,11 @@ function downloadConfig() {
   a.href = url; a.download = `${(host.value?.name || id.value).replace(/\s+/g, '_')}-config.json`; a.click(); URL.revokeObjectURL(url)
 }
 async function cmd(command: 'reload' | 'restart') {
-  try { await hostsStore.enqueueCommand(id.value, command); notify(t('hosts.cmd.queued')) } catch { notify(t('hosts.cmd.failed')) }
+  const target = id.value
+  try {
+    const queued = await hostsStore.enqueueCommand(target, command)
+    if (id.value === target) commandId.value = queued.id
+  } catch { notify(t('hosts.cmd.failed')) }
 }
 async function onManageSaved() { showManage.value = false; await hostsStore.fetchHosts() }
 function notify(m: string) { toast.value = m; setTimeout(() => (toast.value = ''), 2200) }

@@ -86,6 +86,9 @@ int sb_agent_client_acknowledge_command(sb_agent_client *client, const char *id,
 /* running: NULL -> null; etag: NULL -> null. */
 int sb_agent_client_report_status(sb_agent_client *client, const char *version,
                                   const bool *running, const char *etag, sb_err *err);
+/* failure must be a public, redacted summary, never raw logs or command output. */
+int sb_agent_client_report_status_ex(sb_agent_client *client, const char *version,
+                                     const bool *running, const char *etag, const char *failure, sb_err *err);
 /* Raw, bounded lease request transport. It sends these exact bytes with no
  * redirects, caps the total network deadline at 5 seconds and response at
  * 4 MiB. The caller owns identity/sequence validation and frees *response. */

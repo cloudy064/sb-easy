@@ -2,19 +2,34 @@
   <div>
     <div class="page-header">
       <h2>{{ t('page.downloads.title') }}</h2>
-      <p class="text-sm text-muted">{{ t('page.downloads.desc') }}</p>
+      <p class="text-sm text-muted">{{ text('选择手动下载的版本。浏览器会记住此选择，设备的自动更新设置保持不变。', 'Choose a channel for manual downloads. This browser remembers your choice. Device update settings stay unchanged.') }}</p>
+    </div>
+
+    <div class="channel-bar">
+      <div class="channels" role="group" :aria-label="text('下载渠道', 'Download channel')">
+        <button v-for="item in channels" :key="item" type="button" :data-channel="item"
+                :aria-pressed="item === channel" @click="selectChannel(item)">
+          {{ label(item) }}
+        </button>
+      </div>
+      <p class="text-sm text-muted" aria-live="polite">
+        {{ channel === 'previews'
+          ? text('预览版仅供测试。安装前请备份配置并核对校验值。', 'For testing only. Back up your settings and verify the checksum before installation.')
+          : text('仅显示 GitHub 常规发布。安装前请查看各平台的签名说明。', 'Only regular GitHub releases are shown. Check the signing notice for your platform.') }}
+      </p>
     </div>
 
     <div class="platform-grid">
       <article v-for="platform in platforms" :key="platform.id" class="card platform-card" :data-platform="platform.id">
         <div class="platform-heading">
           <h3>{{ platform.name }}</h3>
-          <span class="stage-badge">{{ t(`downloads.channel.${platform.release?.channel ?? 'unpublished'}`) }}</span>
+          <span v-if="platform.release || !platform.other" class="stage-badge">{{ t(`downloads.channel.${platform.release?.channel ?? 'unpublished'}`) }}</span>
         </div>
         <p class="text-sm text-muted platform-summary">{{ t(`downloads.summary.${platform.id}`) }}</p>
         <dl class="version-details">
-          <div><dt>{{ t('downloads.version') }}</dt><dd>{{ platform.release?.version ?? platform.version }}</dd></div>
-          <div><dt>{{ t('downloads.core') }}</dt><dd>sing-box {{ platform.release?.core_version ?? currentCore }}</dd></div>
+          <div v-if="platform.release"><dt>{{ t('downloads.version') }}</dt><dd>{{ platform.release.version }}</dd></div>
+          <div v-if="platform.release"><dt>{{ t('downloads.core') }}</dt><dd>sing-box {{ platform.release.core_version }}</dd></div>
+          <div v-if="platform.release"><dt>{{ text('核验日期', 'Verified') }}</dt><dd>{{ platform.release.verified_at }}</dd></div>
           <div><dt>{{ t('downloads.requirements') }}</dt><dd>{{ t(`downloads.requirements.${platform.id}`) }}</dd></div>
         </dl>
         <template v-if="platform.release">
@@ -40,10 +55,13 @@
             </div>
           </details>
         </template>
-        <p v-else class="text-sm text-muted unavailable">{{ t('downloads.noPackage') }}</p>
+        <p v-else class="text-sm text-muted unavailable">{{ platform.other ? text('此渠道暂无安装包。', 'No package in this channel.') : t('downloads.noPackage') }}</p>
+        <button v-if="platform.other" type="button" class="btn-secondary btn-sm switch-channel" @click="selectChannel(otherChannel)">
+          {{ text('切换至', 'Switch to') }} {{ label(otherChannel) }} · {{ platform.name }} {{ platform.other.version }}
+        </button>
         <div class="source-build">
           <span>{{ t('downloads.sourceVersion') }} <strong>{{ platform.version }}</strong> · sing-box {{ currentCore }}</span>
-          <span v-if="platform.release?.version !== platform.version" class="text-muted">{{ t('downloads.notPublished') }}</span>
+          <span v-if="platform.release?.version !== platform.version && platform.other?.version !== platform.version" class="text-muted">{{ t('downloads.notPublished') }}</span>
           <a :href="platform.docs" target="_blank" rel="noopener noreferrer">{{ t('downloads.buildDocs') }}</a>
         </div>
       </article>
@@ -53,32 +71,53 @@
 </template>
 
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import releases from '../../../config/client-releases.json'
 import runtime from '../../../config/runtime-versions.json'
 import { useI18n } from '../composables/i18n'
 
-const { t } = useI18n()
+const { t, text } = useI18n()
 interface Release {
   version: string
   core_version: string
   channel: string
+  verified_at: string
   release_url: string
   checksums_url: string
   source_url: string
   features?: { packet_capture?: boolean; http_debug?: boolean }
   artifacts: Array<{ name: string; architecture: string; format: string; size: number; url: string; sha256: string }>
 }
-const published: Partial<Record<string, Release>> = releases.published
+const channels = ['published', 'previews'] as const
+type Channel = typeof channels[number]
+const storageKey = 'sb-easy-download-channel'
+const channel = ref<Channel>('published')
+try {
+  if (localStorage.getItem(storageKey) === 'previews') channel.value = 'previews'
+} catch { /* Browsing without persistent storage. */ }
+function selectChannel(value: Channel) {
+  channel.value = value
+  try { localStorage.setItem(storageKey, value) } catch { /* Session only. */ }
+}
+const label = (value: Channel) => value === 'previews' ? text('测试预览', 'Preview') : text('常规发布', 'Regular')
+const otherChannel = computed<Channel>(() => channel.value === 'previews' ? 'published' : 'previews')
+const catalogs: Record<Channel, Partial<Record<string, Release>>> = releases
 const currentCore = runtime.sing_box.version
 const names = { android: 'Android', windows: 'Windows', linux: 'Linux desktop', apple: 'macOS / iOS / tvOS' }
-const platforms = (Object.keys(names) as Array<keyof typeof names>).map(id => ({
-  id, name: names[id], version: releases.development[id].version, release: published[id],
+const platforms = computed(() => (Object.keys(names) as Array<keyof typeof names>).map(id => ({
+  id, name: names[id], version: releases.development[id].version,
+  release: catalogs[channel.value][id], other: catalogs[otherChannel.value][id],
   docs: `${releases.repository}/blob/master/${id}/README.md`,
-}))
+})))
 </script>
 
 <style scoped>
 .page-header p { margin-top: .3rem; }
+.channel-bar { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem 1rem; margin-bottom:1rem; }
+.channels { display:inline-flex; padding:.2rem; border:1px solid var(--paper-border); border-radius:var(--radius); background:var(--paper-muted); }
+.channels button { padding:.5rem 1rem; color:var(--ink-secondary); background:none; border:0; border-radius:var(--radius-sm); font-weight:600; cursor:pointer; }
+.channels button[aria-pressed=true] { background:var(--paper-surface); box-shadow:var(--paper-shadow-card); color:var(--accent); }
+.switch-channel { margin-top:.8rem; white-space:normal; }
 .platform-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .platform-card { padding: 1.5rem; min-width: 0; }
 .platform-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem; }
@@ -90,6 +129,7 @@ const platforms = (Object.keys(names) as Array<keyof typeof names>).map(id => ({
 .version-details dd { margin: 0; font-size: .85rem; font-weight: 600; }
 .download-actions, .release-links { display: flex; gap: .6rem; flex-wrap: wrap; }
 .download-button { display: inline-flex; align-items: center; gap: .45rem; padding: .65rem .85rem; border-radius: var(--radius-sm); text-decoration: none; font-size: .8rem; }
+.download-button:hover { color:white; }
 .download-button small { font-size: .65rem; font-weight: 400; opacity: .8; }
 .release-note { margin: 1rem 0 .6rem; color: var(--ink-muted); line-height: 1.6; }
 .release-links { font-size: .78rem; gap: 1rem; }

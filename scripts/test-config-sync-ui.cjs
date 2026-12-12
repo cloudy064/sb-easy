@@ -39,9 +39,9 @@ async function main() {
     assert(ready)
     const login = await fetch(origin + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) })
     const { token } = await login.json()
-    async function api(url, body, method) {
+    async function api(url, body, method, credential = token) {
       const response = await fetch(origin + '/api' + url, { method: method || (body ? 'POST' : 'GET'),
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+        headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
       const value = await response.json()
       assert.equal(response.status, 200, JSON.stringify(value))
       return value
@@ -99,6 +99,24 @@ async function main() {
     await panel.getByRole('button', { name: 'Save to server', exact: true }).click()
     await page.waitForFunction(() => !document.querySelector('.sync-panel button').disabled)
     assert.deepEqual((await api(endpoint)).patch, { log: { level: 'debug' } })
+
+    const receipts = page.locator('.receipts')
+    const { agent_token } = await api('/hosts/' + host.id + '/token')
+    const agent = (path, body) => api('/agent/' + path, body, undefined, agent_token)
+    await receipts.getByText('Saved, waiting for device').waitFor()
+    await agent('status', { singbox_running: true, config_etag: 'previous' })
+    const fetched = await agent('config-state')
+    await receipts.getByText('Delivered, awaiting confirmation').waitFor()
+    await agent('status', { singbox_running: true, config_etag: fetched.etag, last_error: 'Fixture failed' })
+    await receipts.getByText('Fixture failed').waitFor()
+    await agent('status', { singbox_running: true, config_etag: fetched.etag })
+    await receipts.getByText('Applied and running').waitFor()
+    await page.getByRole('button', { name: 'Reload', exact: true }).click()
+    await receipts.getByText('Queued', { exact: true }).waitFor()
+    const pending = await agent('commands')
+    assert.equal(pending.length, 1)
+    await agent('commands/' + pending[0].id + '/ack', { status: 'done', result: 'test receipt' })
+    await receipts.getByText('Completed', { exact: true }).waitFor()
 
     await draft.fill('{"log":{"level":"error"}}')
     const current = await api(endpoint)

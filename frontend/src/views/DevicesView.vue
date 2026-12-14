@@ -49,7 +49,8 @@
             </h3>
             <p class="subtitle truncate">
               <span :class="{ connected:online(d) }">● {{ hostStatus(d) }}</span>
-              <span v-if="d.capabilities.platform"> · {{ d.capabilities.platform }}</span>
+              <span v-if="d.capabilities.platform === 'lite'"> · Lite · {{ d.capabilities.model || d.capabilities.architecture }}</span>
+              <span v-else-if="d.capabilities.platform"> · {{ d.capabilities.platform }}</span>
               <span v-if="d.tailscale?.enabled"> · {{ d.tailscale.hostname || 'Tailscale' }}</span>
             </p>
           </div>
@@ -62,7 +63,10 @@
           <dt>{{ t('devices.host.proxies') }}</dt>
           <dd>{{ d.assigned_outbounds ? d.assigned_outbounds + ' ' + t('devices.host.proxies.n') : t('devices.host.proxies.all') }}</dd>
           <dt>sing-box</dt><dd class="truncate">{{ singboxState(d) || '—' }}</dd>
-          <dt>Clash API</dt><dd class="truncate" :title="d.clash_api || ''">{{ d.clash_api || '—' }}</dd>
+          <template v-if="d.capabilities.platform === 'lite'">
+            <dt>sb-easy Lite</dt><dd class="truncate">{{ liteVersion(d) }} · {{ d.capabilities.architecture }}</dd>
+          </template>
+          <template v-else><dt>Clash API</dt><dd class="truncate" :title="d.clash_api || ''">{{ d.clash_api || '—' }}</dd></template>
         </dl>
         <DeviceReceipts v-if="commandIds.has(d.id)" :host-id="d.id" :focus-id="commandIds.get(d.id)" compact
           :host-name="d.name" :can-operate="auth.isAdmin || d.access?.operate" @queued="commandIds.set(d.id, $event)" />
@@ -121,6 +125,14 @@
               <label class="text-sm">{{ t('device.enroll.manual') }}</label>
               <textarea readonly rows="3" :value="enrollment.authorization.enrollment_uri"></textarea>
               <button class="btn-secondary btn-sm" @click="copyEnrollment(enrollment.authorization.enrollment_uri)">{{ t('action.copy') }}</button>
+              <section class="lite-enrollment">
+                <strong>{{ locale === 'zh' ? 'Lite 无屏网关' : 'Headless Lite gateway' }}</strong>
+                <p>{{ locale === 'zh' ? '安装并重启后，将注册文件保存到电脑上的 Lite 工具目录，在此目录运行下方命令。请替换设备序列号。' : 'After installation and reboot, save the file next to device.py on your computer. Replace SERIAL and run the command there.' }}</p>
+                <button class="btn-secondary btn-sm" data-testid="lite-bootstrap" @click="downloadLite(enrollment.authorization)">
+                  {{ locale === 'zh' ? '下载 Lite 注册文件' : 'Download Lite enrollment' }}
+                </button>
+                <code>python3 device.py -s SERIAL configure --bootstrap bootstrap.json</code>
+              </section>
             </div>
           </div>
           <div class="modal-actions">
@@ -183,6 +195,9 @@
                 <label class="text-sm">{{ t('device.enroll.manual') }}</label>
                 <textarea readonly rows="4" :value="qr.enrollment.enrollment_uri"></textarea>
                 <button class="btn-secondary btn-sm" @click="copyEnrollment(qr.enrollment.enrollment_uri)">{{ t('action.copy') }}</button>
+              <button class="btn-secondary btn-sm" data-testid="lite-bootstrap" @click="downloadLite(qr.enrollment)">
+                {{ locale === 'zh' ? '下载 Lite 注册文件' : 'Download Lite enrollment' }}
+              </button>
               </div>
             </div>
             <div v-else class="qr-empty-action">
@@ -244,6 +259,26 @@ const manageHost = ref<Host | null>(null)
 async function onManageSaved() {
   manageHost.value = null
   await hostsStore.fetchHosts()
+}
+
+function liteVersion(host: Host): string {
+  try { return JSON.parse(host.singbox_state || '{}').app_version || host.capabilities.app_version || '—' }
+  catch { return host.capabilities.app_version || '—' }
+}
+
+function downloadLite(data: AgentEnrollment) {
+  const { server, code } = data
+  if (!code || /[?#@\\\s]/.test(server) || !(/^https:\/\/[^/]+/.test(server) || /^http:\/\/(127\.0\.0\.1|\[::1\]):[0-9]+(\/|$)/.test(server))) {
+    notify(locale.value === 'zh' ? '请先为管理中心配置 HTTPS 地址。' : 'Configure an HTTPS public server URL first.', false)
+    return
+  }
+  const blob = new Blob([JSON.stringify({ server, code })], { type: 'application/json' })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = 'bootstrap.json'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+  notify(locale.value === 'zh' ? '注册文件包含一次性注册码，请妥善保管，注册后删除。' : 'Keep this one-time code private. Delete the file after registration.')
 }
 
 function singboxState(d: Host): string {
@@ -309,7 +344,7 @@ async function createDeviceEnrollment() {
       const host = await hostsStore.createHost({
         ...settings,
         profile_id: 'default',
-        capabilities: { runs_singbox: true, is_wg_member: false, is_self: false },
+        capabilities: { runs_singbox: true, is_self: false },
       })
       dialog.hostId = host.id
     } else {
@@ -473,6 +508,10 @@ function enrollmentExpiry(value: string) { return new Date(value.replace(' ', 'T
 .enrollment-info { display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; }
 .enrollment-info textarea { width: 100%; resize: vertical; font-family: var(--font-mono); font-size: 0.72rem; }
 .cmd-box { background: var(--paper-bg); border: 1px solid var(--paper-border); border-radius: var(--radius-sm); padding: 0.75rem; font-family: var(--font-mono); font-size: 0.72rem; overflow-wrap: anywhere; color: var(--ink-primary); }
+.lite-enrollment { display:grid; gap:.55rem; padding:.85rem; border-radius:var(--radius-sm); background:var(--accent-subtle); font-size:.82rem; }
+.lite-enrollment p { color:var(--ink-secondary); margin:0; line-height:1.55; }
+.lite-enrollment button { justify-self:start; }
+.lite-enrollment code { overflow-wrap:anywhere; font-size:.75rem; }
 .enrollment-meta { display: flex; flex-direction: column; gap: 0.15rem; }
 .enrollment-meta span { color: var(--ink-muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: .04em; }
 .enrollment-meta strong { font-size: .82rem; overflow-wrap: anywhere; }

@@ -262,16 +262,16 @@ def run(args, root):
                              "clash_api": "http://controller\0tail:9090///", "clash_secret": "secret\0tail"}
         reference_host = api("/api/hosts", dict(connection_fields, name="connection-field-check",
             profile_id=prof["id"], capabilities={"runs_singbox": False, "is_wg_member": False}))
-        for key in ("wg_address", "wg_endpoint", "clash_api"):
-            assert reference_host[key] == connection_fields[key]
+        assert reference_host["clash_api"] == connection_fields["clash_api"]
+        assert "wg_address" not in reference_host and "wg_endpoint" not in reference_host
         for suffix in ("tail", "updated"):
             connection_fields = {"wg_address": "10.0.0.2/32\0" + suffix,
                 "wg_public_key": "public\0" + suffix, "wg_endpoint": "endpoint:51820\0" + suffix,
                 "clash_api": "http://controller\0" + suffix + ":9090///", "clash_secret": "secret\0" + suffix}
             reference_host = api("/api/hosts/" + reference_host["id"], connection_fields, "PUT")
             listed = next(entry for entry in api("/api/hosts") if entry["id"] == reference_host["id"])
-            for key in ("wg_address", "wg_public_key", "wg_endpoint", "clash_api"):
-                assert reference_host[key] == listed[key] == connection_fields[key]
+            assert reference_host["clash_api"] == listed["clash_api"] == connection_fields["clash_api"]
+            assert all(key not in listed for key in ("wg_address", "wg_public_key", "wg_endpoint"))
             rendered = api("/api/hosts/" + reference_host["id"] + "/config")
             assert rendered["experimental"]["clash_api"]["external_controller"] == "controller\0" + suffix + ":9090"
             assert rendered["experimental"]["clash_api"]["secret"] == connection_fields["clash_secret"]
@@ -344,7 +344,7 @@ def run(args, root):
         assert ack(late, "done", "late success") == 200
         assert api(queue)[0]["status"] == "done"
         print("PASS: command dispatch, expiry, cancellation, retry races and immutable terminal receipts")
-        # Seed only this isolated database; WG_ENABLED=false prevents interface changes.
+        # An archived peer must not expose a downloadable config or a management endpoint.
         peer_name = "host: " + host["name"]
         with sqlite3.connect(root / "panel.db") as db:
             db.execute("insert or replace into app_settings(key,value) values ('wg_server_key',?)",
@@ -352,18 +352,9 @@ def run(args, root):
             db.execute("insert into wireguard_peers(id,name,private_key,public_key,address,host_id) "
                        "values ('name-test',?,'test-peer-private','test-peer-public','10.59.32.44/32',?)",
                        (peer_name, host["id"]))
-        updated_peer = api("/api/wireguard/peers/name-test", {"notes": "note\0tail"}, "PUT")
-        assert updated_peer["notes"] == "note\0tail"
-        peers = api("/api/wireguard/peers")
-        assert next(peer for peer in peers if peer["id"] == "name-test")["notes"] == "note\0tail"
-        for path, name, suffix in [
-                ("/api/wireguard/peers/name-test/config", peer_name, ".conf"),
-                ("/api/hosts/" + host["id"] + "/wg-config", host["name"], "-wg.conf")]:
-            status, headers, raw = request(path)
-            assert status == 200 and host["name"].encode() in raw
-            assert b"PrivateKey = test-peer-private" in raw and b"PersistentKeepalive = 25" in raw
-            disposition = next(v for k, v in headers.items() if k.lower() == "content-disposition")
-            assert disposition == 'attachment; filename="' + name.replace(" ", "_") + suffix + '"'
+        for path in ("/api/wireguard/peers/name-test/config", "/api/hosts/" + host["id"] + "/wg-config"):
+            status, _, raw = request(path)
+            assert status == 404 and b"test-peer-private" not in raw
         with sqlite3.connect(root / "panel.db") as db:
             db.execute("delete from wireguard_peers where id='name-test'")
         api("/api/hosts/" + host["id"], method="DELETE")

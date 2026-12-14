@@ -132,23 +132,9 @@ static int configure(int argc, char **argv, sb_http_server_options *options, cha
     options->self_singbox_interval_seconds = interval < 2 ? 2 : interval;
     options->subscription_auto_refresh = environment_flag("SUBSCRIPTION_AUTO_REFRESH", true);
     options->singbox_validate_config = environment_flag("SINGBOX_VALIDATE_CONFIG", true);
-    options->wireguard_enabled = environment_flag("WG_ENABLED", true);
-    sb_str_set(&options->wireguard_interface, environment("WG_INTERFACE", "wg0"));
-    uint64_t wireguard_port = 0;
-    if (environment_integer("WG_PORT", 51820, &wireguard_port, err) != 0) return -1;
-    if (wireguard_port == 0 || wireguard_port > 65535) return sb_fail(err, SB_ERR_VALIDATION, "WG_PORT is out of range");
-    options->wireguard_port = (uint16_t)wireguard_port;
-    sb_str_set(&options->wireguard_address, environment("WG_ADDRESS", "10.59.32.1/24"));
-    sb_str_set(&options->wireguard_dns, environment("WG_DNS", "10.59.32.1"));
-    uint64_t wireguard_mtu = 0;
-    if (environment_integer("WG_MTU", 1420, &wireguard_mtu, err) != 0) return -1;
-    if (wireguard_mtu > UINT32_MAX) return sb_fail(err, SB_ERR_VALIDATION, "WG_MTU is out of range");
-    options->wireguard_mtu = (uint32_t)wireguard_mtu;
-    sb_str_set(&options->wireguard_egress, environment("WG_EGRESS", "eth0"));
     sb_str_set(&options->external_hostname, environment("EXTERNAL_HOSTNAME", "127.0.0.1"));
     if (sb_str_empty(options->public_server))
         sb_str_set(&options->public_server, environment("PUBLIC_SERVER", options->external_hostname));
-    sb_str_set(&options->wireguard_config_directory, environment("WG_CONFIG_DIRECTORY", "/etc/wireguard"));
     sb_str_set(&options->static_directory, environment("STATIC_DIR", "frontend/dist"));
     sb_str_set(&options->cors_origins, environment("CORS_ORIGINS", ""));
     sb_str_set(&options->log_level, environment("LOG_LEVEL", "info"));

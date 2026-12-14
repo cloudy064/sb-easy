@@ -1,72 +1,12 @@
-/* Contract tests for the admin route group (c/src/http_routes_admin.c):
- * /api/health, /api/system/..., /api/auth/..., /api/users*, /api/settings*,
- * /api/wireguard/..., /api/config/sing-box/...
- *
- * Ports every assertion of cpp/tests/http_server_test.cpp that concerns these
- * routes (the C service reports "sb-easy-c" from /api/health) and adds the
- * validation / not-found edge cases of the C++ handlers.
- *
- * Safety: the WireGuard service shells out to `wg` (e.g. `wg show wg0 dump`
- * for live stats) even when WireGuard is disabled. A constructor below puts
- * fake `wg`/`ip`/`iptables`/`sysctl` scripts first on PATH so the tests never
- * execute the real tools; the fake `wg show` prints a scripted dump file when
- * one exists (used to test the live-stats merge) and fails otherwise. */
+/* Contract tests for the configuration center administration routes. */
 #include "test.h"
 #include "http_test_support.h"
 
 #include <ctype.h>
-#include <sqlite3.h>
-#include <sys/stat.h>
 
 #define ADMIN NULL /* default admin bearer token */
 #define NO_AUTH "" /* no Authorization header */
 
-/* ---- fake WireGuard tooling ------------------------------------------- */
-
-static char *fake_bin_dir;
-static char *fake_wg_dump; /* when this file exists, `wg show ...` prints it */
-
-static void remove_fake_tools(void) {
-    if (!fake_bin_dir) return;
-    char *cmd = sb_asprintf("rm -rf '%s'", fake_bin_dir);
-    if (system(cmd) != 0) {
-    }
-    free(cmd);
-    free(fake_bin_dir);
-    free(fake_wg_dump);
-    fake_bin_dir = fake_wg_dump = NULL;
-}
-
-static void write_script(const char *name, const char *text) {
-    char *path = sb_path_join(fake_bin_dir, name);
-    if (sb_write_file(path, text, strlen(text)) != 0 || chmod(path, 0755) != 0) abort();
-    free(path);
-}
-
-__attribute__((constructor)) static void install_fake_wireguard_tools(void) {
-    char tmpl[] = "/tmp/sb-easy-c-admin-bin-XXXXXX";
-    char *dir = mkdtemp(tmpl);
-    if (!dir) abort();
-    fake_bin_dir = sb_strdup(dir);
-    fake_wg_dump = sb_path_join(fake_bin_dir, "wg-dump.txt");
-    char *wg = sb_asprintf("#!/bin/sh\n"
-                           "if [ \"$1\" = show ] && [ -f '%s' ]; then cat '%s'; exit 0; fi\n"
-                           "echo 'fake wg: the real tool is never run by tests' >&2\n"
-                           "exit 1\n",
-                           fake_wg_dump, fake_wg_dump);
-    write_script("wg", wg);
-    free(wg);
-    static const char *const others[] = {"ip", "iptables", "sysctl", "wg-quick"};
-    for (size_t i = 0; i < sizeof others / sizeof *others; ++i)
-        write_script(others[i], "#!/bin/sh\necho 'fake tool: refusing to touch the network' >&2\nexit 1\n");
-    const char *path = getenv("PATH");
-    char *new_path = sb_asprintf("%s:%s", fake_bin_dir, path && *path ? path : "/usr/bin:/bin");
-    setenv("PATH", new_path, 1);
-    free(new_path);
-    atexit(remove_fake_tools);
-}
-
-/* ---- request helpers -------------------------------------------------- */
 
 /* Releases the previous response held in *r and performs a new request.
  * token: ADMIN (NULL), NO_AUTH ("") or an explicit bearer token. */
@@ -106,38 +46,8 @@ static bool is_utc_timestamp(const char *s) {
     return true;
 }
 
-static bool is_lower_hex(const char *s, size_t len) {
-    if (!s || strlen(s) != len) return false;
-    for (size_t i = 0; i < len; ++i)
-        if (!isdigit((unsigned char)s[i]) && !(s[i] >= 'a' && s[i] <= 'f')) return false;
-    return true;
-}
-
-static size_t str_len(const char *s) { return s ? strlen(s) : 0; }
 
 /* Store fixtures ---------------------------------------------------------- */
-
-static char *store_peer(sb_test_server *t, const char *name, const char *public_key, const char *address,
-                        const char *host_id, const char *expire_at) {
-    sb_wireguard_peer peer, created;
-    sb_wireguard_peer_init(&peer);
-    sb_wireguard_peer_init(&created);
-    sb_str_set(&peer.name, name);
-    peer.name_len = strlen(peer.name);
-    sb_str_set(&peer.private_key, "cHJpdmF0ZS1rZXktZml4dHVyZS1wcml2YXRlLWtleQ=");
-    sb_str_set(&peer.public_key, public_key);
-    sb_str_set(&peer.preshared_key, "cHJlc2hhcmVkLWtleS1maXh0dXJlLXByZXNoYXJlZA=");
-    sb_str_set(&peer.address, address);
-    if (host_id) sb_str_set(&peer.host_id, host_id);
-    if (expire_at) sb_str_set(&peer.expire_at, expire_at);
-    sb_err err = {0};
-    char *id = NULL;
-    if (sb_store_create_wireguard_peer(t->store, &peer, &created, &err) == 0) id = sb_strdup(created.id);
-    else fprintf(stderr, "store peer failed: %s\n", err.msg);
-    sb_wireguard_peer_free(&peer);
-    sb_wireguard_peer_free(&created);
-    return id;
-}
 
 static char *store_node(sb_test_server *t, const char *tag, const char *type, bool enabled, const char *config) {
     sb_proxy_record node, created;
@@ -162,15 +72,6 @@ static char *store_node(sb_test_server *t, const char *tag, const char *type, bo
     return id;
 }
 
-static bool peer_enabled(sb_test_server *t, const char *id) {
-    sb_wireguard_peer peer;
-    sb_wireguard_peer_init(&peer);
-    sb_err err = {0};
-    bool enabled = sb_store_find_wireguard_peer(t->store, id, &peer, &err) == 1 && peer.enabled;
-    sb_wireguard_peer_free(&peer);
-    return enabled;
-}
-
 static char *admin_id(sb_test_server *t) {
     sb_user_account admin;
     sb_user_account_init(&admin);
@@ -178,24 +79,6 @@ static char *admin_id(sb_test_server *t) {
     char *id = sb_store_find_user_by_username(t->store, "admin", &admin, &err) == 1 ? sb_strdup(admin.id) : NULL;
     sb_user_account_free(&admin);
     return id;
-}
-
-/* Number of one_time_links rows for (token, peer_id). */
-static int one_time_link_rows(sb_test_server *t, const char *token, const char *peer_id) {
-    sb_database *db = sb_store_database(t->store);
-    sb_database_lock(db);
-    sqlite3_stmt *stmt = NULL;
-    int count = -1;
-    if (sqlite3_prepare_v2(sb_database_handle(db),
-                           "SELECT COUNT(*) FROM one_time_links WHERE id = ?1 AND peer_id = ?2 AND used = 0",
-                           -1, &stmt, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, token, -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 2, peer_id, -1, SQLITE_TRANSIENT);
-        if (sqlite3_step(stmt) == SQLITE_ROW) count = sqlite3_column_int(stmt, 0);
-    }
-    sqlite3_finalize(stmt);
-    sb_database_unlock(db);
-    return count;
 }
 
 /* ======================================================================
@@ -230,10 +113,10 @@ TEST(health_and_protected_system_routes) {
     CHECK_EQ_INT(r.status, 200);
     CHECK_STR(str_of(r.json, "status"), "running");
     CHECK_STR(str_of(r.json, "version"), SB_EASY_VERSION);
-    CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "wireguard"), "peer_count", -1), 0);
+    CHECK(!sbj_has(r.json, "wireguard"));
     CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "sing_box"), "node_count", -1), 0);
     CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "subscriptions"), "count", -1), 0);
-    CHECK_EQ_INT(sbj_obj_len(r.json), 5);
+    CHECK_EQ_INT(sbj_obj_len(r.json), 4);
 
     /* Administrative APIs reject requests without a JWT. */
     call(&t, &r, "GET", "/api/users", NULL, NO_AUTH);
@@ -243,9 +126,9 @@ TEST(health_and_protected_system_routes) {
     call(&t, &r, "POST", "/api/system/migrate/wg-easy", NULL, NO_AUTH);
     CHECK_ERROR(r, 401, "Invalid or expired token");
 
-    /* Migration now validates input rather than returning a placeholder. */
+    /* The retired migration route cannot change old peer records. */
     call(&t, &r, "POST", "/api/system/migrate/wg-easy", NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 400);
+    CHECK_EQ_INT(r.status, 404);
 
     /* "system logs must expose the bounded server log buffer" */
     call(&t, &r, "GET", "/api/system/logs", NULL, ADMIN);
@@ -674,12 +557,7 @@ TEST(settings_merge_and_mutation) {
     /* "settings must merge persisted values with runtime defaults" */
     call(&t, &r, "GET", "/api/settings", NULL, ADMIN);
     CHECK_EQ_INT(r.status, 200);
-    const sbj *wg = sbj_get(r.json, "wireguard_interface");
-    CHECK_STR(str_of(wg, "interface"), "wg0");
-    CHECK_EQ_INT(sbj_get_int(wg, "listen_port", -1), 51820);
-    CHECK_STR(str_of(wg, "address"), "10.59.32.1/24");
-    CHECK_STR(str_of(wg, "dns"), "10.59.32.1");
-    CHECK_EQ_INT(sbj_get_int(wg, "mtu", -1), 1420);
+    CHECK(!sbj_has(r.json, "wireguard_interface") && !sbj_has(r.json, "wg_server_key"));
     CHECK_STR(str_of(sbj_get(r.json, "general"), "app_name"), "sb-easy");
     CHECK(sbj_is_object(sbj_get(r.json, "singbox_connection")));
 
@@ -687,28 +565,16 @@ TEST(settings_merge_and_mutation) {
     call(&t, &r, "PUT", "/api/settings", "{\"general\":{\"app_name\":\"contract-panel\"}}", ADMIN);
     CHECK_EQ_INT(r.status, 200);
     CHECK_STR(str_of(sbj_get(r.json, "general"), "app_name"), "contract-panel");
-    CHECK_STR(str_of(sbj_get(r.json, "wireguard_interface"), "interface"), "wg0");
-
-    /* Saved wireguard_interface members override the runtime values except
-     * nulls; unknown sections are ignored. */
+    CHECK(!sbj_has(r.json, "wireguard_interface"));
     call(&t, &r, "PUT", "/api/settings",
          "{\"wireguard_interface\":{\"listen_port\":51999,\"dns\":null,\"extra\":\"kept\"},\"bogus\":{\"x\":1}}",
          ADMIN);
     CHECK_EQ_INT(r.status, 200);
-    wg = sbj_get(r.json, "wireguard_interface");
-    CHECK_EQ_INT(sbj_get_int(wg, "listen_port", -1), 51999);
-    CHECK_STR(str_of(wg, "dns"), "10.59.32.1");
-    CHECK_STR(str_of(wg, "interface"), "wg0");
-    CHECK_STR(str_of(wg, "extra"), "kept");
+    CHECK(!sbj_has(r.json, "wireguard_interface"));
     CHECK(!sbj_has(r.json, "bogus"));
     call(&t, &r, "GET", "/api/settings", NULL, ADMIN);
-    CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "wireguard_interface"), "listen_port", -1), 51999);
     CHECK_STR(str_of(sbj_get(r.json, "general"), "app_name"), "contract-panel");
 
-    /* A non-object saved section is replaced by the runtime view. */
-    call(&t, &r, "PUT", "/api/settings", "{\"wireguard_interface\":[1,2]}", ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "wireguard_interface"), "listen_port", -1), 51820);
 
     call(&t, &r, "PUT", "/api/settings", "[]", ADMIN);
     CHECK_ERROR(r, 400, "Request body must be a JSON object");
@@ -722,7 +588,7 @@ TEST(settings_merge_and_mutation) {
 TEST(backup_restore_and_config_downloads) {
     sb_test_server t;
     sb_test_response r = {0};
-    char *peer_id = NULL, *enabled_a = NULL, *enabled_b = NULL, *disabled = NULL, *path = NULL, *backup = NULL;
+    char *enabled_a = NULL, *enabled_b = NULL, *disabled = NULL, *path = NULL, *backup = NULL;
     REQUIRE(sb_test_server_start(&t) == 0);
 
     /* Seed the same sections the C++ contract created over other routes:
@@ -742,12 +608,12 @@ TEST(backup_restore_and_config_downloads) {
     CHECK(sb_store_create_subscription(t.store, &sub, &created_sub, &err) == 0);
     sb_subscription_free(&sub);
     sb_subscription_free(&created_sub);
-    peer_id = store_peer(&t, "Backup peer", "YmFja3VwLXB1YmxpYy1rZXktYmFja3VwLXB1YmxpYy0=", "10.59.32.2/24", NULL,
-                         NULL);
-    REQUIRE(peer_id);
+    REQUIRE(sb_database_execute(sb_store_database(t.store),
+        "INSERT INTO wireguard_peers(id,name,private_key,public_key,address) "
+        "VALUES ('legacy','Backup peer','priv','pub','10.59.32.2/24')", &err) == 0);
 
     call(&t, &r, "GET", "/api/system/status", NULL, ADMIN);
-    CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "wireguard"), "peer_count", -1), 1);
+    CHECK(!sbj_has(r.json, "wireguard"));
     CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "sing_box"), "node_count", -1), 3);
     CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "subscriptions"), "count", -1), 1);
 
@@ -821,7 +687,6 @@ TEST(backup_restore_and_config_downloads) {
 
     free(path);
     free(backup);
-    free(peer_id);
     free(enabled_a);
     free(enabled_b);
     free(disabled);
@@ -830,373 +695,21 @@ TEST(backup_restore_and_config_downloads) {
 }
 
 /* ======================================================================
- * /api/wireguard/...
+ * Retired WireGuard management routes cannot expose or modify archived peers.
  * ====================================================================== */
-
-TEST(wireguard_peer_contract) {
+TEST(wireguard_management_removed) {
     sb_test_server t;
     sb_test_response r = {0};
-    char *peer_id = NULL, *second_id = NULL, *path = NULL, *private_key = NULL, *token = NULL;
     REQUIRE(sb_test_server_start(&t) == 0);
-
-    /* "WireGuard peer creation must generate keys and allocate an address" */
-    call(&t, &r, "POST", "/api/wireguard/peers",
-         "{\"name\":\"Contract phone\",\"notes\":\"created over HTTP\",\"quota_bytes\":1000000}", ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(str_of(r.json, "address"), "10.59.32.2/24");
-    CHECK_EQ_INT(str_len(str_of(r.json, "private_key")), 44);
-    CHECK_EQ_INT(str_len(str_of(r.json, "public_key")), 44);
-    CHECK_EQ_INT(str_len(str_of(r.json, "preshared_key")), 44);
-    CHECK_STR(str_of(r.json, "name"), "Contract phone");
-    CHECK_STR(str_of(r.json, "notes"), "created over HTTP");
-    CHECK_EQ_INT(sbj_get_int(r.json, "quota_bytes", -1), 1000000);
-    CHECK_STR(str_of(r.json, "dns"), "10.59.32.1");
-    CHECK_STR(str_of(r.json, "allowed_ips"), "0.0.0.0/0, ::/0");
-    CHECK_EQ_INT(sbj_get_int(r.json, "persistent_keepalive", -1), 25);
-    CHECK(sbj_get_bool(r.json, "enabled", false));
-    CHECK(sbj_is_null(sbj_get(r.json, "expire_at")) && sbj_has(r.json, "expire_at"));
-    CHECK(sbj_is_null(sbj_get(r.json, "host_id")) && sbj_has(r.json, "host_id"));
-    CHECK_EQ_INT(sbj_obj_len(r.json), 16);
-    peer_id = sb_strdup(str_of(r.json, "id"));
-    private_key = sb_strdup(str_of(r.json, "private_key"));
-    REQUIRE(peer_id && *peer_id);
-
-    /* "WireGuard peer listing must merge classification and expiry state" */
-    call(&t, &r, "GET", "/api/wireguard/peers", NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_EQ_INT(sbj_arr_len(r.json), 1);
-    const sbj *listed = sbj_arr_at(r.json, 0);
-    CHECK_STR(str_of(listed, "kind"), "wg");
-    CHECK(sbj_is_bool(sbj_get(listed, "expired")) && !sbj_get_bool(listed, "expired", true));
-    CHECK(!sbj_has(listed, "host_name"));
-    CHECK(!sbj_has(listed, "endpoint")); /* no live stats: `wg` is unavailable */
-    CHECK_EQ_INT(sbj_obj_len(listed), 18);
-
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s", peer_id);
-    call(&t, &r, "GET", path, NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(str_of(r.json, "id"), peer_id);
-    CHECK(!sbj_has(r.json, "kind"));
-
-    /* "WireGuard peer updates must preserve omitted credentials" */
-    call(&t, &r, "PUT", path, "{\"name\":\"Renamed phone\",\"persistent_keepalive\":15,\"allowed_ips\":\"10.0.0.0/8\"}",
-         ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(str_of(r.json, "name"), "Renamed phone");
-    CHECK_EQ_INT(sbj_get_int(r.json, "persistent_keepalive", -1), 15);
-    CHECK_STR(str_of(r.json, "allowed_ips"), "10.0.0.0/8");
-    CHECK_STR(str_of(r.json, "private_key"), private_key);
-    CHECK_STR(str_of(r.json, "notes"), "created over HTTP");
-    CHECK_EQ_INT(sbj_get_int(r.json, "quota_bytes", -1), 1000000);
-
-    /* "WireGuard disable/enable must persist" */
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s/disable", peer_id);
-    call(&t, &r, "POST", path, NULL, ADMIN);
-    CHECK_SUCCESS(r);
-    CHECK(!peer_enabled(&t, peer_id));
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s/enable", peer_id);
-    call(&t, &r, "POST", path, NULL, ADMIN);
-    CHECK_SUCCESS(r);
-    CHECK(peer_enabled(&t, peer_id));
-
-    /* "WireGuard config download must contain the deployment endpoint" */
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s/config", peer_id);
-    call(&t, &r, "GET", path, NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_CONTAINS(r.body, "Endpoint = vpn.example.com:51820");
-    CHECK_CONTAINS(r.body, "# Client: Renamed phone\n");
-    CHECK_CONTAINS(r.content_disposition, "Renamed_phone.conf");
-    CHECK_STR(r.content_disposition, "attachment; filename=\"Renamed_phone.conf\"");
-    CHECK(r.content_type && sb_starts_with(r.content_type, "application/octet-stream"));
-
-    /* "WireGuard QR endpoint must return an SVG QR code" */
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s/qr", peer_id);
-    call(&t, &r, "GET", path, NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK(r.content_type && sb_starts_with(r.content_type, "image/svg+xml"));
-    CHECK_CONTAINS(r.body, "<svg");
-
-    /* "WireGuard one-time links must be persisted with a bounded expiry" */
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s/one-time-link", peer_id);
-    call(&t, &r, "POST", path, NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    const char *url = str_of(r.json, "url");
-    CHECK(url && sb_starts_with(url, "https://vpn.example.com/api/one-time/"));
-    const char *expires = str_of(r.json, "expires_at");
-    CHECK(is_utc_timestamp(expires));
-    int64_t expires_unix = 0;
-    CHECK(expires && sb_parse_datetime(expires, &expires_unix) == 0);
-    int64_t delta = expires_unix - sb_unix_now();
-    CHECK(delta >= 290 && delta <= 301);
-    CHECK_EQ_INT(sbj_obj_len(r.json), 2);
-    if (url && sb_starts_with(url, "https://vpn.example.com/api/one-time/")) {
-        token = sb_strdup(url + strlen("https://vpn.example.com/api/one-time/"));
-        CHECK(is_lower_hex(token, 32));
-        CHECK_EQ_INT(one_time_link_rows(&t, token, peer_id), 1);
+    const char *routes[] = {"/api/wireguard/peers", "/api/wireguard/stats", "/api/wireguard/peers/legacy/config"};
+    for (size_t i = 0; i < sizeof routes / sizeof *routes; ++i) {
+        call(&t, &r, "GET", routes[i], NULL, ADMIN);
+        CHECK_ERROR(r, 404, "API route not found");
     }
-
-    /* "disabled WireGuard runtime should expose empty stats and safe sync" */
-    call(&t, &r, "GET", "/api/wireguard/stats", NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK(sbj_is_array(sbj_get(r.json, "peers")));
-    CHECK_EQ_INT(sbj_arr_len(sbj_get(r.json, "peers")), 0);
-    call(&t, &r, "POST", "/api/wireguard/sync", NULL, ADMIN);
-    CHECK_SUCCESS(r);
-
-    /* "system status must report persisted WireGuard peers" */
-    call(&t, &r, "GET", "/api/system/status", NULL, ADMIN);
-    CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "wireguard"), "peer_count", -1), 1);
-
-    /* Explicit fields on create; the next free address is allocated. */
-    call(&t, &r, "POST", "/api/wireguard/peers",
-         "{\"name\":\"  Tablet  \",\"dns\":\"1.1.1.1\",\"persistent_keepalive\":0,\"allowed_ips\":\"10.59.32.0/24\","
-         "\"expire_at\":\"2999-01-01T00:00:00Z\",\"notes\":7}",
-         ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(str_of(r.json, "name"), "Tablet");
-    CHECK_STR(str_of(r.json, "address"), "10.59.32.3/24");
-    CHECK_STR(str_of(r.json, "dns"), "1.1.1.1");
-    CHECK_EQ_INT(sbj_get_int(r.json, "persistent_keepalive", -1), 0);
-    CHECK_STR(str_of(r.json, "allowed_ips"), "10.59.32.0/24");
-    CHECK_STR(str_of(r.json, "expire_at"), "2999-01-01T00:00:00Z");
-    CHECK(sbj_is_null(sbj_get(r.json, "notes")));
-    second_id = sb_strdup(str_of(r.json, "id"));
-    call(&t, &r, "POST", "/api/wireguard/peers", "{\"name\":\"Fixed\",\"address\":\"10.59.32.3/24\"}", ADMIN);
-    CHECK_ERROR(r, 409, "WireGuard address already exists");
-    call(&t, &r, "POST", "/api/wireguard/peers", "{\"name\":\"Negative\",\"quota_bytes\":-1}", ADMIN);
-    CHECK_ERROR(r, 400, "Invalid WireGuard keepalive or quota");
-
-    /* Delete removes the peer. */
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s", second_id);
-    call(&t, &r, "DELETE", path, NULL, ADMIN);
-    CHECK_SUCCESS(r);
-    call(&t, &r, "GET", path, NULL, ADMIN);
-    CHECK_ERROR(r, 404, "Peer not found");
-    call(&t, &r, "DELETE", path, NULL, ADMIN);
-    CHECK_ERROR(r, 404, "Peer not found");
-    call(&t, &r, "GET", "/api/system/status", NULL, ADMIN);
-    CHECK_EQ_INT(sbj_get_int(sbj_get(r.json, "wireguard"), "peer_count", -1), 1);
-
-    free(token);
-    free(path);
-    free(peer_id);
-    free(second_id);
-    free(private_key);
-    sb_test_response_free(&r);
-    sb_test_server_stop(&t);
-}
-
-TEST(wireguard_validation_and_missing_peers) {
-    sb_test_server t;
-    sb_test_response r = {0};
-    char *peer_id = NULL, *path = NULL;
-    REQUIRE(sb_test_server_start(&t) == 0);
-
-    static const char *const missing[][2] = {
-        {"GET", "/api/wireguard/peers/missing"},
-        {"PUT", "/api/wireguard/peers/missing"},
-        {"DELETE", "/api/wireguard/peers/missing"},
-        {"POST", "/api/wireguard/peers/missing/enable"},
-        {"POST", "/api/wireguard/peers/missing/disable"},
-        {"GET", "/api/wireguard/peers/missing/config"},
-        {"GET", "/api/wireguard/peers/missing/qr"},
-        {"POST", "/api/wireguard/peers/missing/one-time-link"},
-    };
-    for (size_t i = 0; i < sizeof missing / sizeof *missing; ++i) {
-        call(&t, &r, missing[i][0], missing[i][1], strcmp(missing[i][0], "PUT") == 0 ? "{}" : NULL, ADMIN);
-        CHECK_ERROR(r, 404, "Peer not found");
-    }
-
-    /* The body is validated first on create. */
-    call(&t, &r, "POST", "/api/wireguard/peers", "[]", ADMIN);
-    CHECK_ERROR(r, 400, "Request body must be a JSON object");
     call(&t, &r, "POST", "/api/wireguard/peers", "{}", ADMIN);
-    CHECK_ERROR(r, 400, "name must be a non-empty string");
-    call(&t, &r, "POST", "/api/wireguard/peers", "{\"name\":\"x\",\"dns\":5}", ADMIN);
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be string, but is number");
-    call(&t, &r, "POST", "/api/wireguard/peers", "{\"name\":\"x\",\"persistent_keepalive\":\"25\"}", ADMIN);
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be number, but is string");
-    call(&t, &r, "POST", "/api/wireguard/peers", "{\"name\":\"x\",\"allowed_ips\":null}", ADMIN);
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be string, but is null");
-
-    /* Update validation on an existing peer (created through the store so
-     * this does not depend on key generation). */
-    peer_id = store_peer(&t, "Stored", "c3RvcmVkLXB1YmxpYy1rZXktc3RvcmVkLXB1YmxpYy0=", "10.59.32.7/24", NULL, NULL);
-    REQUIRE(peer_id);
-    path = sb_asprintf("/api/wireguard/peers/%s", peer_id);
-    call(&t, &r, "PUT", path, "[]", ADMIN);
-    CHECK_ERROR(r, 400, "Request body must be a JSON object");
-    call(&t, &r, "PUT", path, "{\"name\":5}", ADMIN);
-    CHECK_ERROR(r, 400, "name must be a string");
-    call(&t, &r, "PUT", path, "{\"dns\":[]}", ADMIN);
-    CHECK_ERROR(r, 400, "dns must be a string");
-    call(&t, &r, "PUT", path, "{\"enabled\":\"yes\"}", ADMIN);
-    CHECK_ERROR(r, 400, "enabled must be a boolean");
-    call(&t, &r, "PUT", path, "{\"allowed_ips\":1}", ADMIN);
-    CHECK_ERROR(r, 400, "allowed_ips must be a string");
-    call(&t, &r, "PUT", path, "{\"persistent_keepalive\":\"x\"}", ADMIN);
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be number, but is string");
-    call(&t, &r, "PUT", path, "{\"quota_bytes\":true}", ADMIN);
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be number, but is boolean");
-    call(&t, &r, "PUT", path, "{\"persistent_keepalive\":70000}", ADMIN);
-    CHECK_ERROR(r, 400, "Invalid WireGuard peer");
-    call(&t, &r, "PUT", path, "{\"name\":\"\"}", ADMIN);
-    CHECK_ERROR(r, 400, "Invalid WireGuard peer");
-
-    /* Nulls are ignored, non-string expire_at/notes leave values untouched,
-     * booleans/floats convert like nlohmann get<int32_t>(). */
-    call(&t, &r, "PUT", path,
-         "{\"name\":null,\"dns\":null,\"enabled\":false,\"persistent_keepalive\":true,\"quota_bytes\":12.9,"
-         "\"expire_at\":\"2000-01-01T00:00:00Z\",\"notes\":\"n\"}",
-         ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(str_of(r.json, "name"), "Stored");
-    CHECK_STR(str_of(r.json, "dns"), "10.59.32.1");
-    CHECK(!sbj_get_bool(r.json, "enabled", true));
-    CHECK_EQ_INT(sbj_get_int(r.json, "persistent_keepalive", -1), 1);
-    CHECK_EQ_INT(sbj_get_int(r.json, "quota_bytes", -1), 12);
-    CHECK_STR(str_of(r.json, "expire_at"), "2000-01-01T00:00:00Z");
-    CHECK_STR(str_of(r.json, "notes"), "n");
-    call(&t, &r, "PUT", path, "{\"expire_at\":null,\"notes\":5,\"persistent_keepalive\":null}", ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(str_of(r.json, "expire_at"), "2000-01-01T00:00:00Z");
-    CHECK_STR(str_of(r.json, "notes"), "n");
-    CHECK_EQ_INT(sbj_get_int(r.json, "persistent_keepalive", -1), 1);
-
-    call(&t, &r, "GET", "/api/wireguard/peers", NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK(sbj_get_bool(sbj_arr_at(r.json, 0), "expired", false));
-
-    free(path);
-    free(peer_id);
-    sb_test_response_free(&r);
-    sb_test_server_stop(&t);
-}
-
-TEST(wireguard_live_stats_and_agent_peers) {
-    sb_test_server t;
-    sb_test_response r = {0};
-    char *wg_id = NULL, *agent_id = NULL, *orphan_id = NULL;
-    REQUIRE(sb_test_server_start(&t) == 0);
-
-    static const char key_a[] = "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=";
-    static const char key_b[] = "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=";
-    static const char key_c[] = "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=";
-    wg_id = store_peer(&t, "Laptop", key_a, "10.59.32.2/24", NULL, NULL);
-    agent_id = store_peer(&t, "Self agent", key_b, "10.59.32.3/24", "self", "2000-01-01T00:00:00Z");
-    orphan_id = store_peer(&t, "Orphan", key_c, "10.59.32.4/24", "deleted-host", NULL);
-    REQUIRE(wg_id && agent_id && orphan_id);
-
-    /* `wg show wg0 dump`: interface line, then peer lines. */
-    char *dump = sb_asprintf("c2VydmVy\tc2VydmVyLXB1Yg==\t51820\toff\n"
-                             "%s\t(none)\t203.0.113.7:51820\t10.59.32.2/32\t1700000000\t1234\t5678\t25\n"
-                             "%s\t(none)\t(none)\t10.59.32.3/32\t0\t0\t0\toff\n"
-                             "unknown-key\t(none)\t198.51.100.1:1\t10.59.32.99/32\t1\t2\t3\toff\n",
-                             key_a, key_b);
-    REQUIRE(sb_write_file(fake_wg_dump, dump, strlen(dump)) == 0);
-    free(dump);
-
-    call(&t, &r, "GET", "/api/wireguard/peers", NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    REQUIRE(sbj_arr_len(r.json) == 3);
-    const sbj *a = sbj_arr_at(r.json, 0), *b = sbj_arr_at(r.json, 1), *c = sbj_arr_at(r.json, 2);
-    CHECK_STR(str_of(a, "kind"), "wg");
-    CHECK(!sbj_has(a, "host_name"));
-    CHECK_STR(str_of(a, "endpoint"), "203.0.113.7:51820");
-    CHECK_EQ_INT(sbj_get_int(a, "latest_handshake", -1), 1700000000);
-    CHECK_EQ_INT(sbj_get_int(a, "transfer_rx", -1), 1234);
-    CHECK_EQ_INT(sbj_get_int(a, "transfer_tx", -1), 5678);
-    CHECK_STR(str_of(b, "kind"), "agent");
-    CHECK_STR(str_of(b, "host_name"), "This server");
-    CHECK(sbj_get_bool(b, "expired", false));
-    CHECK(sbj_has(b, "endpoint") && sbj_is_null(sbj_get(b, "endpoint")));
-    CHECK(sbj_has(b, "latest_handshake") && sbj_is_null(sbj_get(b, "latest_handshake")));
-    CHECK_EQ_INT(sbj_get_int(b, "transfer_rx", -1), 0);
-    CHECK_STR(str_of(c, "kind"), "agent");
-    CHECK(sbj_has(c, "host_name") && sbj_is_null(sbj_get(c, "host_name")));
-    CHECK(!sbj_has(c, "endpoint"));
-
-    call(&t, &r, "GET", "/api/wireguard/stats", NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    const sbj *peers = sbj_get(r.json, "peers");
-    CHECK_EQ_INT(sbj_arr_len(peers), 3);
-    const sbj *first = sbj_arr_at(peers, 0);
-    CHECK_STR(str_of(first, "public_key"), key_a);
-    CHECK_STR(str_of(first, "endpoint"), "203.0.113.7:51820");
-    CHECK_EQ_INT(sbj_get_int(first, "latest_handshake", -1), 1700000000);
-    CHECK_EQ_INT(sbj_obj_len(first), 5);
-
-    remove(fake_wg_dump);
-    call(&t, &r, "GET", "/api/wireguard/stats", NULL, ADMIN);
-    CHECK_EQ_INT(sbj_arr_len(sbj_get(r.json, "peers")), 0);
-
-    free(wg_id);
-    free(agent_id);
-    free(orphan_id);
-    sb_test_response_free(&r);
-    sb_test_server_stop(&t);
-}
-
-TEST(wireguard_client_config_is_exact) {
-    sb_test_server t;
-    sb_test_response r = {0};
-    char *peer_id = NULL, *path = NULL;
-    REQUIRE(sb_test_server_start(&t) == 0);
-
-    sbj *server_key = sbj_parse_cstr("{\"private_key\":\"c2VydmVyLXByaXZhdGU=\","
-                                     "\"public_key\":\"U0VSVkVSLVBVQkxJQy1LRVktU0VSVkVSLVBVQkxJQy0=\"}");
-    sb_err err = {0};
-    CHECK(sb_store_set_app_setting(t.store, "wg_server_key", server_key, &err) == 0);
-    sbj_free(server_key);
-    peer_id = store_peer(&t, "Fixed peer one", "Zml4ZWQtcHVibGljLWtleS1maXhlZC1wdWJsaWMta2U=", "10.59.32.9/24", NULL,
-                         NULL);
-    REQUIRE(peer_id);
-
-    path = sb_asprintf("/api/wireguard/peers/%s/config", peer_id);
-    call(&t, &r, "GET", path, NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(r.body, "# Client: Fixed peer one\n"
-                      "[Interface]\n"
-                      "PrivateKey = cHJpdmF0ZS1rZXktZml4dHVyZS1wcml2YXRlLWtleQ=\n"
-                      "Address = 10.59.32.9/24\n"
-                      "DNS = 10.59.32.1\n"
-                      "MTU = 1420\n"
-                      "\n"
-                      "[Peer]\n"
-                      "PublicKey = U0VSVkVSLVBVQkxJQy1LRVktU0VSVkVSLVBVQkxJQy0=\n"
-                      "PresharedKey = cHJlc2hhcmVkLWtleS1maXh0dXJlLXByZXNoYXJlZA=\n"
-                      "AllowedIPs = 0.0.0.0/0, ::/0\n"
-                      "Endpoint = vpn.example.com:51820\n"
-                      "PersistentKeepalive = 25\n");
-    CHECK_STR(r.content_disposition, "attachment; filename=\"Fixed_peer_one.conf\"");
-
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s/qr", peer_id);
-    call(&t, &r, "GET", path, NULL, ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK(r.content_type && sb_starts_with(r.content_type, "image/svg+xml"));
-    CHECK_CONTAINS(r.body, "<svg");
-    CHECK_CONTAINS(r.body, "</svg>");
-
-    free(path);
-    path = sb_asprintf("/api/wireguard/peers/%s", peer_id);
-    call(&t, &r, "PUT", path, "{\"name\":\"Fixed\\u0000peer\"}", ADMIN);
-    CHECK_EQ_INT(r.status, 200);
-    sbj *expected_name = sbj_strn("Fixed\0peer", 10);
-    CHECK(sbj_equal(sbj_get(r.json, "name"), expected_name));
-    sbj_free(expected_name);
-    /* libcurl rejects NUL in the filename header (also emitted by C++).
-     * The byte-exact body/header contract is checked by control_plane_e2e. */
-
-    free(path);
-    free(peer_id);
+    CHECK_ERROR(r, 404, "API route not found");
+    call(&t, &r, "POST", "/api/wireguard/sync", NULL, ADMIN);
+    CHECK_ERROR(r, 404, "API route not found");
     sb_test_response_free(&r);
     sb_test_server_stop(&t);
 }

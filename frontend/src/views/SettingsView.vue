@@ -8,34 +8,6 @@
     </div>
 
     <div class="section-stack">
-      <!-- WireGuard Interface (read-only — managed internally) -->
-      <div class="card">
-        <div class="flex-between">
-          <h3 class="section-title">WireGuard</h3>
-          <button class="btn-secondary btn-sm" :aria-expanded="clientsOpen" @click="clientsOpen = !clientsOpen">
-            {{ clientsOpen ? text('收起客户端', 'Hide clients') : text('管理客户端', 'Manage clients') }}
-          </button>
-        </div>
-        <p class="text-sm text-muted mb-4">
-          Interface lifecycle and iptables rules are handled internally by sb-easy.
-          Set these via environment variables at startup.
-        </p>
-        <div class="settings-grid">
-          <div class="form-group"><label>Interface</label><input :value="wg.interface" readonly style="opacity:0.55;cursor:default" /></div>
-          <div class="form-group"><label>Listen Port</label><input :value="wg.listen_port" readonly style="opacity:0.55;cursor:default" /></div>
-        </div>
-        <div class="settings-grid">
-          <div class="form-group"><label>Address (CIDR)</label><input :value="wg.address" readonly style="opacity:0.55;cursor:default" /></div>
-          <div class="form-group"><label>MTU</label><input :value="wg.mtu" readonly style="opacity:0.55;cursor:default" /></div>
-        </div>
-        <p class="text-xs text-muted">
-          To change these, edit <code>WG_INTERFACE</code>, <code>WG_PORT</code>, <code>WG_ADDRESS</code>,
-          <code>WG_MTU</code> environment variables and restart.
-        </p>
-      </div>
-
-      <ClientsView v-if="clientsOpen" />
-
       <!-- Sing-box Connection -->
       <div class="card">
         <h3 class="section-title">{{ text('sing-box 连接', 'Sing-box Connection') }}</h3>
@@ -54,11 +26,9 @@
           <div class="form-group"><label>{{ text('对外主机名', 'External Hostname') }}</label><input v-model="general.external_hostname" placeholder="39.108.98.208" /></div>
           <div class="form-group"><label>{{ text('一次性链接有效期（分钟）', 'One-Time Link Expiry (min)') }}</label><input v-model.number="general.one_time_link_expiry_minutes" type="number" /></div>
         </div>
-        <p class="text-xs text-muted">Hostname used as <code>Endpoint</code> in WireGuard client configs.</p>
+        <p class="text-xs text-muted">{{ text('一次性链接使用的主机名。', 'Public hostname used in one-time links.') }}</p>
       </div>
 
-      <!-- Backup & Restore -->
-      <WgMigrationPanel />
       <DatabaseBackupPanel />
 
       <div class="card">
@@ -103,12 +73,8 @@ import DatabaseBackupPanel from '../components/DatabaseBackupPanel.vue'
 const { t, text } = useI18n()
 import { ref, onMounted } from 'vue'
 import client from '../api/client'
-import ClientsView from './ClientsView.vue'
-import WgMigrationPanel from '../components/WgMigrationPanel.vue'
 import { ARCHIVE_LIMIT, encryptArchive, decryptArchive } from '../lib/secureArchive'
 
-const clientsOpen = ref(false)
-const wg = ref({ interface: '—', listen_port: 0, address: '—', mtu: 0 })
 const sb = ref({ api_url: 'http://127.0.0.1:9090', secret: '' })
 const general = ref({ external_hostname: '', one_time_link_expiry_minutes: 5 })
 const saved = ref(false)
@@ -120,7 +86,6 @@ const pendingBackup = ref<any>(null)
 onMounted(async () => {
   try {
     const { data } = await client.get('/settings')
-    if (data.wireguard_interface) wg.value = { ...wg.value, ...data.wireguard_interface }
     if (data.singbox_connection) sb.value = { ...sb.value, ...data.singbox_connection }
     if (data.general) general.value = { ...general.value, ...data.general }
   } catch {}

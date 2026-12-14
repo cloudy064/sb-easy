@@ -11,7 +11,11 @@
 #define SB_EASY_VERSION "1.0.0"
 #endif
 
+#ifdef SB_EASY_LITE
+#define AGENT_USER_AGENT "sb-easy-lite/" SB_EASY_VERSION
+#else
 #define AGENT_USER_AGENT "sb-easy-cpp-agent/" SB_EASY_VERSION
+#endif
 #define JSON_CONTENT_TYPE "Content-Type: application/json; charset=utf-8"
 /* Drogon's client imposes no response size limit; keep a generous cap. */
 #ifndef AGENT_MAX_BODY
@@ -304,6 +308,37 @@ sbj *sb_agent_client_config_state(sb_agent_client *client, const sbj *update, sb
     return result;
 }
 
+int sb_agent_client_poll_runtime(sb_agent_client *client, const char *etag, sbj **out, sb_err *err) {
+    sb_http_response response = {0};
+    *out = NULL;
+    if (client_send(client, "GET", "/api/agent/config-state?view=lite", NULL, etag, &response, err))
+        return -1;
+    int rc = 0;
+    if (response.status == 200) {
+        sbj *state = sbj_parse_strict(response.body, response.body_len, NULL, 0);
+        const sbj *tag = sbj_get(state, "etag");
+        if (!sbj_is_object(sbj_get(state, "config")) || !sbj_is_object(sbj_get(state, "agent_settings")) ||
+            !response.etag || !sbj_string_is(tag, response.etag) || strlen(response.etag) != 66 ||
+            response.etag[0] != '"' || response.etag[65] != '"' ||
+            strspn(response.etag + 1, "0123456789abcdef") != 64) {
+            sbj_free(state);
+            rc = sb_fail(err, SB_ERR_UPSTREAM, "Invalid runtime snapshot");
+        } else {
+            /* Older centers ignore the view parameter and also return the
+             * template, history metadata and patch. Never cache those. */
+            *out = sbj_object();
+            sbj_set(*out, "config", sbj_take(state, "config"));
+            sbj_set(*out, "agent_settings", sbj_take(state, "agent_settings"));
+            sbj_set(*out, "etag", sbj_take(state, "etag"));
+            sbj_free(state);
+        }
+    } else if (response.status != 304 || !etag || !sb_streq(response.etag, etag)) {
+        rc = sb_fail(err, SB_ERR_UPSTREAM, "Runtime sync failed (HTTP %ld)", response.status);
+    }
+    sb_http_response_free(&response);
+    return rc;
+}
+
 /* Drogon getHeader(): "" when absent. */
 static char *header_or_empty(const sb_http_response *resp, const char *name) {
     char *value = sb_http_response_header(resp, name);
@@ -393,6 +428,10 @@ static int post_expect_success(sb_agent_client *client, const char *path, const 
     if (!response) return -1;
     sbj_free(response);
     return 0;
+}
+
+int sb_agent_client_report_device(sb_agent_client *client, const sbj *body, sb_err *err) {
+    return post_expect_success(client, "/api/agent/status", body, err);
 }
 
 int sb_agent_client_acknowledge_command(sb_agent_client *client, const char *id, bool success,

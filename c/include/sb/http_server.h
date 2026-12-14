@@ -32,15 +32,7 @@ typedef struct {
     char *self_singbox_config_path;/* "" */
     uint64_t self_singbox_interval_seconds; /* 10 */
     bool singbox_validate_config;  /* true */
-    bool wireguard_enabled;        /* false */
-    char *wireguard_interface;     /* "wg0" */
-    uint16_t wireguard_port;       /* 51820 */
-    char *wireguard_address;       /* "10.59.32.1/24" */
-    char *wireguard_dns;           /* "10.59.32.1" */
-    uint32_t wireguard_mtu;        /* 1420 */
-    char *wireguard_egress;        /* "eth0" */
     char *external_hostname;       /* "127.0.0.1" */
-    char *wireguard_config_directory; /* "/etc/wireguard" */
     char *static_directory;        /* "frontend/dist" */
     char *cors_origins;            /* "" */
     char *log_level;               /* "info" */
@@ -59,7 +51,7 @@ sb_http_server *sb_http_server_new(sb_store *store, const sb_http_server_options
 /* Starts listening (civetweb). Returns the bound port (useful with port 0). */
 int sb_http_server_start(sb_http_server *srv, sb_err *err);
 uint16_t sb_http_server_port(const sb_http_server *srv);
-/* run_http_server(): WireGuard startup, routes, managed sing-box thread,
+/* run_http_server(): routes, managed sing-box thread,
  * listen, block until SIGINT/SIGTERM, then orderly shutdown. */
 int sb_http_server_run(sb_store *store, const sb_http_server_options *options, sb_err *err);
 void sb_http_server_stop(sb_http_server *srv);

@@ -978,64 +978,58 @@ TEST(subscription_repository_records_source_attribution_and_fetch_results) {
     temp_db_free(&t);
 }
 
-TEST(wireguard_peers_and_backup_round_trip) {
+TEST(legacy_wireguard_backup_round_trip) {
     temp_db t;
     sb_store *s = open_store(&t);
     REQUIRE(s);
     sb_err err = {0};
-    char *addr = sb_store_next_wireguard_address(s, "10.59.32.1/24", &err);
-    CHECK_STR(addr, "10.59.32.2/24");
-    sb_wireguard_peer peer, created, updated;
-    sb_wireguard_peer_init(&peer);
-    sb_wireguard_peer_init(&created);
-    sb_wireguard_peer_init(&updated);
-    sb_str_set(&peer.name, "phone");
-    peer.name_len = strlen(peer.name);
-    sb_str_set(&peer.private_key, "priv");
-    sb_str_set(&peer.public_key, "pub");
-    sb_str_set(&peer.address, addr);
-    free(addr);
-    REQUIRE(sb_store_create_wireguard_peer(s, &peer, &created, &err) == 0);
-    CHECK_STR(created.dns, "10.59.32.1");
-    CHECK_EQ_INT(created.persistent_keepalive, 25);
-    CHECK_EQ_INT(sb_store_create_wireguard_peer(s, &peer, &updated, &err), -1);
-    CHECK(err.code == SB_ERR_CONFLICT);
-    addr = sb_store_next_wireguard_address(s, "10.59.32.1/24", &err);
-    CHECK_STR(addr, "10.59.32.3/24");
-    free(addr);
-    sb_str_setn(&created.name, "tablet\0tail", 11);
-    created.name_len = 11;
-    sb_str_setn(&created.notes, "note\0tail", 9);
-    created.notes_len = 9;
-    REQUIRE(sb_store_update_wireguard_peer(s, &created, &updated, &err) == 0);
-    CHECK_STR(updated.name, "tablet");
-    CHECK_EQ_INT(updated.notes_len, 9);
-    CHECK(memcmp(updated.notes, "note\0tail", 9) == 0);
-    CHECK_EQ_INT(sb_store_set_wireguard_peer_enabled(s, created.id, false, &err), 0);
-    CHECK_EQ_INT(sb_store_set_wireguard_peer_enabled(s, "missing", false, &err), -1);
-    CHECK_EQ_INT(sb_store_create_one_time_link(s, "tok", created.id, "2099-01-01 00:00:00", &err), 0);
-    CHECK_EQ_INT(sb_store_create_one_time_link(s, "tok2", "missing", "2099-01-01 00:00:00", &err), -1);
-    CHECK(err.code == SB_ERR_NOT_FOUND);
+    /* Start from archived SQLite rows. Preserve nullable columns, embedded
+     * NULs, field types and ordering when exporting and restoring. */
+    exec_sql(s, "INSERT INTO wireguard_peers(id,name,private_key,public_key,address) "
+                "VALUES ('b','phone','priv','pub','10.59.32.3/24')");
+    exec_sql(s, "INSERT INTO wireguard_peers(id,name,private_key,public_key,preshared_key,address,"
+                "enabled,notes,quota_bytes,expire_at,host_id) VALUES "
+                "('a','tablet'||char(0)||'tail','priv2','pub2','psk','10.59.32.2/24',"
+                "0,'note'||char(0)||'tail',5000000000,'2099-01-01','self')");
 
     sbj *backup = sb_store_export_backup(s, &err);
     REQUIRE(backup);
-    CHECK_EQ_INT(sbj_arr_len(sbj_get(backup, "wireguard_peers")), 1);
     CHECK(sbj_is_object(sbj_get(backup, "app_settings")));
-    CHECK_EQ_INT(sb_store_delete_wireguard_peer(s, created.id, &err), 0);
-    CHECK_EQ_INT(sb_store_delete_wireguard_peer(s, created.id, &err), -1);
+    sbj *peers = sbj_get(backup, "wireguard_peers");
+    REQUIRE(sbj_arr_len(peers) == 2);
+    sbj *a = sbj_arr_at(peers, 0), *b = sbj_arr_at(peers, 1);
+    CHECK_STR(sbj_get_str(a, "id", ""), "a");
+    CHECK_STR(sbj_get_str(a, "preshared_key", ""), "psk");
+    CHECK_STR(sbj_get_str(a, "host_id", ""), "self");
+    CHECK_STR(sbj_get_str(a, "expire_at", ""), "2099-01-01");
+    CHECK_EQ_INT(sbj_get_int(a, "quota_bytes", 0), 5000000000LL);
+    CHECK(!sbj_get_bool(a, "enabled", true));
+    sbj *name = sbj_get(a, "name"), *notes = sbj_get(a, "notes");
+    REQUIRE(sbj_is_string(name) && name->v.str.len == 11);
+    REQUIRE(sbj_is_string(notes) && notes->v.str.len == 9);
+    CHECK(memcmp(name->v.str.ptr, "tablet\0tail", 11) == 0);
+    CHECK(memcmp(notes->v.str.ptr, "note\0tail", 9) == 0);
+    CHECK_STR(sbj_get_str(b, "dns", ""), "10.59.32.1");
+    CHECK_EQ_INT(sbj_get_int(b, "persistent_keepalive", 0), 25);
+    CHECK(sbj_get_bool(b, "enabled", false));
+    CHECK(sbj_has(b, "notes") && sbj_is_null(sbj_get(b, "notes")));
+    CHECK(sbj_has(b, "preshared_key") && sbj_is_null(sbj_get(b, "preshared_key")));
+
+    exec_sql(s, "DELETE FROM wireguard_peers");
     sbj *counts = sb_store_restore_backup(s, backup, &err);
     REQUIRE(counts);
-    CHECK_EQ_INT(sbj_get_int(counts, "wireguard_peers", -1), 1);
-    sb_wireguard_peer_vec peers = {0};
-    CHECK_EQ_INT(sb_store_list_wireguard_peers(s, &peers, &err), 0);
-    REQUIRE(peers.len == 1);
-    CHECK_STR(peers.items[0].name, "tablet");
-    CHECK_EQ_INT(peers.items[0].name_len, 11);
-    CHECK(memcmp(peers.items[0].name, "tablet\0tail", 11) == 0);
-    CHECK_EQ_INT(peers.items[0].notes_len, 9);
-    CHECK(memcmp(peers.items[0].notes, "note\0tail", 9) == 0);
-    CHECK(!peers.items[0].enabled);
-    sb_wireguard_peer_vec_free(&peers);
+    CHECK_EQ_INT(sbj_get_int(counts, "wireguard_peers", -1), 2);
+    sbj *restored = sb_store_export_backup(s, &err);
+    REQUIRE(restored);
+    sbj *after = sbj_get(restored, "wireguard_peers");
+    REQUIRE(sbj_arr_len(after) == 2);
+    for (size_t i = 0; i < 2; ++i) {
+        /* Restore deliberately refreshes updated_at. */
+        CHECK(sbj_del(sbj_arr_at(peers, i), "updated_at"));
+        CHECK(sbj_del(sbj_arr_at(after, i), "updated_at"));
+    }
+    CHECK(sbj_equal(peers, after));
+    sbj_free(restored);
     sbj_free(counts);
     sbj_free(backup);
     sbj *bad = sbj_parse_cstr("{\"subscriptions\":{}}");
@@ -1047,9 +1041,6 @@ TEST(wireguard_peers_and_backup_round_trip) {
     CHECK_STR(err.msg, "[json.exception.type_error.302] type must be boolean, but is number");
     sbj_free(bad);
 
-    sb_wireguard_peer_free(&peer);
-    sb_wireguard_peer_free(&created);
-    sb_wireguard_peer_free(&updated);
     sb_store_free(s);
     temp_db_free(&t);
 }
@@ -1169,9 +1160,7 @@ TEST(json_exception_parity_and_list_failure_semantics) {
     sb_proxy_record_vec nodes = {0};
     /* Status counts rows without loading or validating their payloads. */
     int64_t node_count = 0, subscription_count = 0;
-    int64_t peer_count = -1;
-    REQUIRE(sb_store_system_counts(s, &node_count, &subscription_count, &peer_count, &err) == 0);
-    CHECK_EQ_INT(peer_count, 0);
+    REQUIRE(sb_store_proxy_counts(s, &node_count, &subscription_count, &err) == 0);
     CHECK_EQ_INT(node_count, 2);
     CHECK_EQ_INT(subscription_count, 0);
     sb_proxy_record *keep = sb_proxy_record_vec_push(&nodes);

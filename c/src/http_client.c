@@ -80,6 +80,11 @@ int sb_http_perform(const sb_http_request *req, sb_http_response *resp, sb_err *
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hdr);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+#ifdef SB_EASY_LITE
+    /* A Lite package carries a Mozilla bundle. Do not rely on the host's
+     * distribution-specific CA store or on Android's private TLS ABI. */
+    curl_easy_setopt(curl, CURLOPT_CAINFO, getenv("SB_LITE_CA"));
+#endif
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
     if (req->max_redirects > 0) {
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);

@@ -21,6 +21,7 @@
     <DeviceReceipts v-if="host" :key="id" :host-id="id" :local="isSelf"
       :host-name="host.name" :can-operate="auth.isAdmin || host.access?.operate" @queued="commandId = $event"
       :expected="auth.isAdmin && !isSelf && tab === 'config' ? expected : undefined" :focus-id="commandId" />
+    <LiteStatus v-if="isLite" :data="tel?.lite" :seen="telAt" :model="host?.capabilities.model" />
     <div class="tabs">
       <button v-for="tb in tabs" :key="tb.key" :class="['tab', { active: tab === tb.key }]" @click="tab = tb.key">{{ tb.label }}</button>
     </div>
@@ -40,15 +41,20 @@
 
     <!-- CONFIG -->
     <div v-if="tab === 'config'">
-      <DeviceConfigPanel v-if="auth.isAdmin" :host-id="id" :runtime-settings="!isSelf" :key="id" @updated="showConfig" />
-      <div class="flex-between mb-3">
-        <span class="text-xs text-muted">{{ t('device.tab.config.hint') }}</span>
-        <div class="flex-center gap-2">
-          <button class="btn-secondary btn-sm" @click="copyConfig">{{ copied ? t('action.copied') : t('action.copy') }}</button>
-          <button class="btn-primary btn-sm" @click="downloadConfig">Download</button>
+      <DeviceConfigPanel v-if="auth.isAdmin" :host-id="id" :lite="isLite" :runtime-settings="!isSelf" :key="id" @updated="showConfig" />
+      <button v-if="isLite" class="btn-secondary btn-sm mb-3" :aria-expanded="litePreview" @click="litePreview = !litePreview">
+        {{ litePreview ? text('收起配置预览', 'Hide configuration') : text('预览中心下发的配置', 'Preview server configuration') }}
+      </button>
+      <template v-if="!isLite || litePreview">
+        <div class="flex-between mb-3">
+          <span class="text-xs text-muted">{{ t('device.tab.config.hint') }}</span>
+          <div class="flex-center gap-2">
+            <button class="btn-secondary btn-sm" @click="copyConfig">{{ copied ? t('action.copied') : t('action.copy') }}</button>
+            <button class="btn-primary btn-sm" @click="downloadConfig">Download</button>
+          </div>
         </div>
-      </div>
-      <div class="card"><pre class="code-pre">{{ configPretty }}</pre></div>
+        <div class="card"><pre class="code-pre">{{ configPretty }}</pre></div>
+      </template>
     </div>
 
     <!-- MONITOR -->
@@ -59,23 +65,31 @@
           <div class="card stat-card"><span class="stat-k">↓ {{ t('device.mon.down') }}</span><span class="stat-v" style="color:var(--ok)">{{ rate(tel.down) }}</span></div>
           <div class="card stat-card"><span class="stat-k">↑ {{ t('device.mon.up') }}</span><span class="stat-v" style="color:var(--info)">{{ rate(tel.up) }}</span></div>
         </div>
-        <DeviceTrafficBreakdown :key="id" source="connections" :rows="conns" :reported-count="tel.conn_count" />
-        <div class="card">
-          <div class="flex-between mb-3">
-            <h3 class="section-title">{{ t('device.mon.conns') }} · {{ tel.conn_count }}</h3>
-            <span class="text-xs text-muted">{{ t('device.tel.updated') }} {{ ago(telAt) }}</span>
-          </div>
-          <div class="conn-table">
-            <div class="conn-row conn-head"><span>Host</span><span>Chain</span><span class="num">↓</span><span class="num">↑</span></div>
-            <div v-for="(c, i) in conns" :key="c.id || i" class="conn-row">
-              <span class="truncate">{{ c.metadata?.host || c.metadata?.destinationIP || '—' }}<span class="text-muted">:{{ c.metadata?.destinationPort }}</span></span>
-              <span class="truncate text-xs">{{ Array.isArray(c.chains) ? c.chains.slice().reverse().join(' → ') : '—' }}</span>
-              <span class="num">{{ bytes(c.download) }}</span>
-              <span class="num">{{ bytes(c.upload) }}</span>
+        <section v-if="isLite" class="card" data-testid="lite-traffic">
+          <h3 class="section-title">{{ text('当前内核运行期间', 'Since the last engine start') }}</h3>
+          <p>{{ text('下载', 'Downloaded') }} {{ bytes(tel.down_total) }} · {{ text('上传', 'Uploaded') }} {{ bytes(tel.up_total) }}</p>
+          <p>{{ text('活跃连接', 'Open connections') }} {{ tel.conn_count ?? '—' }}</p>
+          <p class="text-sm text-muted">{{ text('网关只上报流量和连接总数，不上传访问域名或连接明细。', 'The gateway reports aggregate counters without domain or connection details.') }}</p>
+        </section>
+        <template v-else>
+          <DeviceTrafficBreakdown :key="id" source="connections" :rows="conns" :reported-count="tel.conn_count" />
+          <div class="card">
+            <div class="flex-between mb-3">
+              <h3 class="section-title">{{ t('device.mon.conns') }} · {{ tel.conn_count }}</h3>
+              <span class="text-xs text-muted">{{ t('device.tel.updated') }} {{ ago(telAt) }}</span>
             </div>
-            <p v-if="!conns.length" class="text-sm text-muted">{{ tel.conn_count ? text('设备仅上报连接数量，未提供明细。', 'The device only reported the connection count.') : t('device.mon.noconns') }}</p>
+            <div class="conn-table">
+              <div class="conn-row conn-head"><span>Host</span><span>Chain</span><span class="num">↓</span><span class="num">↑</span></div>
+              <div v-for="(c, i) in conns" :key="c.id || i" class="conn-row">
+                <span class="truncate">{{ c.metadata?.host || c.metadata?.destinationIP || '—' }}<span class="text-muted">:{{ c.metadata?.destinationPort }}</span></span>
+                <span class="truncate text-xs">{{ Array.isArray(c.chains) ? c.chains.slice().reverse().join(' → ') : '—' }}</span>
+                <span class="num">{{ bytes(c.download) }}</span>
+                <span class="num">{{ bytes(c.upload) }}</span>
+              </div>
+              <p v-if="!conns.length" class="text-sm text-muted">{{ tel.conn_count ? text('设备仅上报连接数量，未提供明细。', 'The device only reported the connection count.') : t('device.mon.noconns') }}</p>
+            </div>
           </div>
-        </div>
+        </template>
       </template>
     </div>
 
@@ -197,6 +211,7 @@ import HostManageModal from '../components/HostManageModal.vue'
 import DeviceHistoryPanel from '../components/DeviceHistoryPanel.vue'
 import DeviceTrafficBreakdown from '../components/DeviceTrafficBreakdown.vue'
 import DeviceConfigPanel from '../components/DeviceConfigPanel.vue'
+import LiteStatus from '../components/LiteStatus.vue'
 import client from '../api/client'
 import { formatRate, formatBytes } from '../api/realtime'
 import { serverTimestampAgeMs } from '../api/time'
@@ -217,17 +232,20 @@ const tabs = computed(() => [
   { key: 'logs' as const, label: t('device.tab.logs') },
   { key: 'captures' as const, label: 'PCAP 采集' },
   { key: 'diagnostics' as const, label: t('device.tab.diagnostics') },
-].filter(item => auth.isAdmin || !['config', 'captures'].includes(item.key)))
+].filter(item => (auth.isAdmin || !['config', 'captures'].includes(item.key))
+  && (!isLite.value || !['domains', 'logs', 'diagnostics', 'captures'].includes(item.key))))
 
 const host = computed(() => hostsStore.hosts.find(h => h.id === id.value))
+const isLite = computed(() => host.value?.capabilities?.platform === 'lite')
 const isSelf = computed(() => !!host.value?.capabilities?.is_self)
 const config = ref<any>(null)
+const litePreview = ref(false)
 const commandId = ref(''), expected = ref('')
 function showConfig(value: Record<string, unknown>, etag = '') {
   config.value = value
   expected.value = etag
 }
-watch(id, () => { commandId.value = ''; expected.value = ''; config.value = null })
+watch(id, () => { commandId.value = ''; expected.value = ''; config.value = null; litePreview.value = false })
 const configPretty = computed(() => (config.value ? JSON.stringify(config.value, null, 2) : ''))
 const copied = ref(false)
 const showManage = ref(false)
@@ -299,7 +317,7 @@ usePolling(3000, async (_, signal) => {
     const { data } = await client.get(`/hosts/${encodeURIComponent(hostId)}/telemetry`, { signal })
     if (!signal.aborted && hostId === id.value) tel.value = data || {}
   } catch { /* keep last */ }
-}, () => ['monitor', 'domains', 'logs'].includes(tab.value))
+}, () => isLite.value || ['monitor', 'domains', 'logs'].includes(tab.value))
 
 async function loadDiagnostics() {
   try {

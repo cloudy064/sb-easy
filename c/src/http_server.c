@@ -26,7 +26,6 @@
 #include "sb/observability.h"
 #include "sb/proxy_runtime.h"
 #include "sb/proxy_users.h"
-#include "sb/wireguard.h"
 
 #ifndef SB_EASY_VERSION
 #define SB_EASY_VERSION "1.0.0"
@@ -52,15 +51,7 @@ void sb_http_server_options_init(sb_http_server_options *o) {
     o->self_singbox_config_path = sb_strdup("");
     o->self_singbox_interval_seconds = 10;
     o->singbox_validate_config = true;
-    o->wireguard_enabled = false;
-    o->wireguard_interface = sb_strdup("wg0");
-    o->wireguard_port = 51820;
-    o->wireguard_address = sb_strdup("10.59.32.1/24");
-    o->wireguard_dns = sb_strdup("10.59.32.1");
-    o->wireguard_mtu = 1420;
-    o->wireguard_egress = sb_strdup("eth0");
     o->external_hostname = sb_strdup("127.0.0.1");
-    o->wireguard_config_directory = sb_strdup("/etc/wireguard");
     o->static_directory = sb_strdup("frontend/dist");
     o->cors_origins = sb_strdup("");
     o->log_level = sb_strdup("info");
@@ -78,12 +69,7 @@ void sb_http_server_options_free(sb_http_server_options *o) {
     free(o->clash_api_secret);
     free(o->singbox_binary);
     free(o->self_singbox_config_path);
-    free(o->wireguard_interface);
-    free(o->wireguard_address);
-    free(o->wireguard_dns);
-    free(o->wireguard_egress);
     free(o->external_hostname);
-    free(o->wireguard_config_directory);
     free(o->static_directory);
     free(o->cors_origins);
     free(o->log_level);
@@ -105,12 +91,7 @@ void sb_http_server_options_copy(sb_http_server_options *dst, const sb_http_serv
     tmp.clash_api_secret = opt_dup(src->clash_api_secret);
     tmp.singbox_binary = opt_dup(src->singbox_binary);
     tmp.self_singbox_config_path = opt_dup(src->self_singbox_config_path);
-    tmp.wireguard_interface = opt_dup(src->wireguard_interface);
-    tmp.wireguard_address = opt_dup(src->wireguard_address);
-    tmp.wireguard_dns = opt_dup(src->wireguard_dns);
-    tmp.wireguard_egress = opt_dup(src->wireguard_egress);
     tmp.external_hostname = opt_dup(src->external_hostname);
-    tmp.wireguard_config_directory = opt_dup(src->wireguard_config_directory);
     tmp.static_directory = opt_dup(src->static_directory);
     tmp.cors_origins = opt_dup(src->cors_origins);
     tmp.log_level = opt_dup(src->log_level);
@@ -498,11 +479,6 @@ int sb_http_require_proxy(sb_http_server *srv, const char *id, sb_proxy_record *
     return 0;
 }
 
-void sb_http_sync_wireguard_best_effort(sb_http_server *srv) {
-    sb_err e = {0};
-    if (srv->wireguard && sb_wireguard_sync(srv->wireguard, &e) != 0) SB_ERROR("WireGuard sync failed: %s", e.msg);
-}
-
 /* ---- telemetry / diagnostics / logs (filled in below) ----------------- */
 
 sbj *sb_http_default_telemetry(void) {
@@ -655,6 +631,36 @@ sbj *sb_http_normalize_telemetry(const sbj *body, sb_err *err) {
         goto fail;
     }
     sbj_set_int(telemetry, "conn_count", count);
+    const sbj *lite = sbj_get(body, "lite");
+    if (lite) {
+        if (!sbj_is_object(lite)) {
+            sb_fail(err, SB_ERR_VALIDATION, "lite must be an object");
+            goto fail;
+        }
+        sbj *summary = sbj_object();
+        sbj_set(telemetry, "lite", summary);
+        static const char *const labels[] = {"node", "mode", "ingress", "target", "update", "network"};
+        for (size_t i = 0; i < sizeof labels / sizeof labels[0]; ++i) {
+            const sbj *value = sbj_get(lite, labels[i]);
+            if (!value) continue;
+            if (!sbj_is_string(value) || value->v.str.len > 256 || strlen(value->v.str.ptr) != value->v.str.len) {
+                sb_fail(err, SB_ERR_VALIDATION, "Invalid Lite label");
+                goto fail;
+            }
+            sbj_set(summary, labels[i], sbj_clone(value));
+        }
+        static const char *const metrics[] = {"uptime", "rss_kib", "temperature_mc", "restarts", "sequence"};
+        for (size_t i = 0; i < sizeof metrics / sizeof metrics[0]; ++i) {
+            const sbj *value = sbj_get(lite, metrics[i]);
+            if (!value) continue;
+            int64_t n = sbj_as_int(value, -1);
+            if (!sbj_is_integer(value) || n < 0 || n > INT64_C(9007199254740991)) {
+                sb_fail(err, SB_ERR_VALIDATION, "Invalid Lite metric");
+                goto fail;
+            }
+            sbj_set_int(summary, metrics[i], n);
+        }
+    }
     const sbj *connections = sbj_get(body, "connections");
     if (connections) sbj_set(telemetry, "connections", sbj_clone(connections));
     const sbj *stats = sbj_get(body, "domain_stats");
@@ -2083,19 +2089,6 @@ static int parse_log_level(const char *configured, sb_log_level *out, sb_err *er
 
 /* ---- server lifecycle ------------------------------------------------- */
 
-static void wireguard_options_from(const sb_http_server_options *o, sb_wireguard_options *w) {
-    sb_wireguard_options_init(w);
-    w->enabled = o->wireguard_enabled;
-    sb_str_set(&w->interface, o->wireguard_interface);
-    w->port = o->wireguard_port;
-    sb_str_set(&w->address, o->wireguard_address);
-    sb_str_set(&w->dns, o->wireguard_dns);
-    w->mtu = o->wireguard_mtu;
-    sb_str_set(&w->external_hostname, o->external_hostname);
-    sb_str_set(&w->egress_interface, o->wireguard_egress);
-    sb_str_set(&w->config_directory, o->wireguard_config_directory);
-}
-
 /* register_http_routes(): enrollment server normalisation. */
 static char *normalized_enrollment_server(const sb_http_server_options *o) {
     char *server = sb_http_trim_trailing_slashes(o->public_server);
@@ -2154,11 +2147,6 @@ sb_http_server *sb_http_server_new(sb_store *store, const sb_http_server_options
     sbj *no_proxy = sbj_array();
     int cleared_proxy = sb_proxy_runtime_report(sb_store_database(store), "self", no_proxy, sb_unix_now(), err);
     sbj_free(no_proxy); if (cleared_proxy) goto fail;
-    sb_wireguard_options wg;
-    wireguard_options_from(&srv->opts, &wg);
-    srv->wireguard = sb_wireguard_new(store, &wg);
-    sb_wireguard_options_free(&wg);
-
     pthread_mutex_lock(&g_sink_owner_mutex);
     g_sink_owner = srv;
     sb_log_set_sink(log_sink, srv);
@@ -2270,7 +2258,6 @@ void sb_http_server_free(sb_http_server *srv) {
         g_sink_owner = NULL;
     }
     pthread_mutex_unlock(&g_sink_owner_mutex);
-    if (srv->wireguard) sb_wireguard_free(srv->wireguard);
     if (srv->clash) sb_clash_client_free(srv->clash);
     sb_subscription_service_free(srv->subscriptions);
     sb_auth_security_free(srv->security);
@@ -2523,16 +2510,6 @@ static void wait_for_termination(void) {
 
 int sb_http_server_run(sb_store *store, const sb_http_server_options *options, sb_err *err) {
     if (!store || !options) return sb_fail(err, SB_ERR_VALIDATION, "HTTP store is required");
-    /* The C++ code starts WireGuard with its own WireGuardService instance. */
-    sb_wireguard_options wg_options;
-    wireguard_options_from(options, &wg_options);
-    sb_wireguard *wireguard = sb_wireguard_new(store, &wg_options);
-    sb_wireguard_options_free(&wg_options);
-    if (!wireguard) return sb_fail(err, SB_ERR_GENERIC, "WireGuard service could not be created");
-    if (sb_wireguard_startup(wireguard, err) != 0) {
-        sb_wireguard_free(wireguard);
-        return -1;
-    }
     sb_http_server *srv = sb_http_server_new(store, options, err);
     int rc = -1;
     if (srv) {
@@ -2544,11 +2521,9 @@ int sb_http_server_run(sb_store *store, const sb_http_server_options *options, s
         sb_http_server_stop(srv);
         self_singbox_request_stop(srv);
     }
-    sb_wireguard_shutdown(wireguard);
     if (srv) {
         self_singbox_join(srv);
         sb_http_server_free(srv);
     }
-    sb_wireguard_free(wireguard);
     return rc;
 }

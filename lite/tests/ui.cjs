@@ -1,0 +1,96 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
+
+async function main() {
+  const { chromium } = require(process.env.SB_EASY_PLAYWRIGHT_PACKAGE || 'playwright')
+  const [origin, id, out, statusPath] = process.argv.slice(2)
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.SB_EASY_CHROMIUM })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1365, height: 1050 } })
+    page.setDefaultTimeout(10000)
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto(origin + '/login')
+    await page.evaluate(() => localStorage.setItem('sb-easy-locale', 'en'))
+    await page.reload()
+    await page.locator('input[type=password]').fill('test-only-lite-password')
+    await page.locator('button[type=submit]').click()
+    await page.waitForURL(origin + '/')
+    await page.goto(origin + '/devices?add=1')
+    const enrollment = page.locator('.enrollment-modal')
+    await enrollment.locator('input').first().fill('New Lite gateway')
+    await enrollment.getByRole('button', { name: 'Create authorization', exact: true }).click()
+    const download = page.waitForEvent('download')
+    await enrollment.getByTestId('lite-bootstrap').click()
+    const file = await download
+    assert.equal(file.suggestedFilename(), 'bootstrap.json')
+    const data = JSON.parse(await fs.readFile(await file.path(), 'utf8'))
+    assert.equal(data.server, origin)
+    assert.deepEqual(Object.keys(data).sort(), ['code', 'server'])
+    assert(data.code && data.code.length > 6)
+    await file.delete()
+    await page.goto(origin + '/devices/' + id)
+    await page.getByTestId('lite-status').getByText('direct', { exact: true }).waitFor()
+    assert.equal(await page.locator('.tabs .tab').count(), 3)
+    const select = page.getByTestId('lite-selector')
+    const save = page.getByTestId('lite-save')
+    await page.getByTestId('lite-controls').waitFor()
+    assert.equal(await page.locator('.sync-panel textarea').count(), 0)
+    await page.getByTestId('lite-advanced').click()
+    await page.locator('.sync-panel textarea').first().waitFor()
+    await page.getByTestId('lite-advanced').click()
+    await page.locator('.tabs .tab').nth(1).click()
+    await page.getByTestId('lite-traffic').waitFor()
+    assert.equal(await page.locator('.conn-table').count(), 0)
+    await page.locator('.tabs .tab').first().click()
+    async function apply(mode, node) {
+      const response = page.waitForResponse(r => r.url() === origin + '/api/hosts/' + id + '/config-state' && r.request().method() === 'PUT')
+      await save.click()
+      const result = await response
+      assert.equal(result.status(), 200)
+      const state = await result.json()
+      for (let i = 0; i < 100; ++i) {
+        const current = JSON.parse(await fs.readFile(statusPath, 'utf8'))
+        if (current.config_etag === state.etag && current.telemetry.lite.mode === mode &&
+            current.telemetry.lite.node === node) return
+        await delay(120)
+      }
+      assert.fail('Device did not confirm its new mode or selection')
+    }
+    await select.selectOption('other')
+    await apply('rules', 'other')
+    await page.getByTestId('lite-mode').selectOption('proxy')
+    await apply('proxy', 'other')
+    await page.getByTestId('lite-controls').locator('summary').click()
+    const release = page.getByTestId('lite-release')
+    await release.fill('42')
+    await release.fill('0')
+    await save.click()
+    assert.equal(await release.evaluate(e => e.checkValidity()), false)
+    await release.fill('42')
+    await apply('proxy', 'other')
+    await release.fill('')
+    await page.getByTestId('lite-mode').selectOption('direct')
+    await apply('direct', 'direct')
+    await page.evaluate(() => localStorage.setItem('sb-easy-locale', 'zh'))
+    await page.reload()
+    await page.getByTestId('lite-status').getByText('全部直连').waitFor()
+    await select.waitFor()
+    assert.equal(await select.inputValue(), 'other')
+    for (const width of [1365, 390]) {
+      await page.setViewportSize({ width, height: 1050 })
+      await page.reload()
+      await page.getByTestId('lite-status').getByText('全部直连').waitFor()
+      await select.waitFor()
+      await page.evaluate(() => window.scrollTo(0, 0))
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+      for (const section of ['lite-status', 'lite-controls']) {
+        await page.getByTestId(section).screenshot({ path: path.join(out, section + '-' + width + '.png') })
+      }
+    }
+    assert.deepEqual(errors, [])
+  } finally { await browser.close() }
+}
+main().catch(error => { console.error(error.message); process.exitCode = 1 })

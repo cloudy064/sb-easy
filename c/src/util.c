@@ -13,10 +13,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef SB_EASY_LITE
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
+#endif
 
 /* ---- errors ---------------------------------------------------------- */
 
@@ -360,6 +362,7 @@ char *sb_url_encode(const char *s) {
 
 /* ---- hashing / randomness -------------------------------------------- */
 
+#ifndef SB_EASY_LITE
 void sb_sha256(const void *data, size_t len, unsigned char out[32]) {
     unsigned int n = 0;
     EVP_Digest(data, len, out, &n, EVP_sha256(), NULL);
@@ -405,6 +408,8 @@ bool sb_consttime_streq(const char *a, const char *b) {
     if (la != lb) return false;
     return CRYPTO_memcmp(a, b, la) == 0;
 }
+
+#endif
 
 /* ---- time ------------------------------------------------------------ */
 

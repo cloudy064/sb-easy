@@ -1,16 +1,5 @@
-# sb-easy — all-in-one panel that supervises the bundled sing-box in process.
-# No separate sing-box install: the image contains and manages it.
-#
-# Host networking is used because sb-easy is a VPN gateway: the WireGuard hub
-# (UDP 51820), sing-box tun, and Clash API all need to live in the host network
-# namespace, exactly like a bare-metal install.
-#
-# Quick start:
-#   python3 scripts/configure-https.py --domain panel.example.com
-#   docker compose up -d --build
-#
-# NOTE: do not run this on a box that already runs sing-box on :9090 / a tun —
-# the managed instance would conflict. Stop the old one first.
+# sb-easy configuration center and HTTPS reverse proxy. The server itself joins
+# the tailnet through its system Tailscale client.
 
 services:
   sb-easy:
@@ -19,16 +8,8 @@ services:
     container_name: sb-easy
     restart: unless-stopped
     network_mode: host
-    cap_add:
-      - NET_ADMIN          # wg / ip / iptables / tun
-      - SYS_MODULE         # load the wireguard kernel module if absent
-    devices:
-      - /dev/net/tun:/dev/net/tun   # sing-box tun inbound
-    # NOTE: with host networking, sysctls must be set on the HOST (the container
-    # can't set host-namespace sysctls). Ensure on the host:
-    #   net.ipv4.ip_forward=1   (and src_valid_mark=1 if you enable WireGuard)
     volumes:
-      - ./data:/app/data            # DB + generated sing-box config persist here
+      - ./data:/app/data
     environment:
       - BIND_ADDR=${BIND_ADDR:-127.0.0.1:51821}
       - DATABASE_URL=${DATABASE_URL:-sqlite:/app/data/sb-easy.db?mode=rwc}
@@ -40,19 +21,11 @@ services:
       - CORS_ORIGINS=${CORS_ORIGINS:-https://${PANEL_DOMAIN:?set PANEL_DOMAIN}}
       - PUBLIC_SERVER=https://${PANEL_DOMAIN:?set PANEL_DOMAIN}
       - CONFIG_HASH_SEED=${CONFIG_HASH_SEED:-}
-      - EXTERNAL_HOSTNAME=${EXTERNAL_HOSTNAME:-127.0.0.1}
+      - EXTERNAL_HOSTNAME=${EXTERNAL_HOSTNAME:-${PANEL_DOMAIN:?set PANEL_DOMAIN}}
       - SINGBOX_API_URL=${SINGBOX_API_URL:-http://127.0.0.1:9090}
       - SINGBOX_API_SECRET=${SINGBOX_API_SECRET:-}
-      - SINGBOX_MANAGED=${SINGBOX_MANAGED:-true}
-      - SELF_SINGBOX_CONFIG_PATH=${SELF_SINGBOX_CONFIG_PATH:-/app/data/sing-box.gen.json}
-      - SELF_SINGBOX_INTERVAL=${SELF_SINGBOX_INTERVAL:-10}
-      - WG_ENABLED=${WG_ENABLED:-true}
-      - WG_INTERFACE=${WG_INTERFACE:-wg0}
-      - WG_PORT=${WG_PORT:-51820}
-      - WG_ADDRESS=${WG_ADDRESS:-10.59.32.1/24}
-      - WG_DNS=${WG_DNS:-10.59.32.1}
-      - WG_MTU=${WG_MTU:-1420}
-      - WG_EGRESS=${WG_EGRESS:-eth0}
+      - SINGBOX_MANAGED=false
+      - WG_ENABLED=false
       - LOG_LEVEL=${LOG_LEVEL:-info}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${BIND_ADDR##*:}/api/health\""]

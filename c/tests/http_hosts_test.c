@@ -7,7 +7,6 @@
 
 #include "http_test_support.h"
 #include "sb/config_etag.h"
-#include "sb/wireguard.h"
 
 /* ---- helpers ------------------------------------------------------------ */
 
@@ -106,10 +105,10 @@ static char *host_token(sb_test_server *t, const char *id) {
 }
 
 static size_t peer_count(sb_test_server *t) {
-    sb_wireguard_peer_vec peers = {0};
     sb_err err = {0};
-    size_t count = sb_store_list_wireguard_peers(t->store, &peers, &err) == 0 ? peers.len : (size_t)-1;
-    sb_wireguard_peer_vec_free(&peers);
+    sbj *backup = sb_store_export_backup(t->store, &err);
+    size_t count = backup ? sbj_arr_len(sbj_get(backup, "wireguard_peers")) : (size_t)-1;
+    sbj_free(backup);
     return count;
 }
 
@@ -138,32 +137,6 @@ static char *create_host(sb_test_server *t, const char *body) {
     return id;
 }
 
-/* The "Contract phone" peer the C++ contract created over
- * /api/wireguard/peers before exercising hosts (it owns 10.59.32.2). */
-static void prepare_contract_peer(sb_store *store, void *user) {
-    (void)user;
-    sb_err err = {0};
-    sb_wireguard_keypair keys = {0};
-    if (sb_wireguard_generate_keypair(&keys, &err) != 0) {
-        fprintf(stderr, "  keypair generation failed: %s\n", err.msg);
-        return;
-    }
-    sb_wireguard_peer peer, created;
-    sb_wireguard_peer_init(&peer);
-    sb_wireguard_peer_init(&created);
-    sb_str_set(&peer.name, "Contract phone");
-    peer.name_len = strlen(peer.name);
-    sb_str_set(&peer.private_key, keys.private_key);
-    sb_str_set(&peer.public_key, keys.public_key);
-    sb_str_set(&peer.address, "10.59.32.2/24");
-    peer.quota_bytes = 1000000;
-    if (sb_store_create_wireguard_peer(store, &peer, &created, &err) != 0)
-        fprintf(stderr, "  peer creation failed: %s\n", err.msg);
-    sb_wireguard_peer_free(&peer);
-    sb_wireguard_peer_free(&created);
-    sb_wireguard_keypair_free(&keys);
-}
-
 static const char *const contract_rule_script =
     "\nfunction buildRules(context) {\n"
     "  return [{\n"
@@ -186,7 +159,9 @@ static char *with_script(const char *prefix, const char *script, const char *suf
 
 TEST(hosts_contract) {
     sb_test_server t;
-    REQUIRE(sb_test_server_start_ex(&t, prepare_contract_peer, NULL, NULL) == 0);
+    REQUIRE(sb_test_server_start(&t) == 0);
+    REQUIRE(execute_sql(&t, "INSERT INTO wireguard_peers(id,name,private_key,public_key,address,quota_bytes) "
+                            "VALUES ('legacy','Contract phone','priv','pub','10.59.32.2/24',1000000)") == 0);
     REQUIRE(peer_count(&t) == 1);
     sb_test_response r;
 
@@ -316,42 +291,36 @@ TEST(hosts_contract) {
     CHECK(!strstr(metadata_json,"url") && !strstr(metadata_json,"password"));free(metadata_json);
     sb_test_response_free(&r);
 
-    /* Android agents receive their intranet endpoint through the same
-     * authenticated config API with a direct control-plane route. */
+    /* Native clients retain their direct control-plane route. */
     r = call_as(&t, original_token, "GET", "/api/agent/config", NULL);
     CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(jstr(r.json, "endpoints.0.type"), "wireguard");
+    CHECK(!jpath(r.json, "endpoints.0"));
     CHECK(!jpath(r.json, "experimental.clash_api"));
     CHECK_STR(jstr(r.json, "route.rules.0.outbound"), "direct");
     CHECK_JSON(r.json, "route.rules.0.domain", "[\"panel.example.com\"]");
-    CHECK(jstr(r.json, "endpoints.0.tag") &&
-          sb_streq(jstr(r.json, "route.rules.1.outbound"), jstr(r.json, "endpoints.0.tag")));
-    CHECK_JSON(r.json, "route.rules.1.ip_cidr", "[\"10.59.32.0/24\"]");
     sb_test_response_free(&r);
     sb_host_init(&host);
-    CHECK(find_host(&t, host_id, &host) == 1 && host.wg_address); /* one device identity provisioned */
+    CHECK(find_host(&t, host_id, &host) == 1 && !host.wg_address);
     sb_host_free(&host);
 
     path = sb_asprintf("/api/hosts/%s", host_id);
     r = call(&t, "PUT", path,
              "{\"capabilities\":{\"runs_singbox\":true,\"is_wg_member\":true,\"is_wg_hub\":false,\"is_self\":false}}");
-    CHECK_EQ_INT(r.status, 200); /* enabling WG membership provisions reachback identity */
-    CHECK(jstr(r.json, "wg_address") != NULL);
-    CHECK(jstr(r.json, "wg_public_key") != NULL);
-    CHECK(sb_starts_with(jstr(r.json, "clash_api"), "http://10.59.32."));
+    CHECK_EQ_INT(r.status, 200);
+    CHECK(!jpath(r.json, "capabilities.is_wg_member"));
+    CHECK(!jpath(r.json, "wg_address") && !jpath(r.json, "wg_public_key"));
+    CHECK(!jstr(r.json, "clash_api"));
     sb_test_response_free(&r);
 
     char *wg_path = sb_asprintf("/api/hosts/%s/wg-config", host_id);
     r = call(&t, "GET", wg_path, NULL);
     free(wg_path);
-    CHECK_EQ_INT(r.status, 200); /* managed hosts download their intranet config */
-    CHECK_CONTAINS(r.body, "# Hub (central server)");
-    CHECK_CONTAINS(r.body, "Endpoint = vpn.example.com:51820");
+    CHECK_ERROR(r, 404, "API route not found");
     sb_test_response_free(&r);
 
     r = call(&t, "PUT", path,
              "{\"capabilities\":{\"runs_singbox\":true,\"is_wg_member\":false,\"is_wg_hub\":false,\"is_self\":false}}");
-    CHECK_EQ_INT(r.status, 200); /* disabling WG membership deprovisions its peer */
+    CHECK_EQ_INT(r.status, 200);
     CHECK_EQ_INT(peer_count(&t), 1);
     sb_test_response_free(&r);
 
@@ -774,7 +743,7 @@ static size_t host_count(sb_test_server *t) {
     return count;
 }
 
-TEST(host_validation_and_provisioning) {
+TEST(host_validation) {
     sb_test_server t;
     REQUIRE(sb_test_server_start(&t) == 0);
     static const struct {
@@ -786,8 +755,6 @@ TEST(host_validation_and_provisioning) {
         {"{\"name\":\"\"}", 400, "name must be a non-empty string"},
         {"{\"name\":\"n\",\"capabilities\":[]}", 400, "capabilities must be a JSON object"},
         {"{\"name\":\"n\",\"profile_id\":5}", 400, "profile_id must be a string"},
-        {"{\"name\":\"n\",\"capabilities\":{},\"wg_address\":1}", 400, "wg_address must be a string"},
-        {"{\"name\":\"n\",\"capabilities\":{},\"wg_endpoint\":true}", 400, "wg_endpoint must be a string"},
         {"{\"name\":\"n\",\"capabilities\":{},\"clash_api\":{}}", 400, "clash_api must be a string"},
         {"{\"name\":\"n\",\"capabilities\":{},\"clash_secret\":1}", 400, "clash_secret must be a string"},
         {"{\"name\":\"n\",\"capabilities\":{},\"profile_id\":\"missing-profile\"}", 500, "Internal server error"},
@@ -799,21 +766,12 @@ TEST(host_validation_and_provisioning) {
     }
     CHECK_EQ_INT(host_count(&t), 1); /* only self */
 
-    /* The membership check runs after the insert: the host exists anyway. */
-    sb_test_response r = call(&t, "POST", "/api/hosts", "{\"name\":\"n\",\"capabilities\":{\"is_wg_member\":\"yes\"}}");
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be boolean, but is string");
-    sb_test_response_free(&r);
-    r = call(&t, "POST", "/api/hosts", "{\"name\":\"n\",\"capabilities\":{\"is_wg_member\":null}}");
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be boolean, but is null");
-    sb_test_response_free(&r);
-    CHECK_EQ_INT(host_count(&t), 3);
-
-    /* Nulls leave defaults; an empty wg_endpoint is dropped on create. */
+    sb_test_response r;
     r = call(&t, "POST", "/api/hosts",
              "{\"name\":\"plain\",\"capabilities\":{},\"wg_endpoint\":\"\",\"clash_secret\":null,\"profile_id\":null,"
              "\"clash_api\":\"http://x:9090\"}");
     CHECK_EQ_INT(r.status, 200);
-    CHECK(sbj_is_null(jpath(r.json, "wg_endpoint")));
+    CHECK(!jpath(r.json, "wg_endpoint"));
     CHECK_STR(jstr(r.json, "profile_id"), "default");
     CHECK_STR(jstr(r.json, "clash_api"), "http://x:9090");
     CHECK_EQ_INT(jbool(r.json, "has_token"), 1);
@@ -822,31 +780,25 @@ TEST(host_validation_and_provisioning) {
     CHECK(!sbj_has(r.json, "agent_token") && !sbj_has(r.json, "clash_secret"));
     sb_test_response_free(&r);
 
-    /* Default capabilities make the host a WireGuard member: it gets a peer
-     * and a default Clash API on its intranet address... */
     r = call(&t, "POST", "/api/hosts", "{\"name\":\"Default caps host\"}");
     CHECK_EQ_INT(r.status, 200);
-    CHECK_JSON(r.json, "capabilities",
-               "{\"is_self\":false,\"is_wg_hub\":false,\"is_wg_member\":true,\"runs_singbox\":true}");
-    CHECK_STR(jstr(r.json, "wg_address"), "10.59.32.2/32");
-    CHECK_STR(jstr(r.json, "clash_api"), "http://10.59.32.2:9090");
-    CHECK(jstr(r.json, "wg_public_key") != NULL);
+    CHECK_JSON(r.json, "capabilities", "{\"is_self\":false,\"runs_singbox\":true}");
+    CHECK(!jpath(r.json, "wg_address") && !jstr(r.json, "clash_api"));
     sb_test_response_free(&r);
-    /* ...unless the request mentions clash_api at all (even as null). */
     r = call(&t, "POST", "/api/hosts", "{\"name\":\"Clash null host\",\"clash_api\":null}");
     CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(jstr(r.json, "wg_address"), "10.59.32.3/32");
+    CHECK(!jpath(r.json, "wg_address"));
     CHECK(sbj_is_null(jpath(r.json, "clash_api")));
     sb_test_response_free(&r);
     r = call(&t, "POST", "/api/hosts",
              "{\"name\":\"Endpoint host\",\"capabilities\":{\"is_wg_member\":true},\"wg_endpoint\":\"203.0.113.5:51820\","
              "\"clash_api\":\"http://custom:9090\"}");
     CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(jstr(r.json, "wg_endpoint"), "203.0.113.5:51820");
+    CHECK(!jpath(r.json, "wg_endpoint"));
     CHECK_STR(jstr(r.json, "clash_api"), "http://custom:9090");
     char *endpoint_host = sb_strdup(jstr(r.json, "id"));
     sb_test_response_free(&r);
-    CHECK_EQ_INT(peer_count(&t), 3);
+    CHECK_EQ_INT(peer_count(&t), 0);
 
     /* Updates. */
     char *plain = create_host(&t, "{\"name\":\"Plain\",\"capabilities\":{}}");
@@ -861,7 +813,6 @@ TEST(host_validation_and_provisioning) {
         {"{\"name\":5}", "name must be a non-empty string"},
         {"{\"capabilities\":\"x\"}", "capabilities must be a JSON object"},
         {"{\"enabled\":\"no\"}", "enabled must be a boolean"},
-        {"{\"wg_public_key\":5}", "wg_public_key must be a string"},
         {"{\"clash_secret\":5}", "clash_secret must be a string"},
     };
     for (size_t i = 0; i < sizeof bad_updates / sizeof *bad_updates; ++i) {
@@ -873,38 +824,30 @@ TEST(host_validation_and_provisioning) {
     CHECK_EQ_INT(r.status, 200);
     CHECK_STR(jstr(r.json, "name"), "Plain");
     sb_test_response_free(&r);
-    /* Update keeps an empty wg_endpoint (no create-time normalisation). */
+    /* Obsolete WireGuard fields from older panels are ignored. */
     r = call(&t, "PUT", path, "{\"wg_endpoint\":\"\",\"clash_api\":\"http://changed\",\"wg_public_key\":\"pk\"}");
     CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(jstr(r.json, "wg_endpoint"), "");
-    CHECK_STR(jstr(r.json, "wg_public_key"), "pk");
+    CHECK(!jpath(r.json, "wg_endpoint") && !jpath(r.json, "wg_public_key"));
     sb_test_response_free(&r);
     r = call(&t, "PUT", path, "{\"profile_id\":\"missing-profile\"}");
     CHECK_ERROR(r, 500, "Internal server error");
     sb_test_response_free(&r);
-    /* A malformed membership flag is persisted before the check fails, and
-     * then blocks further updates (the stored value is read first). */
     r = call(&t, "PUT", path, "{\"capabilities\":{\"is_wg_member\":\"x\"}}");
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be boolean, but is string");
+    CHECK_EQ_INT(r.status, 200);
     sb_test_response_free(&r);
     r = call(&t, "PUT", path, "{\"enabled\":false}");
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be boolean, but is string");
+    CHECK_EQ_INT(r.status, 200);
+    CHECK_EQ_INT(jbool(r.json, "enabled"), 0);
     sb_test_response_free(&r);
-    sb_host host;
-    sb_host_init(&host);
-    CHECK(find_host(&t, plain, &host) == 1 && host.enabled);
-    CHECK_STR(sbj_get_str(host.capabilities, "is_wg_member", NULL), "x");
-    sb_host_free(&host);
     free(path);
 
     r = call(&t, "PUT", "/api/hosts/missing", "{\"name\":\"x\"}");
     CHECK_ERROR(r, 404, "Host not found");
     sb_test_response_free(&r);
-    /* self never gets provisioned, even when it becomes a member. */
     r = call(&t, "PUT", "/api/hosts/self", "{\"name\":\"Renamed self\"}");
     CHECK_EQ_INT(r.status, 200);
     CHECK_STR(jstr(r.json, "name"), "Renamed self");
-    CHECK(sbj_is_null(jpath(r.json, "wg_address")));
+    CHECK(!jpath(r.json, "capabilities.is_wg_hub") && !jpath(r.json, "wg_address"));
     CHECK_EQ_INT(jbool(r.json, "has_token"), 0);
     sb_test_response_free(&r);
     r = call(&t, "DELETE", "/api/hosts/self", NULL);
@@ -914,12 +857,11 @@ TEST(host_validation_and_provisioning) {
     CHECK_ERROR(r, 404, "Host not found");
     sb_test_response_free(&r);
 
-    /* Deleting a member host removes its peer. */
     path = sb_asprintf("/api/hosts/%s", endpoint_host);
     r = call(&t, "DELETE", path, NULL);
     CHECK_STR(r.body, "{\"success\":true}");
     sb_test_response_free(&r);
-    CHECK_EQ_INT(peer_count(&t), 2);
+    CHECK_EQ_INT(peer_count(&t), 0);
     r = call(&t, "GET", path, NULL);
     CHECK_ERROR(r, 404, "Host not found");
     sb_test_response_free(&r);
@@ -929,12 +871,29 @@ TEST(host_validation_and_provisioning) {
     sb_test_server_stop(&t);
 }
 
+TEST(archived_wg_controller_does_not_bind_a_removed_interface) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    char *id = create_host(&t, "{\"name\":\"legacy-linux\"}"); REQUIRE(id);
+    char *sql = sb_asprintf("UPDATE hosts SET wg_address='10.59.32.7/32', clash_api='http://10.59.32.7:9090' WHERE id='%s'", id);
+    REQUIRE(execute_sql(&t, sql) == 0); free(sql);
+    char *path = sb_asprintf("/api/hosts/%s", id);
+    sb_test_response r = call(&t, "GET", path, NULL);
+    CHECK_EQ_INT(r.status, 200); CHECK(!jstr(r.json, "clash_api")); sb_test_response_free(&r);
+    char *preview = sb_asprintf("%s/config", path);
+    r = call(&t, "GET", preview, NULL);
+    CHECK_EQ_INT(r.status, 200); CHECK_STR(jstr(r.json, "experimental.clash_api.external_controller"), "127.0.0.1:9090");
+    sb_test_response_free(&r);
+    r = call(&t, "PUT", path, "{\"clash_api\":\"http://100.64.0.7:9090\"}");
+    CHECK_EQ_INT(r.status, 200); CHECK_STR(jstr(r.json, "clash_api"), "http://100.64.0.7:9090");
+    sb_test_response_free(&r); free(preview); free(path); free(id); sb_test_server_stop(&t);
+}
+
 TEST(host_subresources) {
     sb_test_server t;
     REQUIRE(sb_test_server_start(&t) == 0);
     static const char *const missing[][2] = {
         {"GET", "/telemetry"},  {"GET", "/diagnostics"}, {"GET", "/commands"},   {"POST", "/commands"},
-        {"GET", "/outbounds"},  {"PUT", "/outbounds"},   {"GET", "/config"},     {"GET", "/wg-config"},
+        {"GET", "/outbounds"},  {"PUT", "/outbounds"},   {"GET", "/config"},
         {"GET", "/token"},      {"POST", "/rotate-token"}, {"POST", "/enrollment-codes"},
     };
     for (size_t i = 0; i < sizeof missing / sizeof *missing; ++i) {
@@ -1067,10 +1026,9 @@ TEST(host_subresources) {
     free(rotated);
     free(token);
 
-    /* wg-config needs a peer */
     path = sb_asprintf("/api/hosts/%s/wg-config", id);
     r = call(&t, "GET", path, NULL);
-    CHECK_ERROR(r, 404, "Host has no WireGuard peer");
+    CHECK_ERROR(r, 404, "API route not found");
     sb_test_response_free(&r);
     free(path);
 
@@ -1095,27 +1053,6 @@ TEST(host_subresources) {
     CHECK_ERROR(r, 403, "Viewer role is read-only");
     sb_test_response_free(&r);
     free(viewer);
-    free(id);
-    sb_test_server_stop(&t);
-}
-
-TEST(wg_config_download) {
-    sb_test_server t;
-    REQUIRE(sb_test_server_start(&t) == 0);
-    char *id = create_host(&t, "{\"name\":\"My Office Box\",\"capabilities\":{\"is_wg_member\":true},"
-                               "\"wg_endpoint\":\"203.0.113.9:51999\"}");
-    REQUIRE(id);
-    char *path = sb_asprintf("/api/hosts/%s/wg-config", id);
-    sb_test_response r = call(&t, "GET", path, NULL);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(r.content_type, "application/octet-stream");
-    CHECK_STR(r.content_disposition, "attachment; filename=\"My_Office_Box-wg.conf\"");
-    CHECK(sb_starts_with(r.body, "# sb-easy managed host: My Office Box\n[Interface]\n"));
-    CHECK_CONTAINS(r.body, "ListenPort = 51999\n");
-    CHECK_CONTAINS(r.body, "AllowedIPs = 10.59.32.0/24\n");
-    CHECK_CONTAINS(r.body, "Endpoint = vpn.example.com:51820\nPersistentKeepalive = 25\n");
-    sb_test_response_free(&r);
-    free(path);
     free(id);
     sb_test_server_stop(&t);
 }
@@ -1556,72 +1493,26 @@ TEST(embedded_managed_network) {
     sb_test_response_free(&r);
     CHECK_EQ_INT(peer_count(&t), 0);
 
-    /* The first agent poll provisions the device identity. */
+    /* Polling cannot add a hub identity or a route to its retired subnet. */
     r = call_as(&t, token, "GET", "/api/agent/config", NULL);
     CHECK_EQ_INT(r.status, 200);
-    CHECK_EQ_INT(peer_count(&t), 1);
-    CHECK_EQ_INT(jlen(r.json, "endpoints"), 3);
-    CHECK_STR(jstr(r.json, "endpoints.2.tag"), "sb-easy-network group");
-    CHECK_STR(jstr(r.json, "endpoints.2.type"), "wireguard");
-    CHECK_JSON(r.json, "endpoints.2.address", "[\"10.59.32.2/32\"]");
-    CHECK_STR(jstr(r.json, "endpoints.2.peers.0.address"), "vpn.example.com");
-    CHECK_EQ_INT(jint(r.json, "endpoints.2.peers.0.port"), 51820);
-    CHECK_JSON(r.json, "endpoints.2.peers.0.allowed_ips", "[\"10.59.32.0/24\"]");
-    CHECK_EQ_INT(jint(r.json, "endpoints.2.mtu"), 1420);
+    CHECK_EQ_INT(peer_count(&t), 0);
+    CHECK_EQ_INT(jlen(r.json, "endpoints"), 2);
     CHECK_JSON(r.json, "route.rules.0", "{\"domain\":[\"panel.example.com\"],\"outbound\":\"direct\"}");
-    CHECK_JSON(r.json, "route.rules.1", "{\"ip_cidr\":[\"10.59.32.0/24\"],\"outbound\":\"sb-easy-network group\"}");
+    CHECK(!jpath(r.json, "route.rules.1"));
     CHECK(!jpath(r.json, "experimental.clash_api"));
     char *agent_compact = r.json ? sbj_dump(r.json, -1) : NULL;
     sb_test_response_free(&r);
     sb_host host;
     sb_host_init(&host);
     CHECK(find_host(&t, phone, &host) == 1);
-    CHECK_STR(host.wg_address, "10.59.32.2/32");
-    CHECK(host.wg_public_key != NULL);
-    CHECK(host.clash_api == NULL); /* provisioning for embedded devices sets no Clash default */
+    CHECK(!host.wg_address && !host.wg_public_key && !host.clash_api);
     sb_host_free(&host);
 
-    /* With an identity, the admin preview shows the same config. */
     r = call(&t, "GET", config_path, NULL);
     CHECK_STR(r.body, agent_compact);
     sb_test_response_free(&r);
     free(agent_compact);
-
-    /* Node tags also count as taken. */
-    REQUIRE(execute_sql(&t, "INSERT INTO proxy_nodes (id, tag, node_type, server, server_port, fingerprint, "
-                            "protocol_config) VALUES ('g', 'sb-easy-network group', 'shadowsocks', 'g.example', 8388, "
-                            "'fg', '{\"method\":\"aes-128-gcm\",\"password\":\"x\"}')") == 0);
-    char *profile_path = sb_asprintf("/api/hosts/profiles/%s", profile);
-    r = call(&t, "PUT", profile_path,
-             "{\"name\":\"Embedded managed\",\"template\":{\"endpoints\":{\"not\":\"an array\"},"
-             "\"route\":{\"rules\":[],\"final\":\"Proxy\"}}}");
-    CHECK_EQ_INT(r.status, 200);
-    sb_test_response_free(&r);
-    r = call_as(&t, token, "GET", "/api/agent/config", NULL);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_EQ_INT(jlen(r.json, "endpoints"), 1); /* a non-array "endpoints" is replaced */
-    CHECK_STR(jstr(r.json, "endpoints.0.tag"), "sb-easy-network");
-    CHECK_STR(r.profile_name, "Embedded managed");
-    sb_test_response_free(&r);
-    r = call(&t, "PUT", profile_path,
-             "{\"name\":\"Embedded managed\",\"template\":{\"endpoints\":[{\"tag\":\"sb-easy-network\"}],"
-             "\"route\":{\"rules\":[],\"final\":\"Proxy\"}}}");
-    sb_test_response_free(&r);
-    r = call_as(&t, token, "GET", "/api/agent/config", NULL);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(jstr(r.json, "endpoints.1.tag"), "sb-easy-network group group");
-    sb_test_response_free(&r);
-    /* value("tag", "") on a template endpoint: non-string tags are errors. */
-    r = call(&t, "PUT", profile_path,
-             "{\"name\":\"Embedded managed\",\"template\":{\"endpoints\":[{\"tag\":5}],\"route\":{\"rules\":[]}}}");
-    sb_test_response_free(&r);
-    r = call_as(&t, token, "GET", "/api/agent/config", NULL);
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be string, but is number");
-    sb_test_response_free(&r);
-    r = call(&t, "GET", config_path, NULL);
-    CHECK_ERROR(r, 400, "Invalid JSON request: [json.exception.type_error.302] type must be string, but is number");
-    sb_test_response_free(&r);
-    free(profile_path);
 
     /* Capability type errors surface as JSON errors on both config routes. */
     char *host_path = sb_asprintf("/api/hosts/%s", phone);
@@ -1661,19 +1552,12 @@ TEST(embedded_managed_network) {
     sb_test_response_free(&r);
     r = call_as(&t, token, "GET", "/api/agent/config", NULL);
     CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(jstr(r.json, "endpoints.0.tag"), "sb-easy-network");
     CHECK_STR(r.profile_id, full_plain);
+    CHECK(!jpath(r.json, "endpoints.0"));
     CHECK_STR(r.profile_name, "Full plain");
     CHECK(!jpath(r.json, "experimental.clash_api"));
     sb_test_response_free(&r);
     free(full_plain);
-    /* A disabled peer yields no endpoint (but still the embedded rules). */
-    REQUIRE(execute_sql(&t, "UPDATE wireguard_peers SET enabled = 0") == 0);
-    r = call_as(&t, token, "GET", "/api/agent/config", NULL);
-    CHECK_EQ_INT(r.status, 200);
-    CHECK(!jpath(r.json, "endpoints.0"));
-    CHECK_JSON(r.json, "route.rules.0", "{\"domain\":[\"panel.example.com\"],\"outbound\":\"direct\"}");
-    sb_test_response_free(&r);
     free(host_path);
     free(config_path);
     free(token);
@@ -1733,14 +1617,14 @@ TEST(apple_native_clients_receive_embedded_managed_network) {
         bool wireguard = false; const sbj *endpoints = sbj_get(r.json, "endpoints");
         for (size_t n = 0; n < sbj_arr_len(endpoints); ++n)
             if (sbj_string_is(sbj_get(sbj_arr_at(endpoints, n), "type"), "wireguard")) wireguard = true;
-        CHECK(wireguard); sb_test_response_free(&r);
+        CHECK(!wireguard); sb_test_response_free(&r);
         sb_host host; sb_host_init(&host); CHECK(find_host(&t, id, &host) == 1);
-        CHECK(host.wg_address != NULL); CHECK(host.clash_api == NULL); sb_host_free(&host); free(token); free(id);
+        CHECK(!host.wg_address && !host.clash_api); sb_host_free(&host); free(token); free(id);
     }
     sb_test_server_stop(&t);
 }
 
-TEST(tailscale_http_keys_and_embedded_wireguard_switch) {
+TEST(tailscale_http_keys_and_no_wireguard_fallback) {
     sb_test_server t;
     REQUIRE(sb_test_server_start(&t) == 0);
     char *id = create_host(&t, "{\"name\":\"Tailnet phone\",\"capabilities\":{\"platform\":\"android\"},"
@@ -1782,9 +1666,9 @@ TEST(tailscale_http_keys_and_embedded_wireguard_switch) {
     sb_test_response_free(&r);
     r = call_as(&t, token, "GET", "/api/agent/config", NULL);
     CHECK_EQ_INT(r.status, 200);
-    CHECK_STR(jstr(r.json, "endpoints.0.type"), "wireguard");
+    CHECK(!jpath(r.json, "endpoints.0"));
     sb_test_response_free(&r);
-    CHECK_EQ_INT(peer_count(&t), 1);
+    CHECK_EQ_INT(peer_count(&t), 0);
     r = call(&t, "PUT", path, "{\"name\":\"Rejected name\",\"tailscale\":{\"route_cidrs\":[\"bad\"]}}");
     CHECK_EQ_INT(r.status, 400);
     sb_test_response_free(&r);

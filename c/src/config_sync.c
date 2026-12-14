@@ -76,15 +76,65 @@ static char *serialize_object(const sbj *value, const char *name, sb_err *err) {
     sb_fail(err, SB_ERR_VALIDATION, "%s exceeds 1 MiB", name);
     return NULL;
 }
+/* Old device patches may contain whole endpoint/rule arrays copied from a
+ * rendered config. Remove the retired hub's entries when reading such a
+ * patch. Archived data and independently configured endpoints stay intact. */
+static bool legacy_hub_tag(const char *tag) {
+    const char prefix[] = "sb-easy-network", suffix[] = " group";
+    if (!sb_starts_with(tag, prefix)) return false;
+    tag += sizeof prefix - 1;
+    while (sb_starts_with(tag, suffix)) tag += sizeof suffix - 1;
+    return !*tag;
+}
+
+static bool contains_tag(const sbj *items, const char *tag) {
+    const sbj *item;
+    SBJ_ARR_FOREACH(items, i, item)
+        if (sbj_string_is(sbj_get(item, "tag"), tag)) return true;
+    return false;
+}
+
+static void remove_legacy_hub_from_patch(sbj *patch, const sbj *base, const char *address) {
+    if (!address || !*address) return;
+    sbj *endpoints = sbj_get(patch, "endpoints");
+    size_t original = sbj_arr_len(endpoints);
+    for (size_t i = original; i > 0; --i) {
+        const sbj *endpoint = sbj_arr_at(endpoints, i - 1);
+        if (sbj_string_is(sbj_get(endpoint, "type"), "wireguard") &&
+            legacy_hub_tag(sbj_get_str(endpoint, "tag", "")) &&
+            sbj_string_is(sbj_arr_at(sbj_get(endpoint, "address"), 0), address))
+            sbj_arr_remove(endpoints, i - 1);
+    }
+    if (original && !sbj_arr_len(endpoints)) sbj_del(patch, "endpoints");
+
+    /* A rules-only patch can refer to an old endpoint inherited from base.
+     * Preserve a colliding user-defined outbound or endpoint with that tag. */
+    const sbj *targets = sbj_has(patch, "endpoints") ? sbj_get(patch, "endpoints") : sbj_get(base, "endpoints");
+    const sbj *outbounds = sbj_has(patch, "outbounds") ? sbj_get(patch, "outbounds") : sbj_get(base, "outbounds");
+    sbj *route = sbj_get(patch, "route"), *rules = sbj_get(route, "rules");
+    original = sbj_arr_len(rules);
+    for (size_t i = original; i > 0; --i) {
+        const sbj *rule = sbj_arr_at(rules, i - 1);
+        const char *tag = sbj_get_str(rule, "outbound", "");
+        if (legacy_hub_tag(tag) && sbj_obj_len(rule) == 2 && sbj_arr_len(sbj_get(rule, "ip_cidr")) == 1 &&
+            !contains_tag(targets, tag) && !contains_tag(outbounds, tag))
+            sbj_arr_remove(rules, i - 1);
+    }
+    if (original && !sbj_arr_len(rules)) sbj_del(route, "rules");
+}
+
 static sbj *state_locked(sqlite3 *db, const char *host_id, const sbj *base,
                           int64_t source_version, sb_err *err) {
-    sqlite3_stmt *st = sbq_prepare(db, "SELECT patch_version,patch,agent_settings,agent_settings_initialized FROM device_config_sync WHERE host_id=?", err);
+    sqlite3_stmt *st = sbq_prepare(db,
+        "SELECT patch_version,patch,agent_settings,agent_settings_initialized,h.wg_address "
+        "FROM device_config_sync s JOIN hosts h ON h.id=s.host_id WHERE s.host_id=?", err);
     if (!st) return NULL;
     sbq_bind_text(st, 1, host_id); int row = sbq_step_row(st, err); sbj *out = NULL;
     if (row == 1) {
         sbj *patch = sbj_parse_cstr((const char *)sqlite3_column_text(st, 1));
         sbj *settings = sbj_parse_cstr((const char *)sqlite3_column_text(st, 2));
         if (sbj_is_object(patch) && sbj_is_object(settings)) {
+            remove_legacy_hub_from_patch(patch, base, (const char *)sqlite3_column_text(st, 4));
             out = sbj_object(); sbj_set_int(out, "base_version", source_version);
             sbj_set_int(out, "patch_version", sbq_int(st, 0));
             sbj_set_bool(out, "agent_settings_initialized", sbq_int(st, 3) != 0);

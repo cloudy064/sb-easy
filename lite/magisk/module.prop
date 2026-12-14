@@ -1,0 +1,6 @@
+id=sb_easy_lite
+name=sb-easy Lite
+version=v@VERSION@ (@ARCH@)
+versionCode=@CODE@
+author=sb-easy
+description=Lightweight managed gateway for Android hotspots. Provision locally after installation. No hotspot rules until explicitly configured.

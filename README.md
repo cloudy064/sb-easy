@@ -1,9 +1,7 @@
 # sb-easy
 
-A self-hosted, single-binary control panel for **WireGuard + sing-box**, in the
-spirit of wg-easy. One central server manages many hosts, their proxies, configs
-and clients — and can run/supervise sing-box itself, so there's nothing extra to
-install.
+A self-hosted configuration center for managed sing-box devices. Devices run
+their own proxy engines and can join the same Tailscale network as the center.
 
 Managed configuration is owned by the server: one shared **Default** plus a
 per-device patch. Unmodified fields inherit future default changes; edits made
@@ -14,6 +12,11 @@ versions and conflict checks. See [the product model](docs/concepts.md) and
 - **Backend**: C11 (CivetWeb + SQLite + QuickJS), serving the Vue frontend.
 - **Data plane**: sing-box (supervised in-process by sb-easy when managed).
 - **Frontend**: Vue 3 + TS + Pinia.
+
+[sb-easy Lite](docs/lite.md) is the small, separately packaged gateway for
+Android hotspots such as the F50 and x86-64 Linux. The same center controls
+node selection, routing and signed upgrades. Start with a local proxy, then
+opt in to forwarding on explicitly selected hotspot interfaces.
 
 Build and compatibility notes for the C implementation: [c/README.md](c/README.md).
 For this machine's Docker Agent, proxy ports, TUN routing and read-only
@@ -61,10 +64,9 @@ tracks the subsequent work and remaining native-device and publication checks.
   `sb-easy agent` as a compatibility alias for the dedicated C agent.
 - Managed sing-box: in-process lifecycle, reload-on-change and recovery; Clash
   API exposed for live monitoring.
-- WireGuard hub + clients (keys, QR, quota, expiry); optional host mesh.
-- Optional per-host Tailscale private networking through the existing sing-box
-  engine, with subnet routes and persistent node identities. See the
-  [Tailscale trial and comparison guide](docs/tailscale.md).
+- Tailscale private networking with persistent device identities. The center
+  joins using its system Tailscale client. Managed devices can use the embedded
+  sing-box endpoint. See the [Tailscale deployment guide](docs/tailscale.md).
 - Separate proxy users with SS2022 device credentials, self-service subscription
   links and shared quotas across nodes. Short leases enforce byte limits,
   expiry and revocation in the embedded data plane; see
@@ -72,19 +74,16 @@ tracks the subsequent work and remaining native-device and publication checks.
 - MFA/OIDC, device-group access control, session revocation, encrypted preferences
   with conflict handling, historical metrics, alerts and authenticated Prometheus.
 - Subscription refresh with failed-update preservation, local routing and health
-  policies, and a previewable wg-easy v14 migration path.
+  policies.
 - Live monitor (traffic / connections / logs over WebSocket), proxy-group
   switching, subscriptions, config drift detection, downlink commands
   (reload/restart), RBAC + audit log, dark mode, en/zh i18n.
 
 ## Quick start (Docker, recommended)
 
-The image bundles sing-box and supervises it in process (`SINGBOX_MANAGED=true`
-by default) — no separate sing-box install. Host networking is used because this
-is a VPN gateway (WireGuard UDP, tun, Clash API live in the host netns).
-
-Point a DNS hostname at the server and allow TCP 80/443 (plus UDP 51820 for
-WireGuard). Create the initial configuration, then start the services:
+Compose runs the configuration center and its HTTPS reverse proxy on the host
+network. Allow TCP 80/443 for the public HTTPS hostname and certificate.
+Join the server to your tailnet using its system Tailscale client.
 
 ```sh
 python3 scripts/configure-https.py --domain panel.example.com
@@ -99,12 +98,9 @@ on `127.0.0.1:51821`. Keep the `caddy_data` volume to preserve certificate state
 For an existing reverse proxy, start only `docker compose up -d sb-easy` and
 forward HTTPS and WebSocket traffic to that loopback address.
 
-For the full production topology (server = panel + WG hub + config sync; each
+For the full production topology (server = panel + config sync; each
 endpoint = `sb-easy agent`) and how to add agent nodes, see
 **[docs/deployment.md](docs/deployment.md)**.
-
-> Do **not** run this on a box that already runs sing-box on `:9090`/a tun — the
-> managed instance would conflict. Stop the old one first.
 
 > Behind a registry mirror (no Docker Hub access), pass base images, e.g.:
 > ```sh
@@ -123,7 +119,7 @@ endpoint = `sb-easy agent`) and how to add agent nodes, see
 - **Set a strong `ADMIN_PASSWORD`** (only seeds the first admin; change later in
   the Users page).
 - Keep the **Clash API on `127.0.0.1:9090`** (not `0.0.0.0`) unless a remote
-  host genuinely needs reachback over the WG intranet; otherwise firewall 9090.
+  host genuinely needs reachback over the tailnet; otherwise firewall 9090.
 - Restrict `CORS_ORIGINS` for public deployments.
 
 ## Configuration (env)
@@ -133,11 +129,10 @@ endpoint = `sb-easy agent`) and how to add agent nodes, see
 | `BIND_ADDR` | `127.0.0.1:51821` (Compose) | panel listen; binary-only default remains `0.0.0.0:51821` |
 | `JWT_SECRET` | — | **required**; random |
 | `ADMIN_PASSWORD` | required by Compose | first-admin seed only; generated by the setup helper |
-| `EXTERNAL_HOSTNAME` | `127.0.0.1` | used in client WG endpoints |
-| `SINGBOX_MANAGED` | `true` (image) | supervise sing-box in process |
+| `EXTERNAL_HOSTNAME` | `127.0.0.1` | one-time link hostname |
+| `SINGBOX_MANAGED` | `false` (server), `true` (agent) | run the local proxy engine |
 | `SINGBOX_BIN` | `sing-box` | subprocess builds only; the default image embeds the engine |
 | `SINGBOX_API_URL` / `SINGBOX_API_SECRET` | `http://127.0.0.1:9090` / — | Clash API the panel talks to |
-| `WG_ENABLED` | `true` | manage the WireGuard interface |
 | `AGENT_TOKEN` | — | legacy global agent token (per-host tokens preferred) |
 | `CORS_ORIGINS` | `https://${PANEL_DOMAIN}` (Compose) | comma-separated exact origins; binary-only empty/`*` is permissive |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, or `fatal` |

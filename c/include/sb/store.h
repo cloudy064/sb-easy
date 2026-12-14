@@ -70,30 +70,6 @@ SB_VEC_TYPE(sb_audit_entry_vec, sb_audit_entry);
 sb_audit_entry *sb_audit_entry_vec_push(sb_audit_entry_vec *v);
 void sb_audit_entry_vec_free(sb_audit_entry_vec *v);
 
-/* ---- WireGuard -------------------------------------------------------- */
-typedef struct {
-    char *id, *name, *private_key, *public_key;
-    size_t name_len;
-    char *preshared_key; /* nullable */
-    char *address;
-    char *dns;           /* default "10.59.32.1" */
-    bool enabled;        /* default true */
-    int32_t persistent_keepalive; /* default 25 */
-    char *allowed_ips;   /* default "0.0.0.0/0, ::/0" */
-    char *expire_at;     /* nullable */
-    int64_t quota_bytes;
-    char *created_at, *updated_at;
-    char *notes;         /* nullable */
-    size_t notes_len;
-    char *host_id;       /* nullable */
-} sb_wireguard_peer;
-void sb_wireguard_peer_init(sb_wireguard_peer *p);
-void sb_wireguard_peer_free(sb_wireguard_peer *p);
-sbj *sb_wireguard_peer_to_json(const sb_wireguard_peer *p);
-SB_VEC_TYPE(sb_wireguard_peer_vec, sb_wireguard_peer);
-sb_wireguard_peer *sb_wireguard_peer_vec_push(sb_wireguard_peer_vec *v);
-void sb_wireguard_peer_vec_free(sb_wireguard_peer_vec *v);
-
 /* ---- profiles --------------------------------------------------------- */
 typedef struct {
     char *id, *name;
@@ -131,6 +107,7 @@ typedef struct {
 void sb_host_init(sb_host *h);
 void sb_host_free(sb_host *h);
 void sb_host_copy(sb_host *dst, const sb_host *src);
+bool sb_host_uses_archived_controller(const sb_host *host);
 /* Public host representation. Agent, Clash and Tailscale secrets are omitted. */
 sbj *sb_host_to_json(const sb_host *h);
 SB_VEC_TYPE(sb_host_vec, sb_host);
@@ -268,18 +245,7 @@ int sb_store_update_app_settings(sb_store *s, const sbj *sections, sb_err *err);
 int sb_store_app_setting(sb_store *s, const char *key, sbj **out, sb_err *err);
 int sb_store_set_app_setting(sb_store *s, const char *key, const sbj *value, sb_err *err);
 
-int sb_store_list_wireguard_peers(sb_store *s, sb_wireguard_peer_vec *out, sb_err *err);
-int sb_store_find_wireguard_peer(sb_store *s, const char *id, sb_wireguard_peer *out, sb_err *err);
-int sb_store_create_wireguard_peer(sb_store *s, const sb_wireguard_peer *peer,
-                                   sb_wireguard_peer *out, sb_err *err);
-int sb_store_update_wireguard_peer(sb_store *s, const sb_wireguard_peer *peer,
-                                   sb_wireguard_peer *out, sb_err *err);
-int sb_store_delete_wireguard_peer(sb_store *s, const char *id, sb_err *err);
-int sb_store_set_wireguard_peer_enabled(sb_store *s, const char *id, bool enabled, sb_err *err);
-/* Returns a malloc'd "a.b.c.N/24" or NULL. */
-char *sb_store_next_wireguard_address(sb_store *s, const char *server_address, sb_err *err);
-int sb_store_create_one_time_link(sb_store *s, const char *token, const char *peer_id,
-                                  const char *expires_at, sb_err *err);
+/* Backups retain legacy WireGuard data for recovery. */
 sbj *sb_store_export_backup(sb_store *s, sb_err *err);
 /* Returns the per-section counts object, NULL on error. */
 sbj *sb_store_restore_backup(sb_store *s, const sbj *backup, sb_err *err);
@@ -347,8 +313,8 @@ int sb_store_acknowledge_host_command_n(sb_store *s, const char *host_id, const 
 int sb_store_update_proxy_latency(sb_store *s, const sb_proxy_record *expected, const double *latency,
                                   sb_err *err);
 
-/* Counts include disabled rows. All values come from the same snapshot. */
-int sb_store_system_counts(sb_store *s, int64_t *nodes, int64_t *subscriptions, int64_t *peers, sb_err *err);
+/* Counts include disabled rows. Both values come from the same snapshot. */
+int sb_store_proxy_counts(sb_store *s, int64_t *nodes, int64_t *subscriptions, sb_err *err);
 /* Owned dashboard counts and bounded device and latency previews. */
 sbj *sb_store_dashboard(sb_store *s, sb_err *err);
 /* Owned array of {id, name, tags} for subscriptions matching rendered outbounds.
@@ -384,16 +350,6 @@ int sb_store_apply_subscription_fetch(sb_store *s, const sb_subscription *expect
                                       int64_t now, sb_err *err);
 int sb_store_record_subscription_failure(sb_store *s, const sb_subscription *expected,
                                          const char *message, int64_t now, sb_err *err);
-
-/* Validated wg_migration batch: preview is read-only; apply requires the exact
- * preview digest and commits peer/key/settings changes plus rollback together.
- * Preview/result never includes private keys. Rollback refuses intervening
- * changes to any WireGuard peer or imported settings. */
-int sb_store_wg_import(sb_store *s, const sbj *batch, bool apply, const char *preview_digest,
-                       const char *actor, size_t actor_len, sbj **out, sb_err *err);
-int sb_store_wg_import_rollback(sb_store *s, const char *id, const char *actor,
-                                size_t actor_len, sbj **out, sb_err *err);
-sbj *sb_store_list_wg_imports(sb_store *s, sb_err *err);
 
 /* Fills *out (initialised by the caller with sb_render_request_init). */
 int sb_store_render_request_for_host(sb_store *s, const char *host_id, sb_render_request *out,

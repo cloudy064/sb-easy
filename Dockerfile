@@ -147,7 +147,6 @@ RUN npm run check && npm run build
 # ===== Stage 3: Runtime =====
 FROM ${DEBIAN_IMAGE}
 RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    wireguard-tools \
     iptables \
     iproute2 \
     ca-certificates \
@@ -175,15 +174,13 @@ COPY migrations /app/migrations
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 
-# Managed sing-box by default: the C server/agent host the engine in process.
+# The C agent starts its embedded engine by default; the server runs the panel.
 ENV BIND_ADDR=0.0.0.0:51821 \
     DATABASE_URL=sqlite:/app/data/sb-easy.db?mode=rwc \
     MIGRATIONS_DIR=/app/migrations \
     STATIC_DIR=/app/frontend/dist \
     AGENT_UI_PATH=/usr/share/sb-easy/agent-ui \
-    SINGBOX_MANAGED=true \
     SINGBOX_BIN=/usr/local/bin/sing-box \
-    SELF_SINGBOX_CONFIG_PATH=/app/data/sing-box.gen.json \
     SINGBOX_API_URL=http://127.0.0.1:9090 \
     LOG_LEVEL=info
 

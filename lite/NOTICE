@@ -1,0 +1,17 @@
+sb-easy Lite 0.1.0
+
+The gateway engine in this package is an independent build based on
+SagerNet/sing-box v1.14.3 (7054cac5124465ffdb145870d7c01885566711b1).
+It is distributed under the upstream GNU GPL v3 or later terms. It is not
+an official upstream release. The custom entry point, compiled-in protocol
+list, private supervisor channel and URL-test patch are in lite/engine and
+lite/patches in the matching source archive. See LICENSE.sing-box, GPL-3.0.txt,
+engine-modules.txt and engine-licenses.txt for attribution.
+
+The C agent uses curl 8.24.0 and Mbed TLS 3.6.8. See LICENSE.curl,
+LICENSE.mbedtls and THIRD_PARTY_NOTICES.md. The bundled CA file is the
+2026-12-03 Mozilla CA extract from https://curl.se/ca/ (MPL 2.0).
+
+The source distribution accompanying these binaries includes the pinned
+engine tree, changes, dependency sources and build scripts. Keep the source
+archive and notices alongside the corresponding binary packages.

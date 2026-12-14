@@ -1,33 +1,8 @@
-export interface WireGuardPeer {
-  id: string
-  name: string
-  public_key: string
-  address: string
-  enabled: boolean
-  persistent_keepalive: number
-  allowed_ips: string
-  expire_at: string | null
-  quota_bytes?: number
-  created_at: string
-  updated_at: string
-  notes: string | null
-  dns: string
-  endpoint?: string
-  latest_handshake?: number
-  transfer_rx?: number
-  transfer_tx?: number
-  expired?: boolean
-  kind?: 'agent' | 'wg'
-  host_id?: string | null
-  host_name?: string | null
-}
-
 export interface HostCapabilities {
   runs_singbox: boolean
-  is_wg_member: boolean
-  is_wg_hub: boolean
   is_self: boolean
   platform?: string
+  architecture?: string
   app_version?: string
   core_version?: string
   install_id?: string
@@ -62,9 +37,6 @@ export interface Host {
   name: string
   capabilities: HostCapabilities
   profile_id: string | null
-  wg_address: string | null
-  wg_public_key: string | null
-  wg_endpoint: string | null
   clash_api: string | null
   tailscale?: HostTailscale
   last_seen: string | null

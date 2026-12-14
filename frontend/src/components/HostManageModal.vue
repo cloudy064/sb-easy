@@ -12,15 +12,11 @@
           <div class="cap-checks">
             <label class="chk"><input type="checkbox" v-model="f.runs_singbox" :disabled="host.capabilities.is_self" /> {{ t('hosts.cap.singbox') }}</label>
           </div>
-          <button v-if="host.capabilities.is_wg_member && host.wg_address && !host.capabilities.is_self"
-            class="btn-secondary btn-sm" @click="store.downloadWgConfig(host)">
-            {{ locale === 'zh' ? '下载 WireGuard 配置' : 'Download WireGuard config' }}
-          </button>
-          <div class="form-group"><label>{{ t('hosts.clash') }}</label><input v-model="f.clash_api" placeholder="http://100.64.0.10:9090" /></div>
+          <div v-if="host.capabilities.platform !== 'lite'" class="form-group"><label>{{ t('hosts.clash') }}</label><input v-model="f.clash_api" placeholder="http://100.64.0.10:9090" /></div>
         </div>
 
         <p v-if="host.capabilities.is_self" class="text-sm text-muted">{{ t('tailscale.center') }}</p>
-        <TailscaleSettings v-else v-model="tailscale" />
+        <TailscaleSettings v-else-if="host.capabilities.platform !== 'lite'" v-model="tailscale" />
 
         <div v-if="selectedNodes" class="section-block">
           <h4>{{ t('hosts.proxies') }}</h4>
@@ -39,7 +35,7 @@
           </div>
         </div>
 
-        <div v-if="!host.capabilities.is_self" class="section-block">
+        <div v-if="!host.capabilities.is_self && host.capabilities.platform !== 'lite'" class="section-block">
           <h4>{{ t('hosts.install') }}</h4>
           <p class="text-xs text-muted" style="margin-top:-0.3rem">{{ t('hosts.install.hint') }}</p>
           <div class="cmd-box" v-if="installCommand"><code>{{ installCommand }}</code></div>
@@ -120,7 +116,7 @@ async function save() {
       name: f.value.name.trim(),
       capabilities: { ...props.host.capabilities, runs_singbox: f.value.runs_singbox },
       clash_api: f.value.clash_api,
-      ...(props.host.capabilities.is_self ? {} : { tailscale: tailscaleUpdate(tailscale.value) }),
+      ...(props.host.capabilities.is_self || props.host.capabilities.platform === 'lite' ? {} : { tailscale: tailscaleUpdate(tailscale.value) }),
     })
     tailscale.value.auth_key = ''
     emit('saved')

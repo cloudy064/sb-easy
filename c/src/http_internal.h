@@ -11,7 +11,7 @@
  *                        managed self sing-box loop (run_self_singbox),
  *                        telemetry store, log ring, shared helpers below.
  *   http_routes_admin.c  /api/health, /api/system/..., /api/auth/..., /api/users*,
- *                        /api/settings*, /api/wireguard/..., /api/one-time/...,
+ *                        /api/settings*,
  *                        /api/config/sing-box/...
  *   http_routes_hosts.c  /api/hosts*, /api/devices/..., /api/agent/...
  *   http_routes_proxy.c  /api/proxy/nodes*, /api/subscriptions*,
@@ -34,7 +34,6 @@
 
 struct mg_connection;
 struct mg_context;
-typedef struct sb_wireguard sb_wireguard;                       /* sb/wireguard.h */
 typedef struct sb_clash_client sb_clash_client;                 /* sb/clash_client.h */
 typedef struct sb_subscription_fetcher sb_subscription_fetcher; /* sb/subscription_fetcher.h */
 
@@ -131,10 +130,6 @@ const sb_auth_claims *sb_req_claims(const sb_http_req *req, sb_err *err);
 int sb_http_require_host(sb_http_server *srv, const char *id, sb_host *out, sb_err *err);
 int sb_http_require_profile(sb_http_server *srv, const char *id, sb_config_profile *out, sb_err *err);
 int sb_http_require_proxy(sb_http_server *srv, const char *id, sb_proxy_record *out, sb_err *err);
-/* sync_wireguard_best_effort(): sb_wireguard_sync, logging
- * "WireGuard sync failed: <msg>" at error level instead of failing. */
-void sb_http_sync_wireguard_best_effort(sb_http_server *srv);
-
 /* Misc helpers from the C++ anonymous namespace. */
 char *sb_http_trim(const char *s);
 char *sb_http_trim_n(const char *s, size_t len, size_t *out_len);
@@ -156,7 +151,6 @@ char *sb_http_truncate_utf8(const char *s, size_t max_bytes);
 struct sb_http_server {
     sb_http_server_options opts;      /* owned copy */
     sb_store *store;                  /* borrowed */
-    sb_wireguard *wireguard;          /* owned */
     sb_clash_client *clash;           /* owned; shared ClashClient */
     struct sb_subscription_service *subscriptions; /* owned */
     sb_auth_security *security; /* owned, shared store database */

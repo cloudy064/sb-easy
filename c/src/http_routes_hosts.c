@@ -18,7 +18,6 @@
 #include "sb/script_engine.h"
 #include "sb/types.h"
 #include "sb/tailscale.h"
-#include "sb/wireguard.h"
 #include "sb/observability.h"
 #include "sb/proxy_users.h"
 
@@ -348,19 +347,11 @@ static int host_from_create_request(const sbj *body, sb_host *host, sb_err *err)
         sbj_free(host->capabilities);
         host->capabilities = sbj_object();
         sbj_set_bool(host->capabilities, "runs_singbox", true);
-        sbj_set_bool(host->capabilities, "is_wg_member", true);
-        sbj_set_bool(host->capabilities, "is_wg_hub", false);
         sbj_set_bool(host->capabilities, "is_self", false);
     }
     if (sb_json_assign_string_n(body, "profile_id", &host->profile_id, &host->profile_id_len, err) != 0 ||
-        sb_json_assign_string_n(body, "wg_address", &host->wg_address, &host->wg_address_len, err) != 0 ||
-        sb_json_assign_string_n(body, "wg_endpoint", &host->wg_endpoint, &host->wg_endpoint_len, err) != 0 ||
         sb_json_assign_string_n(body, "clash_api", &host->clash_api, &host->clash_api_len, err) != 0)
         return -1;
-    if (host->wg_endpoint && !host->wg_endpoint_len) {
-        free(host->wg_endpoint);
-        host->wg_endpoint = NULL;
-    }
     const sbj *secret = sbj_get(body, "clash_secret");
     if (secret && !sbj_is_null(secret)) {
         if (!sbj_is_string(secret)) return sb_fail(err, SB_ERR_VALIDATION, "clash_secret must be a string");
@@ -389,9 +380,6 @@ static int host_from_update_request(sb_host *host, const sbj *body, sb_err *err)
         host->capabilities = sbj_clone(capabilities);
     }
     if (sb_json_assign_string_n(body, "profile_id", &host->profile_id, &host->profile_id_len, err) != 0 ||
-        sb_json_assign_string_n(body, "wg_address", &host->wg_address, &host->wg_address_len, err) != 0 ||
-        sb_json_assign_string_n(body, "wg_public_key", &host->wg_public_key, &host->wg_public_key_len, err) != 0 ||
-        sb_json_assign_string_n(body, "wg_endpoint", &host->wg_endpoint, &host->wg_endpoint_len, err) != 0 ||
         sb_json_assign_string_n(body, "clash_api", &host->clash_api, &host->clash_api_len, err) != 0)
         return -1;
     const sbj *secret = sbj_get(body, "clash_secret");
@@ -406,22 +394,6 @@ static int host_from_update_request(sb_host *host, const sbj *body, sb_err *err)
         host->enabled = enabled->v.b;
     }
     return 0;
-}
-
-/* host = wireguard->provision_host(host, set_default_clash) followed by
- * sync_wireguard_best_effort(), inside the C++ try/catch that only logs. */
-static void provision_host_logged(sb_http_server *srv, sb_host *host, bool set_default_clash) {
-    sb_err err = {0};
-    sb_host provisioned;
-    sb_host_init(&provisioned);
-    if (sb_wireguard_provision_host(srv->wireguard, host, set_default_clash, &provisioned, &err) == 0) {
-        sb_host_free(host);
-        *host = provisioned;
-        sb_http_sync_wireguard_best_effort(srv);
-    } else {
-        sb_host_free(&provisioned);
-        SB_ERROR("managed host WireGuard provisioning failed: %s", err.msg);
-    }
 }
 
 static sbj *host_access_json(const sb_host *host, bool can_operate) {
@@ -455,11 +427,6 @@ static int handle_create_host(sb_http_req *req, sb_http_resp *resp, sb_err *err)
     if (!body) goto done;
     if (host_from_create_request(body, &request_host, err) != 0) goto done;
     if (sb_store_create_host(srv->store, &request_host, &host, err) != 0) goto done;
-    if (!sb_streq(host.id, "self")) {
-        bool member = false;
-        if (json_value_bool(host.capabilities, "is_wg_member", false, &member, err) != 0) goto done;
-        if (member) provision_host_logged(srv, &host, !sbj_has(body, "clash_api"));
-    }
     sb_resp_json(resp, 200, sb_host_to_json(&host));
     rc = 0;
 done:
@@ -492,20 +459,11 @@ static int handle_update_host(sb_http_req *req, sb_http_resp *resp, sb_err *err)
     sb_host host, updated;
     sb_host_init(&host);
     sb_host_init(&updated);
-    bool was_member = false, is_member = false;
     if (sb_http_require_host(srv, id, &host, err) != 0) goto done;
-    if (json_value_bool(host.capabilities, "is_wg_member", false, &was_member, err) != 0) goto done;
     body = sb_req_json_object(req, err);
     if (!body) goto done;
     if (host_from_update_request(&host, body, err) != 0) goto done;
     if (sb_store_update_host(srv->store, &host, &updated, err) != 0) goto done;
-    if (json_value_bool(updated.capabilities, "is_wg_member", false, &is_member, err) != 0) goto done;
-    if (is_member && !was_member && !sb_streq(id, "self")) {
-        provision_host_logged(srv, &updated, updated.clash_api == NULL);
-    } else if (!is_member && was_member) {
-        if (sb_wireguard_deprovision_host(srv->wireguard, id, err) != 0) goto done;
-        sb_http_sync_wireguard_best_effort(srv);
-    }
     sb_resp_json(resp, 200, sb_host_to_json(&updated));
     rc = 0;
 done:
@@ -519,9 +477,7 @@ done:
 static int handle_delete_host(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_http_server *srv = req->server;
     const char *id = route_param(req);
-    if (sb_wireguard_deprovision_host(srv->wireguard, id, err) != 0) return sb_http_json_failure(err);
     if (sb_store_delete_host(srv->store, id, err) != 0) return sb_http_json_failure(err);
-    sb_http_sync_wireguard_best_effort(srv);
     sb_resp_success(resp);
     return 0;
 }
@@ -548,48 +504,10 @@ static int uses_embedded_managed_network(const sb_host *host, bool *out, sb_err 
     return 0;
 }
 
-/* tag_in_use() of managed_render_request(): any endpoint object whose
- * value("tag", "") equals candidate, or any node with that tag. The endpoint
- * scan stops at the first match, like std::ranges::any_of. */
-static int endpoint_tag_in_use(const sbj *endpoints, const sb_render_request *request, const char *candidate,
-                               bool *out, sb_err *err) {
-    bool in_endpoints = false;
-    const sbj *value;
-    SBJ_ARR_FOREACH(endpoints, i, value) {
-        if (!sbj_is_object(value)) continue;
-        const sbj *tag = sbj_get(value, "tag");
-        if (tag && !sbj_is_string(tag)) return type_error_302(err, "string", tag);
-        if ((tag ? sbj_string_is(tag, candidate) : *candidate == '\0')) {
-            in_endpoints = true;
-            break;
-        }
-    }
-    bool in_nodes = false;
-    for (size_t i = 0; i < request->nodes.len && !in_nodes; ++i)
-        in_nodes = sb_strn_eq(request->nodes.items[i].tag, request->nodes.items[i].tag_len, candidate);
-    *out = in_endpoints || in_nodes;
-    return 0;
-}
-
-/* managed_render_request(store, wireguard, host, provision, control_plane):
- * `host` may be replaced by its provisioned version; `out` must be
- * initialised (sb_render_request_init). */
-static int managed_render_request_mode(sb_http_server *srv, sb_host *host, bool provision_network_identity,
+static int managed_render_request_mode(sb_http_server *srv, sb_host *host,
                                   const char *control_plane_server, sb_render_request *out,
                                   bool shared_default, sb_err *err) {
     bool embedded = false;
-    if (uses_embedded_managed_network(host, &embedded, err) != 0) return -1;
-    if (embedded && !sb_tailscale_enabled(host->tailscale) && provision_network_identity && !host->wg_address) {
-        sb_host provisioned;
-        sb_host_init(&provisioned);
-        if (sb_wireguard_provision_host(srv->wireguard, host, false, &provisioned, err) != 0) {
-            sb_host_free(&provisioned);
-            return -1;
-        }
-        sb_host_free(host);
-        *host = provisioned;
-    }
-
     if ((shared_default ? sb_store_render_request_for_default(srv->store, host->id, out, err)
                         : sb_store_render_request_for_host(srv->store, host->id, out, err)) != 0) return -1;
     if (uses_embedded_managed_network(host, &embedded, err) != 0) return -1;
@@ -604,60 +522,12 @@ static int managed_render_request_mode(sb_http_server *srv, sb_host *host, bool 
     sbj *experimental = sbj_get(out->profile, "experimental");
     if (sbj_is_object(experimental)) sbj_del(experimental, "clash_api");
 
-    if (sb_tailscale_enabled(host->tailscale)) return 0;
-
-    sbj *endpoint = NULL;
-    int found = sb_wireguard_client_endpoint(srv->wireguard, host, &endpoint, err);
-    if (found < 0) return -1;
-    if (found == 0) return 0;
-
-    /* auto& endpoints = request.profile["endpoints"]; non-arrays become []. */
-    sbj *endpoints = sbj_get(out->profile, "endpoints");
-    if (!sbj_is_array(endpoints)) {
-        sbj_set(out->profile, "endpoints", sbj_array());
-        endpoints = sbj_get(out->profile, "endpoints");
-    }
-    const sbj *endpoint_tag = NULL;
-    const char *tag_value = NULL;
-    if (json_value_string(endpoint, "tag", "sb-easy-network", &endpoint_tag, &tag_value, err) != 0) {
-        sbj_free(endpoint);
-        return -1;
-    }
-    sb_buf tag = {0};
-    sb_buf_puts(&tag, tag_value);
-    for (;;) {
-        bool in_use = false;
-        if (endpoint_tag_in_use(endpoints, out, tag.p, &in_use, err) != 0) {
-            sb_buf_free(&tag);
-            sbj_free(endpoint);
-            return -1;
-        }
-        if (!in_use) break;
-        sb_buf_puts(&tag, " group");
-    }
-    sbj_set_str(endpoint, "tag", tag.p);
-    sbj_arr_push(endpoints, endpoint);
-    sbj_arr_push(out->external_route_tags, sbj_strn(tag.p, tag.len));
-
-    /* endpoints.back().at("peers").at(0).at("allowed_ips") */
-    const sbj *peers = sbj_get(endpoint, "peers");
-    const sbj *first_peer = sbj_arr_at(peers, 0);
-    const sbj *allowed_ips = sbj_get(first_peer, "allowed_ips");
-    if (!sbj_is_array(peers) || !first_peer || !allowed_ips) {
-        sb_buf_free(&tag);
-        return sb_fail(err, SB_ERR_BAD_JSON, "[json.exception.out_of_range.403] key 'allowed_ips' not found");
-    }
-    sbj *rule = sbj_object();
-    sbj_set(rule, "ip_cidr", sbj_clone(allowed_ips));
-    sbj_set_str(rule, "outbound", tag.p);
-    sbj_arr_push(out->priority_route_rules, rule);
-    sb_buf_free(&tag);
     return 0;
 }
 
-static int managed_render_request(sb_http_server *srv, sb_host *host, bool provision_network_identity,
+static int managed_render_request(sb_http_server *srv, sb_host *host,
                                   const char *control_plane_server, sb_render_request *out, sb_err *err) {
-    return managed_render_request_mode(srv, host, provision_network_identity, control_plane_server, out, false, err);
+    return managed_render_request_mode(srv, host, control_plane_server, out, false, err);
 }
 
 /* renderer.render(request) with a default-constructed ConfigRenderer. */
@@ -679,7 +549,7 @@ static void sync_self_controller(sb_http_server *srv, const sb_host *host, sb_re
     request->clash_secret_len = request->clash_secret ? strlen(request->clash_secret) : 0;
 }
 
-static sbj *host_config_state(sb_http_server *srv, sb_host *host, bool provision,
+static sbj *host_config_state(sb_http_server *srv, sb_host *host,
                               const sbj *write, sb_err *err) {
     sb_database *db = sb_store_database(srv->store);
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -689,12 +559,12 @@ static sbj *host_config_state(sb_http_server *srv, sb_host *host, bool provision
         int64_t version = sb_config_sync_source_version(db, err);
         int exists = sb_config_sync_exists(db, host->id, err);
         if (version < 0 || exists < 0) goto attempt_done;
-        if (managed_render_request_mode(srv, host, provision, srv->enrollment_server,
+        if (managed_render_request_mode(srv, host, srv->enrollment_server,
                                          &base_request, true, err) != 0) goto attempt_done;
         sync_self_controller(srv, host, &base_request);
         base = render_config(&base_request, err); if (!base) goto attempt_done;
         if (!exists) {
-            if (managed_render_request(srv, host, false, srv->enrollment_server, &legacy_request, err) != 0) goto attempt_done;
+            if (managed_render_request(srv, host, srv->enrollment_server, &legacy_request, err) != 0) goto attempt_done;
             sync_self_controller(srv, host, &legacy_request);
             legacy = render_config(&legacy_request, err); if (!legacy) goto attempt_done;
         }
@@ -728,7 +598,7 @@ sbj *sb_http_self_config(sb_http_server *srv, sb_host *host, sb_err *err) {
     int synced = sb_config_sync_exists(sb_store_database(srv->store), host->id, err);
     if (synced < 0) return NULL;
     if (synced) {
-        sbj *state = host_config_state(srv, host, false, NULL, err);
+        sbj *state = host_config_state(srv, host, NULL, err);
         sbj *config = sbj_take(state, "config");
         sbj_free(state);
         return config;
@@ -923,13 +793,13 @@ static int handle_host_config(sb_http_req *req, sb_http_resp *resp, sb_err *err)
     int synced = sb_config_sync_exists(sb_store_database(srv->store), host.id, err);
     if (synced < 0) goto done;
     if (synced) {
-        sbj *state = host_config_state(srv, &host, false, NULL, err);
+        sbj *state = host_config_state(srv, &host, NULL, err);
         if (!state) goto done;
         sb_resp_json(resp, 200, sbj_take(state, "config"));
         sbj_free(state);
         rc = 0; goto done;
     }
-    if (managed_render_request(srv, &host, false, srv->enrollment_server, &request, err) != 0) goto done;
+    if (managed_render_request(srv, &host, srv->enrollment_server, &request, err) != 0) goto done;
     sbj *config = render_config(&request, err);
     if (!config) goto done;
     if (!req->claims || !sb_streq(req->claims->role, "admin")) {
@@ -943,24 +813,6 @@ static int handle_host_config(sb_http_req *req, sb_http_resp *resp, sb_err *err)
 done:
     sb_host_free(&host);
     sb_render_request_free(&request);
-    return rc == 0 ? 0 : sb_http_json_failure(err);
-}
-
-/* GET /api/hosts/{id}/wg-config */
-static int handle_host_wg_config(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
-    sb_http_server *srv = req->server;
-    int rc = -1;
-    sb_host host;
-    sb_host_init(&host);
-    if (sb_http_require_host(srv, route_param(req), &host, err) != 0) goto done;
-    size_t config_len = 0;
-    char *config = sb_wireguard_host_config_n(srv->wireguard, &host, &config_len, err);
-    if (!config) goto done;
-    sb_resp_text(resp, 200, "application/octet-stream", config, config_len);
-    sb_resp_attachment(resp, S(host.name), host.name_len, "-wg.conf");
-    rc = 0;
-done:
-    sb_host_free(&host);
     return rc == 0 ? 0 : sb_http_json_failure(err);
 }
 
@@ -1069,7 +921,7 @@ static int handle_config_state(sb_http_req *req, sb_http_resp *resp, sb_err *err
     if ((agent ? resolve_agent_host(req, &host, err)
                : sb_http_require_host(req->server, route_param(req), &host, err)) != 0) goto done;
     if (!strcmp(req->method, "PUT")) { body = sb_req_json_object(req, err); if (!body) goto done; }
-    state = host_config_state(req->server, &host, agent, body, err);
+    state = host_config_state(req->server, &host, body, err);
     if (!state) goto done;
 
     /* Confirm the revision, even when an explicit override matches the
@@ -1102,7 +954,25 @@ static int handle_config_state(sb_http_req *req, sb_http_resp *resp, sb_err *err
                                          etag, sb_unix_now(), err) != 0) goto done;
     sb_resp_header(resp, "Cache-Control", "no-store");
     sb_resp_header(resp, "ETag", etag);
-    sb_resp_json(resp, 200, state); state = NULL; rc = 0;
+    char *view = agent && !strcmp(req->method, "GET") ? sb_req_query_param(req, "view") : NULL;
+    if (sb_streq(view, "lite")) {
+        /* The revision hashes the effective config AND settings. The legacy
+         * /config hash alone misses node changes and successful reverts. */
+        if (sb_streq(sb_req_header(req, "If-None-Match"), etag)) {
+            sb_resp_text(resp, 304, "application/json", sb_strdup(""), 0);
+        } else {
+            sbj *out = sbj_object();
+            sbj_set(out, "config", sbj_take(state, "config"));
+            sbj_set(out, "agent_settings", sbj_take(state, "agent_settings"));
+            sbj_set(out, "etag", sbj_take(state, "etag"));
+            sb_resp_json(resp, 200, out);
+        }
+    } else {
+        sb_resp_json(resp, 200, state);
+        state = NULL;
+    }
+    free(view);
+    rc = 0;
 done:
     sbj_free(body); sbj_free(state); sb_host_free(&host); return rc == 0 ? 0 : sb_http_json_failure(err);
 }
@@ -1177,7 +1047,7 @@ done:
 static int handle_agent_config(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     sb_http_server *srv = req->server;
     int rc = -1;
-    char *previous_address = NULL, *body = NULL, *etag = NULL;
+    char *body = NULL, *etag = NULL;
     sbj *config = NULL;
     sb_host host;
     sb_config_profile profile;
@@ -1186,18 +1056,16 @@ static int handle_agent_config(sb_http_req *req, sb_http_resp *resp, sb_err *err
     sb_config_profile_init(&profile);
     sb_render_request_init(&request);
     if (resolve_agent_host(req, &host, err) != 0) goto done;
-    previous_address = sb_strdup(host.wg_address);
     int synced = sb_config_sync_exists(sb_store_database(srv->store), host.id, err);
     if (synced < 0) goto done;
     const char *synced_rule_source = "profile";
     if (synced) {
-        sbj *state = host_config_state(srv, &host, true, NULL, err);
+        sbj *state = host_config_state(srv, &host, NULL, err);
         if (!state) goto done;
         config = sbj_take(state, "config");
         if (sbj_string_is(sbj_get(state, "rule_source"), "quickjs")) synced_rule_source = "quickjs";
         sbj_free(state);
-    } else if (managed_render_request(srv, &host, true, srv->enrollment_server, &request, err) != 0) goto done;
-    if (!sb_streq(host.wg_address, previous_address)) sb_http_sync_wireguard_best_effort(srv);
+    } else if (managed_render_request(srv, &host, srv->enrollment_server, &request, err) != 0) goto done;
     const char *profile_id = synced ? "default" : (host.profile_id ? host.profile_id : "default");
     if (sb_http_require_profile(srv, profile_id, &profile, err) != 0) goto done;
     const char *rule_source = synced ? synced_rule_source : (request.rule_script ? "quickjs" : "profile");
@@ -1239,7 +1107,6 @@ static int handle_agent_config(sb_http_req *req, sb_http_resp *resp, sb_err *err
     sb_resp_header_n(resp, "X-SB-Easy-Profile-Name", S(profile.name), profile.name_len);
     rc = 0;
 done:
-    free(previous_address);
     free(body);
     free(etag);
     sbj_free(config);
@@ -1526,7 +1393,6 @@ void sb_http_register_hosts_routes(sb_http_server *srv) {
     sb_http_route(srv, "PUT", "/api/hosts/{id}/outbounds", handle_set_host_outbounds);
     sb_http_route(srv, "GET", "/api/hosts/{id}/config", handle_host_config);
     sb_http_route(srv, "GET,PUT", "/api/hosts/{id}/config-state", handle_config_state);
-    sb_http_route(srv, "GET", "/api/hosts/{id}/wg-config", handle_host_wg_config);
     sb_http_route(srv, "GET", "/api/hosts/{id}/config-history", handle_config_history);
     sb_http_route(srv, "GET", "/api/hosts/{id}/token", handle_host_token);
     sb_http_route(srv, "POST", "/api/hosts/{id}/rotate-token", handle_rotate_host_token);

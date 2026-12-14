@@ -1,8 +1,14 @@
-# Tailscale 内网试用
+# Tailscale 内网
 
-服务端和 Linux Agent 的实现位于 `c/`，Windows 原生实现位于 `windows/`，
-均使用 C11。Tailscale 数据通道由已有 sing-box 引擎的 `tailscale` endpoint
-提供，不需要在 sb-easy 进程旁额外启动 `tailscaled`。
+## 中心服务器
+
+在中心宿主机安装系统 Tailscale 客户端，运行 `sudo tailscale up` 并登录目标内网。已有 Tailscale 的服务器先运行 `tailscale status` 核对当前账号和节点，再决定是否需要登录。用 `tailscale ip -4` 查看中心的内网地址。[Linux 安装文档](https://tailscale.com/docs/install/linux)
+
+配置中心容器只运行面板服务。宿主机的 Tailscale 身份独立于容器，容器更新后仍然保留。用同一内网中的另一台设备访问实际需要的服务，核对地址、访问权限和服务监听范围。
+
+## 受管设备
+
+带有 Tailscale 支持的 sing-box 引擎可以直接注册为内网成员。设备已有正常工作的系统 Tailscale 客户端时，可沿用已有身份，无需再添加内嵌端点。
 
 ## 先更新运行程序
 
@@ -28,8 +34,7 @@ docker build -f c/Dockerfile.unified --target runtime -t sb-easy:tailscale-agent
 2. 在面板的主机新增或编辑窗口启用 **Tailscale**，填写 Auth key 和便于
    识别的节点名。默认使用 Tailscale 官方控制服务器；使用 Headscale 时填写
    自己的控制服务器地址。
-3. 先选择两台测试主机，并分别启用。等待 Agent 拉取配置并重载，再到 Tailscale
-   管理后台确认这两台设备在线，并取得各自的 `100.x.y.z` 地址。
+3. 等待 Agent 拉取配置并重载，在 Tailscale 管理后台确认设备在线，并取得其 `100.x.y.z` 地址。
 4. 用对方的 Tailscale 地址访问服务。旧的 `10.59.32.x` WireGuard 地址不会
    自动改成 Tailscale 链路；继续访问旧地址不能验证这次切换。
 
@@ -71,36 +76,11 @@ sb-easy 的 TUN 或现有 HTTP/SOCKS 代理访问这些地址。首轮测试请�
 发布出口节点仅向 Tailnet 公告本机的出口能力；本功能不自动把其他主机的
 默认出口切到该节点。
 
-## 与 WireGuard 对比和回退
+## 验证并切换现有设备
 
-Tailscale 仍使用 WireGuard 加密。它的潜在收益来自自动穿透、节点直连和
-中继路径选择，不能保证比现有自建 WireGuard 更快。测试时让两种方式连接
-同一对设备，使用同一个服务和相近时间段，分别记录吞吐、延迟和丢包。
+从中心和至少一台其他设备访问节点的 Tailscale 地址，验证实际需要的服务。系统客户端可以使用 `tailscale status` 和 `tailscale ping <peer>` 查看连接。内嵌端点需通过自身的 TUN 或 HTTP/SOCKS 代理测试。[连接检查](https://tailscale.com/docs/reference/ping-types)
 
-可以在目标主机临时启动 iperf3，再分别用旧 WG 地址和 Tailscale 地址测试：
-
-```sh
-# 接收端
-iperf3 -s
-# 发送端：在 TUN 生效的环境运行，替换为同一接收端的两个真实地址
-iperf3 -c <WireGuard-IP> -t 20
-iperf3 -c <Tailscale-IP> -t 20
-iperf3 -c <Tailscale-IP> -t 20 -R
-```
-
-没有 TUN 时，iperf3 不会使用 HTTP/SOCKS 代理，不能以此判断内嵌端点是否
-可用；可以先通过已配置的代理下载同一个较大的测试文件。单次 ping 也不能
-代表应用吞吐。
-
-用 Tailscale 管理后台、核心日志或同一 Tailnet 中官方客户端的
-`tailscale ping <peer>` / `tailscale status` 区分直连与中继。官方 CLI
-查看的是它自己的 daemon，不能直接查询 sb-easy 的内嵌端点；旁路设备的
-结果也不能证明两个 sb-easy 端点之间一定直连。
-
-启用 Tailscale 后，托管客户端不再注入内嵌 WireGuard 端点。已有主机的
-WG 成员配置仍然保留；Linux 独立 WG 网卡也不会被此开关自动关闭。
-关闭 Tailscale、保留原 WG 成员配置并等待配置重新下发即可回退。确认全部
-设备迁移完成后，再单独决定是否关闭服务端 WG hub。
+若现有 Clash API 地址、管理入口或设备自定义路由使用旧 WG 内网，请在目标服务通过 Tailscale 验证后更新对应地址。仅有 WG 凭据的设备需要在设备本机登录 Tailscale。保留主机原有管理通道，待节点连通性确认后再停用旧接口。
 
 ## 参考
 
@@ -108,7 +88,7 @@ WG 成员配置仍然保留；Linux 独立 WG 网卡也不会被此开关自动�
 - [Tailscale 连接类型与直连/中继](https://tailscale.com/docs/reference/connection-types)
 - [Tailscale Auth keys](https://tailscale.com/kb/1085/auth-keys)
 
-## 本次验证范围
+## 最初试用记录
 
 已通过前端类型检查、构建和设备配置界面的浏览器检查；C 核心在 MSYS2/GCC
 下以警告视为错误完成编译，`store_test`、`http_hosts_test`、`tailscale_test`、

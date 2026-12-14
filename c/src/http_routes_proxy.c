@@ -59,6 +59,11 @@ static int resolve_clash_target(const sb_http_req *req, clash_target *out, sb_er
             free(host_id);
             return -1;
         }
+        if (found == 1 && sb_host_uses_archived_controller(&host)) {
+            sb_host_free(&host);
+            free(host_id);
+            return sb_fail(err, SB_ERR_UNAVAILABLE, "Configure the device's Tailscale address for remote Clash access");
+        }
         if (found == 1 && host.clash_api) {
             char *url = sb_http_trim_trailing_slashes(host.clash_api);
             if (*url) {

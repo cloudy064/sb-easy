@@ -7,8 +7,6 @@ export interface CreateHostBody {
   name: string
   capabilities?: Partial<HostCapabilities>
   profile_id?: string
-  wg_address?: string
-  wg_endpoint?: string
   clash_api?: string
   clash_secret?: string
   tailscale?: TailscaleUpdate
@@ -106,20 +104,10 @@ export const useHostsStore = defineStore('hosts', () => {
     return data
   }
 
-  async function downloadWgConfig(host: Host) {
-    const { data } = await client.get(`/hosts/${host.id}/wg-config`, { responseType: 'blob' })
-    const url = URL.createObjectURL(data as Blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${host.name.replace(/\s+/g, '_')}-wg.conf`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
   return {
     hosts, profiles,
     fetchHosts, fetchProfiles, createHost, updateHost, deleteHost,
-    getOutbounds, setOutbounds, downloadWgConfig, enqueueCommand,
+    getOutbounds, setOutbounds, enqueueCommand,
     createEnrollment,
     createProfile, updateProfile, deleteProfile,
   }

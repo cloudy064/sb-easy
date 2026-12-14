@@ -1,33 +1,8 @@
 # sb-easy 部署与运维（生产拓扑）
 
-> 反映实际生产部署：**服务器 = 面板 + WireGuard hub + 配置同步**；**每个端点 = agent**
-> （跑 sing-box、用 WireGuard 连进服务器内网、从服务器下载配置做代理）。
-> 受管配置采用共享 Default + 服务端设备 patch；客户端定时双向同步。
-> 完整语义与旧设备迁移见 [配置同步协议](config-sync.md)。
+中心提供管理面板和配置同步。各设备在本机运行 sing-box，按共享 Default 和设备 patch 处理代理流量。详见[配置同步协议](config-sync.md)。
 
-## 拓扑
-
-```
-                ┌──────────────────────────────────────────┐
-                │  服务器 (公网, 例: 39.108.98.208)           │
-                │  sb-easy 容器:                              │
-                │   - HTTPS / 配置同步 (:443 → loopback)     │
-                │   - WireGuard hub (:51820, 10.59.32.1/24)   │
-                │   - SINGBOX_MANAGED=false (服务器不跑代理)    │
-                └───────────────┬──────────────────────────┘
-                                │ WireGuard 内网 10.59.32.0/24
-                ┌───────────────┴──────────────────────────┐
-                │  端点 (agent, 例: 本机 10.59.32.2)          │
-                │  `sb-easy agent` 容器:                      │
-                │   - 拉取服务器下发的配置                       │
-                │   - 跑 sing-box: 用 WireGuard endpoint 连入   │
-                │     内网 + 按配置做代理出站                    │
-                └────────────────────────────────────────────┘
-```
-
-- 面板 = wg-easy 的替代（组内网 + 客户端/配置管理），外加 sing-box 代理的中心化管理。
-- agent 一个进程搞定"连内网 + 代理 + 拉配置"，**无需手动 wg-quick**（sing-box 用
-  `endpoints` 里的 WireGuard 自己连）。
+中心宿主机和设备使用同一个 Tailscale 内网。宿主机通过系统 Tailscale 客户端注册，受管设备可启用 sing-box 内嵌的 Tailscale。面板的设备授权和 Tailscale 的网络授权各自管理。详见 [Tailscale 接入步骤](tailscale.md)。
 
 ## 一、部署服务器端（Docker）
 
@@ -43,13 +18,13 @@ docker save sb-easy:latest | gzip -1 | ssh root@SERVER 'gunzip | docker load'
 服务器上 `/root/workspace/sb-easy/`：
 
 使用仓库的 `docker-compose.yml`，将 `panel.example.com` 的 DNS 指向服务器，
-开放 TCP 80/443 和 WireGuard UDP 51820。生成初始 `.env`（权限 0600，不入库）：
+开放 TCP 80/443。生成初始 `.env`（权限 0600，不入库）：
 
 ```sh
 python3 scripts/configure-https.py --domain panel.example.com
 ```
 
-如果服务器只负责面板和 WG hub，在 `.env` 中添加 `SINGBOX_MANAGED=false`。
+默认 Compose 以配置中心模式运行。
 首次配置后运行 `docker compose up -d`；面板为 `https://panel.example.com`，
 用户名 `admin`，初始密码在 `.env` 的 `ADMIN_PASSWORD` 中。已有 `.env` 时保留
 原 `JWT_SECRET`，补齐 `PANEL_DOMAIN`、强密码和 `BIND_ADDR=127.0.0.1:51821`；
@@ -70,7 +45,6 @@ loopback 临时端口运行；开发环境的明文入口不用于远程设备�
 `config/client-releases.json` 提供已发布的 APK、MSI、ZIP、对应源码和校验值，
 同时单独显示尚未发布的源码版本。发布新包后运行
 `python3 scripts/client-release.py verify-published` 校验资产，再更新下载清单。
-> 若服务器在跑 wg-easy，先停掉（占用 51820/51821）：`docker stop wg-easy && docker update --restart=no wg-easy`。
 
 ## 二、加一个 agent 端点
 
@@ -89,8 +63,7 @@ loopback 临时端口运行；开发环境的明文入口不用于远程设备�
    ```
    注意命令是 `sb-easy agent`（容器 CMD 整体替换，需带上 `sb-easy`）。
    agent 首次启动会换取并在挂载的数据目录中保存长期设备凭据，后续重启不再使用一次性授权码。已有 `AGENT_TOKEN` 部署仍兼容。
-4. agent 启动后从服务器拉配置、跑 sing-box；sing-box 的配置里含一条连服务器的 WireGuard
-   `endpoint` → 自动进内网。面板 Hosts 页该主机变在线。
+4. agent 启动后从中心拉取配置。面板设备页显示最近上报状态。启用 Tailscale 的设备完成注册后可在 Tailscale 管理控制台查看其内网地址。
 
 Agent 本地管理页默认监听 `0.0.0.0:51822`，访问
 `http://AGENT_IP:51822`，用户名默认 `admin`，密码为上面的
@@ -98,41 +71,7 @@ Agent 本地管理页默认监听 `0.0.0.0:51822`，访问
 `AGENT_UI_BIND`/`AGENT_UI_USERNAME` 调整。
 该端口是明文 HTTP，只应通过可信 LAN/VPN 访问或放到 TLS 反向代理后，并用防火墙限制来源。
 
-### agent 的 sing-box 如何连内网（WireGuard endpoint）
-在该主机的 Profile（full 模式）配置里放一条 sing-box endpoint：
-```json
-"endpoints": [{
-  "type": "wireguard", "tag": "wg-internal",
-  "address": ["10.59.32.X/24"],
-  "private_key": "<该主机 WG 私钥>",
-  "peers": [{
-    "address": "SERVER_PUBLIC_IP", "port": 51820,
-    "public_key": "<服务器 WG 公钥>", "pre_shared_key": "<psk>",
-    "allowed_ips": ["0.0.0.0/0"], "persistent_keepalive_interval": 25
-  }]
-}]
-```
-（密钥来自面板为该主机分配的 WG peer / 主机的 WG 配置下载。）
-
-## 三、节点只能国内解析（GeoDNS）时——让 agent 经服务器中转
-
-若代理节点是只在国内能解析/连接的域名（GeoDNS），而 agent 在国际线路：让节点的
-**DNS 解析 + 连接都经 `wg-internal` 走服务器（国内）出去**，agent 即表现得像在国内。
-在该 Profile 里：
-
-- DNS 加一个经隧道的解析器，并把节点域名指给它：
-  ```json
-  "dns": { "servers": [
-    {"type":"udp","tag":"cn-dns","server":"223.5.5.5"},
-    {"type":"udp","tag":"cn-server","server":"223.5.5.5","detour":"wg-internal"}
-  ], "rules": [ {"domain_suffix":[".你的节点域名后缀"],"server":"cn-server"} ] }
-  ```
-- 每个节点出站加 `"detour": "wg-internal"`（连接经服务器）。
-- 远程 rule-set 加 `"download_detour": "direct"`（否则启动时 WG 未就绪→下载失败→崩溃重启循环）。
-
-> 这套都写在服务器的 Profile 里，**改一次服务器即同步到 agent**。
-
-## 四、中心化配置同步
+## 三、中心化配置同步
 新版 C Agent 在原有轮询周期（默认约 10 秒）同步 `/api/agent/config-state`。
 服务端保存 Default、设备 patch 和设备运行设置，客户端先持久保存本地修改再定时上报。
 Default 更新后，未被设备 patch 覆盖的字段在下次同步时生效；空 patch 设备完全继承默认。
@@ -146,17 +85,17 @@ Default 更新后，未被设备 patch 覆盖的字段在下次同步时生效�
 默认镜像的中心和 Agent 均嵌入 sing-box 1.14.3。管理员在“代理用户”中先配置
 节点的对外地址和独立 SS2022 监听端口，再创建用户、设置总额度/期限/设备上限并分配
 节点；发出的领取链接用于用户自助创建设备订阅。该端口需要按部署环境开放 TCP 和 UDP，
-不能与已有入站端口重叠。WireGuard Peer 与代理用户分别管理。
+不能与已有入站端口重叠。
 
 仅实际启动租约执行器并上报能力的 Linux 嵌入 Agent 可以承载这些用户。
-中心若也作为代理节点，需要 `SINGBOX_MANAGED=true`；仅面板模式不提供自身入站。
+配置中心负责授权，由分配的代理节点监听入站。
 普通桌面/移动客户端与外部核心构建不承载服务端配额。
 用户授权独立于配置同步，每 10 秒续租；失联后已有连接也在短租约到期时关闭。
 崩溃后未用完的已分配额度不会自动退回，避免多节点重复花费；中心重启、时钟变化
 和重置周期会先等待旧授权失效。面板分别展示实际已报告流量与已分配额度，详见
 [代理用户租约协议](proxy-user-leases-v1.md)。
 
-## 五、运维
+## 四、运维
 - **凭据**：服务器 `/root/workspace/sb-easy/.env`（JWT_SECRET / ADMIN_PASSWORD）。首次登录后在
   Users 页改密码。
 - 在项目根目录运行 `./scripts/backup.sh` 在线备份 `./data/sb-easy.db`。定时任务、校验与恢复步骤见[整库备份指南](database-backup.md)。

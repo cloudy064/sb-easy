@@ -95,17 +95,17 @@ target needs host network privileges, a TUN device or production data.
 - Passwords, usernames, JWT username claims and audit actors preserve explicit
   byte lengths, including embedded NUL bytes. Agent UI credentials are matched
   against the full JSON strings. Profile names and rule scripts also preserve
-  byte lengths through storage, rendering and enrollment. Host and WireGuard
-  peer names preserve their bytes through matching, credentials, configuration
-  bodies, file writes and download headers. Proxy tags and server strings preserve
+  byte lengths through storage, rendering and enrollment. Host names preserve their
+  bytes through matching and enrollment. Backups retain legacy WireGuard peer
+  names and notes. Proxy tags and server strings preserve
   their bytes in CRUD/import/backup, fingerprints and rendered configurations,
   including duplicate tags and QuickJS outbound validation. Agent proxy tests
   and local selector operations also retain full tag bytes. Subscription names
   and URLs preserve their bytes in storage and backup; fetching encodes complete
   paths/queries and preserves relative redirect bases. A NUL in the URL authority
   returns Bad server address instead of handing a truncated origin to libcurl.
-  Diagnostic metadata, logs, command acknowledgement results and WireGuard notes
-  retain complete bytes through storage. Diagnostic limits still truncate at
+  Diagnostic metadata, logs and command acknowledgement results retain
+  complete bytes through storage. Diagnostic limits still truncate at
   UTF-8 boundaries. Host profile references and connection fields retain full
   bytes in storage; Clash controller/secret values also retain them in generated
   JSON. Invalid profile references cannot alias an existing prefix. Other model strings still use C
@@ -127,7 +127,7 @@ rule sets. Later data backups include this directory.
 Use a previously validated C image for rollback during new deployments.
 
 For the established central bridge-network deployment, load the tested panel
-image, update the effective Compose image, then run on the central host:
+image, update the effective Compose image, remove the legacy hub capabilities and UDP port mapping, and set `WG_ENABLED=false` and `SINGBOX_MANAGED=false`. Run on the central host:
 
 ```sh
 python3 c/tools/deploy_center.py --image sb-easy:c-panel-candidate
@@ -135,9 +135,12 @@ python3 c/tools/deploy_center.py --image sb-easy:c-panel-candidate
 
 The helper checks the existing topology, saves private container/environment
 and stopped-data backups, preserves Compose labels, verifies host configs,
-admin session and WireGuard peers, and restores the previous container/data
+and the admin session, and restores the previous container/data
 if verification fails. Its topology checks intentionally require review for
-other deployment layouts.
+other deployment layouts. Configs are compared with the running server by default.
+For a planned change to rendered configs, use `--expected-config-hashes FILE`
+with a JSON object mapping every host ID to the SHA-256 of its verified candidate
+`GET /api/hosts/{id}/config` response body, prepared against a copy of the database.
 
 See `PROGRESS.md` for verification results and outstanding release gates.
 
@@ -208,29 +211,8 @@ and success metadata commit in one database transaction. Backup/restore includes
 provider names, usage and scheduling state. The new migration is
 `013_subscription_refresh.sql`.
 
-## wg-easy v14 migration
+## Private networking
 
-The Settings page accepts the `wg0.json` format from wg-easy v14. The source
-format is documented by the [upstream migration guide](https://wg-easy.github.io/wg-easy/latest/advanced/migrate/from-14-to-15/)
-and [v14 implementation](https://github.com/wg-easy/wg-easy/blob/v14/src/lib/WireGuard.js).
-v15 SQLite backups are not accepted.
-
-Use `POST /api/system/migrate/wg-easy` as an administrator with
-`{ "action": "preview", "format": "wg-easy-v14", "configuration": { ... }, "options": { "dns": "1.1.1.1", "allowed_ips": "0.0.0.0/0, ::/0", "persistent_keepalive": 25 } }`.
-The preview checks server/client key pairs, unique keys and addresses, the v14
-`/24` subnet, existing data conflicts, and returns a secret-free report plus
-`preview_digest`. Submit the same input with `action: "apply"` and that digest.
-Any input or WireGuard configuration change invalidates the preview. Existing
-matching peers are retained, including their local edits; conflicting rows
-are never overwritten. Public-key-only clients retain their existing client
-configuration and cannot download a newly generated private-key configuration.
-
-Applying and rolling back require restarting the panel with `WG_ENABLED=false`.
-After import, check the public endpoint, client DNS, listen port, and firewall,
-then restart with `WG_ENABLED=true`. The importer preserves the server key and
-addresses; the backup does not contain all wg-easy environment settings.
-`GET` on the same endpoint lists recent imports without private snapshots.
-`POST { "action": "rollback", "migration_id": "..." }` restores the prior
-server settings and removes that import's new peers only when WireGuard data
-has not changed since the import. Rollback otherwise refuses to discard later
-edits. Import and rollback are transactional and recorded in the audit log.
+The center serves managed configuration. Join its host OS to Tailscale and use
+the device settings to configure embedded Tailscale for agents. The historical
+WireGuard tables remain in SQLite for recovery. See the [deployment guide](../docs/tailscale.md).

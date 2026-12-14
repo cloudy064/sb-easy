@@ -20,7 +20,8 @@ def domain_name(value: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--domain', required=True, type=domain_name)
-    parser.add_argument('--wireguard-hostname', type=domain_name)
+    parser.add_argument('--external-hostname', type=domain_name, help='Hostname for one-time links (defaults to --domain)')
+    parser.add_argument('--wireguard-hostname', dest='external_hostname', type=domain_name, help=argparse.SUPPRESS)
     parser.add_argument('--output', type=Path, default=Path('.env'))
     args = parser.parse_args()
     content = (
@@ -28,7 +29,7 @@ def main() -> None:
         f'PANEL_DOMAIN={args.domain}\nPUBLIC_SERVER=https://{args.domain}\n'
         'BIND_ADDR=127.0.0.1:51821\n'
         f'JWT_SECRET={secrets.token_hex(32)}\nADMIN_PASSWORD={secrets.token_urlsafe(24)}\n'
-        f'EXTERNAL_HOSTNAME={args.wireguard_hostname or args.domain}\n'
+        f'EXTERNAL_HOSTNAME={args.external_hostname or args.domain}\n'
         f'CORS_ORIGINS=https://{args.domain}\n'
     )
     try:

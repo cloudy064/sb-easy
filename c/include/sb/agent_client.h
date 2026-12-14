@@ -78,6 +78,10 @@ int sb_agent_client_poll_config(sb_agent_client *client, const char *etag,
 /* Server-owned default + device patch state; PUT carries observed timestamp
  * versions and returns SB_ERR_CONFLICT on HTTP 409. Caller owns result. */
 sbj *sb_agent_client_config_state(sb_agent_client *client, const sbj *update, sb_err *err);
+/* Read-only projection for Lite. On 304, *out is NULL. Otherwise the caller
+ * owns the returned config + agent_settings + revision ETag object. */
+int sb_agent_client_poll_runtime(sb_agent_client *client, const char *etag, sbj **out, sb_err *err);
+int sb_agent_client_report_device(sb_agent_client *client, const sbj *body, sb_err *err);
 int sb_agent_client_pending_commands(sb_agent_client *client, sb_agent_command_vec *out,
                                      sb_err *err);
 /* result may be NULL (JSON null). */

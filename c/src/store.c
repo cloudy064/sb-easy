@@ -98,59 +98,6 @@ sbj *sb_audit_entry_to_json(const sb_audit_entry *e) {
 }
 DEFINE_VEC(sb_audit_entry)
 
-/* ---- wireguard ---- */
-void sb_wireguard_peer_init(sb_wireguard_peer *p) {
-    memset(p, 0, sizeof *p);
-    p->id = sb_strdup("");
-    p->name = sb_strdup("");
-    p->private_key = sb_strdup("");
-    p->public_key = sb_strdup("");
-    p->address = sb_strdup("");
-    p->dns = sb_strdup("10.59.32.1");
-    p->enabled = true;
-    p->persistent_keepalive = 25;
-    p->allowed_ips = sb_strdup("0.0.0.0/0, ::/0");
-    p->created_at = sb_strdup("");
-    p->updated_at = sb_strdup("");
-}
-void sb_wireguard_peer_free(sb_wireguard_peer *p) {
-    free(p->id);
-    free(p->name);
-    free(p->private_key);
-    free(p->public_key);
-    free(p->preshared_key);
-    free(p->address);
-    free(p->dns);
-    free(p->allowed_ips);
-    free(p->expire_at);
-    free(p->created_at);
-    free(p->updated_at);
-    free(p->notes);
-    free(p->host_id);
-    memset(p, 0, sizeof *p);
-}
-sbj *sb_wireguard_peer_to_json(const sb_wireguard_peer *p) {
-    sbj *v = sbj_object();
-    sbj_set_str(v, "id", S(p->id));
-    sbj_set(v, "name", sbj_strn(S(p->name), p->name_len));
-    sbj_set_str(v, "private_key", S(p->private_key));
-    sbj_set_str(v, "public_key", S(p->public_key));
-    sbj_set(v, "preshared_key", opt_str(p->preshared_key));
-    sbj_set_str(v, "address", S(p->address));
-    sbj_set_str(v, "dns", S(p->dns));
-    sbj_set_bool(v, "enabled", p->enabled);
-    sbj_set_int(v, "persistent_keepalive", p->persistent_keepalive);
-    sbj_set_str(v, "allowed_ips", S(p->allowed_ips));
-    sbj_set(v, "expire_at", opt_str(p->expire_at));
-    sbj_set_int(v, "quota_bytes", p->quota_bytes);
-    sbj_set_str(v, "created_at", S(p->created_at));
-    sbj_set_str(v, "updated_at", S(p->updated_at));
-    sbj_set(v, "notes", p->notes ? sbj_strn(p->notes, p->notes_len) : sbj_null());
-    sbj_set(v, "host_id", opt_str(p->host_id));
-    return v;
-}
-DEFINE_VEC(sb_wireguard_peer)
-
 /* ---- profile ---- */
 void sb_config_profile_init(sb_config_profile *p) {
     memset(p, 0, sizeof *p);
@@ -257,17 +204,30 @@ void sb_host_copy(sb_host *dst, const sb_host *src) {
     dst->updated_at = sb_strdup(S(src->updated_at));
     dst->assigned_outbounds = src->assigned_outbounds;
 }
+/* The former hub automatically assigned exactly http://<peer IP>:9090.
+ * Keep the historical URL in storage for backup while ignoring it at runtime. */
+static bool archived_controller(const char *url, size_t len, const char *wg_address) {
+    if (!url || !wg_address || !*wg_address) return false;
+    size_t ip_len = strcspn(wg_address, "/");
+    return len == 7 + ip_len + 5 && memcmp(url, "http://", 7) == 0 &&
+           memcmp(url + 7, wg_address, ip_len) == 0 && memcmp(url + 7 + ip_len, ":9090", 5) == 0;
+}
+
+bool sb_host_uses_archived_controller(const sb_host *host) {
+    return archived_controller(host->clash_api, host->clash_api_len, host->wg_address);
+}
+
 sbj *sb_host_to_json(const sb_host *h) {
     sbj *v = sbj_object();
     sbj_set_str(v, "id", S(h->id));
     sbj_set(v, "name", sbj_strn(S(h->name), h->name_len));
-    sbj_set(v, "capabilities", h->capabilities ? sbj_clone(h->capabilities) : sbj_null());
+    sbj *capabilities = h->capabilities ? sbj_clone(h->capabilities) : sbj_object();
+    sbj_del(capabilities, "is_wg_hub");
+    sbj_del(capabilities, "is_wg_member");
+    sbj_set(v, "capabilities", capabilities);
     sbj_set(v, "tailscale", sb_tailscale_public(h->tailscale));
     sbj_set(v, "profile_id", h->profile_id ? sbj_strn(h->profile_id, h->profile_id_len) : sbj_null());
-    sbj_set(v, "wg_address", h->wg_address ? sbj_strn(h->wg_address, h->wg_address_len) : sbj_null());
-    sbj_set(v, "wg_public_key", h->wg_public_key ? sbj_strn(h->wg_public_key, h->wg_public_key_len) : sbj_null());
-    sbj_set(v, "wg_endpoint", h->wg_endpoint ? sbj_strn(h->wg_endpoint, h->wg_endpoint_len) : sbj_null());
-    sbj_set(v, "clash_api", h->clash_api ? sbj_strn(h->clash_api, h->clash_api_len) : sbj_null());
+    sbj_set(v, "clash_api", h->clash_api && !sb_host_uses_archived_controller(h) ? sbj_strn(h->clash_api, h->clash_api_len) : sbj_null());
     sbj_set(v, "last_seen", opt_str(h->last_seen));
     sbj_set(v, "singbox_state", opt_str(h->singbox_state));
     sbj_set_bool(v, "enabled", h->enabled);
@@ -651,28 +611,6 @@ static void read_host_command(sqlite3_stmt *st, sb_host_command *c) {
     c->retry_id = sbq_opt_text(st, 11);
 }
 
-static void read_wireguard_peer(sqlite3_stmt *st, sb_wireguard_peer *p) {
-    sb_wireguard_peer_free(p);
-    p->id = sbq_text(st, 0);
-    p->name = sbq_text(st, 1);
-    p->name_len = (size_t)sqlite3_column_bytes(st, 1);
-    p->private_key = sbq_text(st, 2);
-    p->public_key = sbq_text(st, 3);
-    p->preshared_key = sbq_opt_text(st, 4);
-    p->address = sbq_text(st, 5);
-    p->dns = sbq_text(st, 6);
-    p->enabled = sbq_int(st, 7) != 0;
-    p->persistent_keepalive = (int32_t)sbq_int(st, 8);
-    p->allowed_ips = sbq_text(st, 9);
-    p->expire_at = sbq_opt_text(st, 10);
-    p->quota_bytes = sbq_int(st, 11);
-    p->created_at = sbq_text(st, 12);
-    p->updated_at = sbq_text(st, 13);
-    p->notes = sbq_opt_text(st, 14);
-    p->notes_len = (size_t)sqlite3_column_bytes(st, 14);
-    p->host_id = sbq_opt_text(st, 15);
-}
-
 static int read_proxy_record(sqlite3_stmt *st, sb_proxy_record *r, sb_err *err) {
     int64_t raw_port = sbq_int(st, 5);
     if (raw_port <= 0 || raw_port > 65535) {
@@ -766,12 +704,6 @@ static char *new_agent_token(void) {
     "       h.created_at, h.updated_at,\n"                                             \
     "       (SELECT COUNT(*) FROM host_outbounds o WHERE o.host_id = h.id), h.tailscale\n"
 #define HOST_SELECT HOST_COLUMNS "FROM hosts h\n"
-
-#define WIREGUARD_PEER_SELECT                                                          \
-    "\nSELECT id, name, private_key, public_key, preshared_key, address, dns,\n"       \
-    "       enabled, persistent_keepalive, allowed_ips, expire_at, quota_bytes,\n"     \
-    "       created_at, updated_at, notes, host_id\n"                                  \
-    "FROM wireguard_peers\n"
 
 #define PROFILE_SELECT                                                                 \
     "SELECT id, name, template, mode, rule_script, "                                   \
@@ -1324,245 +1256,63 @@ int sb_store_set_app_setting(sb_store *s, const char *key, const sbj *value, sb_
 }
 
 /* ======================================================================
- * WireGuard, one-time links, backup
+ * Backup and restore
  * ====================================================================== */
 
-static int find_peer_locked(sqlite3 *h, const char *id, sb_wireguard_peer *out, sb_err *err) {
-    sqlite3_stmt *st = sbq_prepare(h, WIREGUARD_PEER_SELECT " WHERE id = ?1", err);
-    if (!st) return -1;
-    sbq_bind_text(st, 1, S(id));
-    int r = sbq_step_row(st, err);
-    if (r == 1) read_wireguard_peer(st, out);
-    sqlite3_finalize(st);
-    return r;
-}
-
-int sb_store_list_wireguard_peers(sb_store *s, sb_wireguard_peer_vec *out, sb_err *err) {
-    sb_wireguard_peer_vec rows = {0};
+/* Archived peers still belong in backups. Keep the explicit field list and
+ * JSON types independent of changes to the SQLite schema. */
+static sbj *export_legacy_peers(sb_store *s, sb_err *err) {
+    sbj *peers = sbj_array();
     LOCK(s);
-    sqlite3_stmt *st = sbq_prepare(H(s), WIREGUARD_PEER_SELECT " ORDER BY address", err);
-    int r = st ? 0 : -1;
-    while (st && (r = sbq_step_row(st, err)) == 1)
-        read_wireguard_peer(st, sb_wireguard_peer_vec_push(&rows));
-    sqlite3_finalize(st);
-    UNLOCK(s);
-    FINISH_LIST(sb_wireguard_peer_vec_free, out, rows, r);
-}
-
-int sb_store_find_wireguard_peer(sb_store *s, const char *id, sb_wireguard_peer *out, sb_err *err) {
-    LOCK(s);
-    int r = find_peer_locked(H(s), id, out, err);
-    UNLOCK(s);
-    return r;
-}
-
-static int reload_peer(sqlite3 *h, const char *id, sb_wireguard_peer *out, sb_err *err) {
-    int r = find_peer_locked(h, id, out, err);
-    if (r == 0) sb_fail(err, SB_ERR_GENERIC, "WireGuard peer could not be reloaded");
-    return r == 1 ? 0 : -1;
-}
-
-int sb_store_create_wireguard_peer(sb_store *s, const sb_wireguard_peer *peer,
-                                   sb_wireguard_peer *out, sb_err *err) {
-    if ((!peer->name || peer->name_len == 0) || sb_str_empty(peer->private_key) ||
-        sb_str_empty(peer->public_key) || sb_str_empty(peer->address))
-        return sb_fail(err, SB_ERR_VALIDATION, "WireGuard name, keys, and address are required");
-    if (peer->persistent_keepalive < 0 || peer->persistent_keepalive > 65535 || peer->quota_bytes < 0)
-        return sb_fail(err, SB_ERR_VALIDATION, "Invalid WireGuard keepalive or quota");
-    char *id = sb_str_empty(peer->id) ? sb_uuid_v4() : sb_strdup(peer->id);
-    int rc = -1;
-    LOCK(s);
-    sqlite3 *h = H(s);
-    sqlite3_stmt *st = sbq_prepare(h, "SELECT 1 FROM wireguard_peers WHERE address = ?1", err);
-    if (!st) goto done;
-    sbq_bind_text(st, 1, peer->address);
-    int r = sbq_step_row(st, err);
-    sqlite3_finalize(st);
-    if (r < 0) goto done;
-    if (r == 1) {
-        sb_fail(err, SB_ERR_CONFLICT, "WireGuard address already exists");
-        goto done;
-    }
-    st = sbq_prepare(h,
-                     "INSERT INTO wireguard_peers "
-                     "(id, name, private_key, public_key, preshared_key, address, dns, "
-                     "enabled, persistent_keepalive, allowed_ips, expire_at, quota_bytes, "
-                     "created_at, updated_at, notes, host_id) "
-                     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, "
-                     "datetime('now'), datetime('now'), ?13, ?14)",
-                     err);
-    if (!st) goto done;
-    sbq_bind_text(st, 1, id);
-    if (sbq_bind_text_n(st, 2, peer->name, peer->name_len, err) != 0) {
-        sqlite3_finalize(st);
-        goto done;
-    }
-    sbq_bind_text(st, 3, peer->private_key);
-    sbq_bind_text(st, 4, peer->public_key);
-    sbq_bind_text(st, 5, peer->preshared_key);
-    sbq_bind_text(st, 6, peer->address);
-    sbq_bind_text(st, 7, S(peer->dns));
-    sbq_bind_bool(st, 8, peer->enabled);
-    sbq_bind_int(st, 9, peer->persistent_keepalive);
-    sbq_bind_text(st, 10, S(peer->allowed_ips));
-    sbq_bind_text(st, 11, peer->expire_at);
-    sbq_bind_int(st, 12, peer->quota_bytes);
-    if (sbq_bind_text_n(st, 13, peer->notes, peer->notes_len, err) != 0) {
-        sqlite3_finalize(st);
-        goto done;
-    }
-    sbq_bind_text(st, 14, peer->host_id);
-    if (exec_stmt(st, err) != 0) goto done;
-    rc = reload_peer(h, id, out, err);
-done:
-    UNLOCK(s);
-    free(id);
-    return rc;
-}
-
-int sb_store_update_wireguard_peer(sb_store *s, const sb_wireguard_peer *peer,
-                                   sb_wireguard_peer *out, sb_err *err) {
-    if (sb_str_empty(peer->id) || (!peer->name || peer->name_len == 0) || peer->persistent_keepalive < 0 ||
-        peer->persistent_keepalive > 65535 || peer->quota_bytes < 0)
-        return sb_fail(err, SB_ERR_VALIDATION, "Invalid WireGuard peer");
-    int rc = -1;
-    LOCK(s);
-    sqlite3 *h = H(s);
-    sqlite3_stmt *st = sbq_prepare(h,
-                                   "UPDATE wireguard_peers SET name = ?1, enabled = ?2, dns = ?3, "
-                                   "persistent_keepalive = ?4, allowed_ips = ?5, expire_at = ?6, "
-                                   "quota_bytes = ?7, updated_at = datetime('now'), notes = ?8, "
-                                   "host_id = ?9 WHERE id = ?10",
-                                   err);
-    if (!st) goto done;
-    if (sbq_bind_text_n(st, 1, peer->name, peer->name_len, err) != 0) {
-        sqlite3_finalize(st);
-        goto done;
-    }
-    sbq_bind_bool(st, 2, peer->enabled);
-    sbq_bind_text(st, 3, S(peer->dns));
-    sbq_bind_int(st, 4, peer->persistent_keepalive);
-    sbq_bind_text(st, 5, S(peer->allowed_ips));
-    sbq_bind_text(st, 6, peer->expire_at);
-    sbq_bind_int(st, 7, peer->quota_bytes);
-    if (sbq_bind_text_n(st, 8, peer->notes, peer->notes_len, err) != 0) {
-        sqlite3_finalize(st);
-        goto done;
-    }
-    sbq_bind_text(st, 9, peer->host_id);
-    sbq_bind_text(st, 10, peer->id);
-    if (exec_stmt(st, err) != 0) goto done;
-    if (sqlite3_changes(h) == 0) {
-        sb_fail(err, SB_ERR_NOT_FOUND, "Peer not found");
-        goto done;
-    }
-    rc = reload_peer(h, peer->id, out, err);
-done:
-    UNLOCK(s);
-    return rc;
-}
-
-int sb_store_delete_wireguard_peer(sb_store *s, const char *id, sb_err *err) {
-    const char *binds[] = {S(id)};
-    return exec_changes(s, "DELETE FROM wireguard_peers WHERE id = ?1", "Peer not found", err, 1,
-                        binds);
-}
-
-int sb_store_set_wireguard_peer_enabled(sb_store *s, const char *id, bool enabled, sb_err *err) {
-    LOCK(s);
-    sqlite3 *h = H(s);
-    int rc = -1;
-    sqlite3_stmt *st = sbq_prepare(h,
-                                   "UPDATE wireguard_peers SET enabled = ?1, updated_at = datetime('now') "
-                                   "WHERE id = ?2",
-                                   err);
-    if (st) {
-        sbq_bind_bool(st, 1, enabled);
-        sbq_bind_text(st, 2, S(id));
-        rc = exec_stmt(st, err);
-        if (rc == 0 && sqlite3_changes(h) == 0) rc = sb_fail(err, SB_ERR_NOT_FOUND, "Peer not found");
-    }
-    UNLOCK(s);
-    return rc;
-}
-
-char *sb_store_next_wireguard_address(sb_store *s, const char *server_address, sb_err *err) {
-    const char *addr = S(server_address);
-    size_t host_len = strcspn(addr, "/");
-    char *host = sb_strndup(addr, host_len);
-    char *dot = strrchr(host, '.');
-    char *base = dot ? sb_strndup(host, (size_t)(dot - host)) : sb_strdup("10.59.32");
-    free(host);
-    bool taken[255] = {false};
-    LOCK(s);
-    sqlite3_stmt *st = sbq_prepare(H(s), "SELECT address FROM wireguard_peers", err);
+    sqlite3_stmt *st = sbq_prepare(H(s),
+        "SELECT id, name, private_key, public_key, preshared_key, address, dns, enabled, "
+        "persistent_keepalive, allowed_ips, expire_at, quota_bytes, created_at, updated_at, "
+        "notes, host_id FROM wireguard_peers ORDER BY address", err);
     int r = st ? 0 : -1;
     while (st && (r = sbq_step_row(st, err)) == 1) {
-        char *address = sbq_text(st, 0);
-        address[strcspn(address, "/")] = '\0';
-        char *address_dot = strrchr(address, '.');
-        if (address_dot) {
-            *address_dot = '\0';
-            if (strcmp(address, base) == 0) {
-                const char *digits = address_dot + 1;
-                char *end = NULL;
-                errno = 0;
-                unsigned long octet = strtoul(digits, &end, 10);
-                if (end != digits && errno == 0 && octet < 255) taken[octet] = true;
-            }
-        }
-        free(address);
+        sbj *peer = sbj_object();
+        sbj_set(peer, "id", sbj_str_take(sbq_text(st, 0)));
+        sbj_set(peer, "name", sbq_json_text(st, 1));
+        sbj_set(peer, "private_key", sbj_str_take(sbq_text(st, 2)));
+        sbj_set(peer, "public_key", sbj_str_take(sbq_text(st, 3)));
+        sbj_set(peer, "preshared_key", sbj_str_take(sbq_opt_text(st, 4)));
+        sbj_set(peer, "address", sbj_str_take(sbq_text(st, 5)));
+        sbj_set(peer, "dns", sbj_str_take(sbq_text(st, 6)));
+        sbj_set_bool(peer, "enabled", sbq_int(st, 7) != 0);
+        sbj_set_int(peer, "persistent_keepalive", (int32_t)sbq_int(st, 8));
+        sbj_set(peer, "allowed_ips", sbj_str_take(sbq_text(st, 9)));
+        sbj_set(peer, "expire_at", sbj_str_take(sbq_opt_text(st, 10)));
+        sbj_set_int(peer, "quota_bytes", sbq_int(st, 11));
+        sbj_set(peer, "created_at", sbj_str_take(sbq_text(st, 12)));
+        sbj_set(peer, "updated_at", sbj_str_take(sbq_text(st, 13)));
+        sbj_set(peer, "notes", sbq_json_text(st, 14));
+        sbj_set(peer, "host_id", sbj_str_take(sbq_opt_text(st, 15)));
+        sbj_arr_push(peers, peer);
     }
     sqlite3_finalize(st);
     UNLOCK(s);
     if (r < 0) {
-        free(base);
+        sbj_free(peers);
         return NULL;
     }
-    for (size_t octet = 2; octet <= 254; ++octet) {
-        if (!taken[octet]) {
-            char *result = sb_asprintf("%s.%zu/24", base, octet);
-            free(base);
-            return result;
-        }
-    }
-    free(base);
-    sb_fail(err, SB_ERR_CONFLICT, "No available IPs in subnet");
-    return NULL;
-}
-
-int sb_store_create_one_time_link(sb_store *s, const char *token, const char *peer_id,
-                                  const char *expires_at, sb_err *err) {
-    sb_wireguard_peer peer;
-    sb_wireguard_peer_init(&peer);
-    int found = sb_store_find_wireguard_peer(s, peer_id, &peer, err);
-    sb_wireguard_peer_free(&peer);
-    if (found < 0) return -1;
-    if (found == 0) return sb_fail(err, SB_ERR_NOT_FOUND, "Peer not found");
-    const char *binds[] = {S(token), S(peer_id), S(expires_at)};
-    return exec_changes(s,
-                        "INSERT INTO one_time_links "
-                        "(id, peer_id, expires_at, used, created_at) "
-                        "VALUES (?1, ?2, ?3, 0, datetime('now'))",
-                        NULL, err, 3, binds);
+    return peers;
 }
 
 sbj *sb_store_export_backup(sb_store *s, sb_err *err) {
     sb_proxy_record_vec nodes = {0};
-    sb_wireguard_peer_vec peers = {0};
+    sbj *peers = NULL;
     sb_subscription_vec subs = {0};
     sbj *result = NULL, *settings = NULL;
     if (sb_store_list_proxy_nodes(s, &nodes, err) != 0 ||
-        sb_store_list_wireguard_peers(s, &peers, err) != 0 ||
+        !(peers = export_legacy_peers(s, err)) ||
         sb_store_list_subscriptions(s, &subs, err) != 0 || !(settings = sb_store_app_settings(s, err)))
         goto done;
     result = sbj_object();
     sbj *a = sbj_array();
     for (size_t i = 0; i < nodes.len; ++i) sbj_arr_push(a, sb_proxy_record_to_json(&nodes.items[i]));
     sbj_set(result, "proxy_nodes", a);
-    a = sbj_array();
-    for (size_t i = 0; i < peers.len; ++i) sbj_arr_push(a, sb_wireguard_peer_to_json(&peers.items[i]));
-    sbj_set(result, "wireguard_peers", a);
+    sbj_set(result, "wireguard_peers", peers);
+    peers = NULL;
     a = sbj_array();
     for (size_t i = 0; i < subs.len; ++i) sbj_arr_push(a, sb_subscription_to_json(&subs.items[i]));
     sbj_set(result, "subscriptions", a);
@@ -1571,7 +1321,7 @@ sbj *sb_store_export_backup(sb_store *s, sb_err *err) {
 done:
     sbj_free(settings);
     sb_proxy_record_vec_free(&nodes);
-    sb_wireguard_peer_vec_free(&peers);
+    sbj_free(peers);
     sb_subscription_vec_free(&subs);
     return result;
 }
@@ -2801,16 +2551,14 @@ static int reload_proxy(sqlite3 *h, const char *id, sb_proxy_record *out, sb_err
     return r == 1 ? 0 : -1;
 }
 
-int sb_store_system_counts(sb_store *s, int64_t *nodes, int64_t *subscriptions, int64_t *peers, sb_err *err) {
+int sb_store_proxy_counts(sb_store *s, int64_t *nodes, int64_t *subscriptions, sb_err *err) {
     LOCK(s);
     sqlite3_stmt *st = sbq_prepare(H(s),
-        "SELECT (SELECT COUNT(*) FROM proxy_nodes), (SELECT COUNT(*) FROM subscriptions), "
-        "(SELECT COUNT(*) FROM wireguard_peers)", err);
+        "SELECT (SELECT COUNT(*) FROM proxy_nodes), (SELECT COUNT(*) FROM subscriptions)", err);
     int r = st ? sbq_step_row(st, err) : -1;
     if (r == 1) {
         *nodes = sbq_int(st, 0);
         *subscriptions = sbq_int(st, 1);
-        *peers = sbq_int(st, 2);
     }
     sqlite3_finalize(st);
     UNLOCK(s);
@@ -3412,7 +3160,7 @@ static int render_request_for_host(sb_store *s, const char *host_id, bool shared
     sqlite3 *h = H(s);
     host = sbq_prepare(h,
                        "SELECT id, name, capabilities, profile_id, clash_api, "
-                       "clash_secret, tailscale FROM hosts WHERE id = ?1",
+                       "clash_secret, tailscale, wg_address FROM hosts WHERE id = ?1",
                        err);
     if (!host) goto done;
     sbq_bind_text(host, 1, S(host_id));
@@ -3475,12 +3223,19 @@ static int render_request_for_host(sb_store *s, const char *host_id, bool shared
     sbj_set(out->host_context, "id", sbj_str_take(sbq_text(host, 0)));
     sbj_set(out->host_context, "name", sbj_strn((const char *)sqlite3_column_text(host, 1),
                                                    (size_t)sqlite3_column_bytes(host, 1)));
+    sbj_del(capabilities, "is_wg_hub");
+    sbj_del(capabilities, "is_wg_member");
     sbj_set(out->host_context, "capabilities", capabilities);
     capabilities = NULL;
     free(out->clash_controller);
     char *clash_api = sbq_opt_text(host, 4);
-    out->clash_controller = controller_address(clash_api, (size_t)sqlite3_column_bytes(host, 4),
-                                                &out->clash_controller_len);
+    size_t clash_len = (size_t)sqlite3_column_bytes(host, 4);
+    if (archived_controller(clash_api, clash_len, (const char *)sqlite3_column_text(host, 7))) {
+        out->clash_controller = sb_strdup("127.0.0.1:9090");
+        out->clash_controller_len = strlen(out->clash_controller);
+    } else {
+        out->clash_controller = controller_address(clash_api, clash_len, &out->clash_controller_len);
+    }
     free(clash_api);
     free(out->clash_secret);
     out->clash_secret = sbq_text(host, 5);
@@ -3599,247 +3354,5 @@ int sb_store_delete_capture(sb_store *s, const char *host_id, const char *digest
     int rc = -1;
     if (st) { sbq_bind_text(st, 1, host_id); sbq_bind_text(st, 2, digest); rc = exec_stmt(st, err); }
     UNLOCK(s);
-    return rc;
-}
-
-/* ---- wg-easy migration: preview, guarded apply and rollback ------------ */
-sbj *sb_store_list_wg_imports(sb_store *s, sb_err *err) {
-    sbj *rows = sbj_array();
-    LOCK(s);
-    sqlite3_stmt *st = sbq_prepare(H(s),
-        "SELECT id, created_at, status, inserted_ids FROM wireguard_imports ORDER BY created_at DESC, rowid DESC LIMIT 20", err);
-    int r = st ? 0 : -1;
-    while (st && (r = sbq_step_row(st, err)) == 1) {
-        sbj *row = sbj_object();
-        sbj_set(row, "id", sbj_str_take(sbq_text(st, 0)));
-        sbj_set(row, "created_at", sbj_str_take(sbq_text(st, 1)));
-        sbj_set(row, "status", sbj_str_take(sbq_text(st, 2)));
-        sbj *ids = sbj_parse((const char *)sqlite3_column_text(st, 3), (size_t)sqlite3_column_bytes(st, 3), NULL, 0);
-        sbj_set(row, "added", sbj_uint(sbj_arr_len(ids))); sbj_free(ids);
-        sbj_arr_push(rows, row);
-    }
-    sqlite3_finalize(st); UNLOCK(s);
-    if (r < 0) { sbj_free(rows); return NULL; }
-    return rows;
-}
-
-static sbj *wg_snapshot_locked(sqlite3 *h, sb_err *err) {
-    sbj *snapshot = sbj_object(), *settings = sbj_object(), *peers = sbj_array();
-    sbj_set(snapshot, "app_settings", settings);
-    sbj_set(snapshot, "wireguard_peers", peers);
-    sqlite3_stmt *st = sbq_prepare(h,
-        "SELECT key, value FROM app_settings WHERE key IN ('wg_server_key', 'wireguard_interface') ORDER BY key", err);
-    if (!st) goto fail;
-    int r;
-    while ((r = sbq_step_row(st, err)) == 1) {
-        sbj *value = parse_object_col(st, 1, "WireGuard settings", err);
-        if (!value) { sqlite3_finalize(st); goto fail; }
-        sbj_set(settings, (const char *)sqlite3_column_text(st, 0), value);
-    }
-    sqlite3_finalize(st);
-    if (r < 0) goto fail;
-    st = sbq_prepare(h, WIREGUARD_PEER_SELECT " ORDER BY id", err);
-    if (!st) goto fail;
-    while ((r = sbq_step_row(st, err)) == 1) {
-        sb_wireguard_peer peer; sb_wireguard_peer_init(&peer);
-        read_wireguard_peer(st, &peer);
-        sbj_arr_push(peers, sb_wireguard_peer_to_json(&peer));
-        sb_wireguard_peer_free(&peer);
-    }
-    sqlite3_finalize(st);
-    if (r < 0) goto fail;
-    return snapshot;
-fail:
-    sbj_free(snapshot); return NULL;
-}
-
-static int wg_settings_locked(sqlite3 *h, const sbj *settings, sb_err *err) {
-    const char *keys[] = {"wg_server_key", "wireguard_interface"};
-    for (size_t i = 0; i < 2; ++i) {
-        const sbj *value = sbj_get(settings, keys[i]);
-        sqlite3_stmt *st = sbq_prepare(h, value ? settings_upsert_sql :
-            "DELETE FROM app_settings WHERE key = ?1", err);
-        if (!st) return -1;
-        sbq_bind_text(st, 1, keys[i]);
-        int bound = value ? bind_dump(st, 2, value, err) : 0;
-        if (exec_bound(st, bound, err) != 0) return -1;
-    }
-    return 0;
-}
-
-static int wg_import_audit(sqlite3 *h, const char *actor, size_t actor_len,
-                            const char *action, const char *id, sb_err *err) {
-    sqlite3_stmt *st = sbq_prepare(h, "INSERT INTO audit_log(actor, action, target) VALUES(?1, ?2, ?3)", err);
-    if (!st) return -1;
-    int bound = sbq_bind_text_n(st, 1, S(actor), actor ? actor_len : 0, err);
-    sbq_bind_text(st, 2, action); sbq_bind_text(st, 3, id);
-    return exec_bound(st, bound, err);
-}
-
-static bool wg_import_same_ip(const char *left, const char *right) {
-    size_t left_len = strcspn(left, "/"), right_len = strcspn(right, "/");
-    return left_len == right_len && memcmp(left, right, left_len) == 0;
-}
-
-int sb_store_wg_import(sb_store *s, const sbj *batch, bool apply, const char *preview_digest,
-                       const char *actor, size_t actor_len, sbj **out, sb_err *err) {
-    const sbj *incoming = sbj_get(batch, "wireguard_peers");
-    const sbj *incoming_settings = sbj_get(batch, "app_settings");
-    if (!sbj_is_array(incoming) || !sbj_is_object(incoming_settings))
-        return sb_fail(err, SB_ERR_VALIDATION, "Validated WireGuard migration batch is required");
-    sbj *before = NULL, *after = NULL, *report = sbj_object(), *additions = sbj_array();
-    sbj *ids = sbj_array(), *settings = NULL;
-    char *digest = NULL, *migration_id = NULL;
-    LOCK(s);
-    sqlite3 *h = H(s);
-    int rc = sbq_begin(h, err);
-    if (rc != 0) goto done;
-    before = wg_snapshot_locked(h, err);
-    if (!before) { rc = -1; goto done; }
-    sbj *material = sbj_object(); sbj_set(material, "before", sbj_clone(before));
-    sbj_set(material, "incoming", sbj_clone(batch));
-    char *serialized = dump_checked(material, err); sbj_free(material);
-    if (!serialized) { rc = -1; goto done; }
-    digest = sb_sha256_hex(serialized, strlen(serialized)); free(serialized);
-    const sbj *existing = sbj_get(before, "wireguard_peers");
-    const sbj *old_settings = sbj_get(before, "app_settings");
-    const sbj *new_keys = sbj_get(incoming_settings, "wg_server_key");
-    const sbj *new_interface = sbj_get(incoming_settings, "wireguard_interface");
-    sbj *conflicts = sbj_array(), *rows = sbj_array();
-    sbj_set(report, "conflicts", conflicts); sbj_set(report, "clients", rows);
-    if (sbj_arr_len(existing)) {
-        if (strcmp(sbj_get_str(sbj_get(old_settings, "wg_server_key"), "public_key", ""),
-                   sbj_get_str(new_keys, "public_key", "")) != 0)
-            sbj_arr_push(conflicts, sbj_str("Existing WireGuard peers use a different or unknown server identity"));
-        if (strcmp(sbj_get_str(sbj_get(old_settings, "wireguard_interface"), "address", ""),
-                   sbj_get_str(new_interface, "address", "")) != 0)
-            sbj_arr_push(conflicts, sbj_str("Existing WireGuard peers use a different server subnet"));
-    }
-    size_t skipped = 0;
-    const sbj *peer;
-    SBJ_ARR_FOREACH(incoming, index, peer) {
-        const char *id = sbj_get_str(peer, "id", ""), *pub = sbj_get_str(peer, "public_key", "");
-        const char *address = sbj_get_str(peer, "address", "");
-        bool same = false, collision = false;
-        const sbj *old;
-        SBJ_ARR_FOREACH(existing, previous, old) {
-            bool same_key = strcmp(pub, sbj_get_str(old, "public_key", "")) == 0;
-            bool same_address = wg_import_same_ip(address, sbj_get_str(old, "address", ""));
-            bool same_id = strcmp(id, sbj_get_str(old, "id", "")) == 0;
-            if (same_key && same_address) same = true;
-            else if (same_key || same_address || same_id) collision = true;
-        }
-        sbj *row = sbj_object(); sbj_set_str(row, "id", id);
-        sbj_set_str(row, "name", sbj_get_str(peer, "name", "")); sbj_set_str(row, "address", address);
-        sbj_set_bool(row, "enabled", sbj_get_bool(peer, "enabled", false));
-        sbj_set_bool(row, "has_private_key", *sbj_get_str(peer, "private_key", "") != '\0');
-        sbj_set_str(row, "action", collision ? "conflict" : same ? "already_present" : "add");
-        sbj_arr_push(rows, row);
-        if (collision) sbj_arr_push(conflicts, sbj_str_take(sb_asprintf("Client %zu conflicts with an existing identifier, address or public key", index + 1)));
-        else if (same) ++skipped;
-        else { sbj_arr_push(additions, sbj_clone(peer)); sbj_arr_push(ids, sbj_str(id)); }
-    }
-    sbj_set_str(report, "format", "wg-easy-v14"); sbj_set_str(report, "status", apply ? "imported" : "preview");
-    sbj_set_str(report, "preview_digest", digest); sbj_set_bool(report, "can_import", sbj_arr_len(conflicts) == 0);
-    sbj_set(report, "added", sbj_uint(sbj_arr_len(additions))); sbj_set(report, "skipped", sbj_uint(skipped));
-    sbj_set_str(report, "server_address", sbj_get_str(new_interface, "address", ""));
-    sbj_set_str(report, "server_public_key", sbj_get_str(new_keys, "public_key", ""));
-    if (!apply) { sbq_rollback(h); goto success; }
-    if (sbj_arr_len(conflicts)) { rc = sb_fail(err, SB_ERR_CONFLICT, "Migration has conflicts; no changes applied"); goto done; }
-    if (!preview_digest || strcmp(preview_digest, digest) != 0) {
-        rc = sb_fail(err, SB_ERR_CONFLICT, "Migration input or WireGuard state changed; preview again before importing"); goto done;
-    }
-    settings = sbj_clone(old_settings);
-    sbj_set(settings, "wg_server_key", sbj_clone(new_keys));
-    sbj *merged_interface = sbj_get(old_settings, "wireguard_interface") ?
-        sbj_clone(sbj_get(old_settings, "wireguard_interface")) : sbj_object();
-    sbj_set_str(merged_interface, "address", sbj_get_str(new_interface, "address", ""));
-    sbj_set(settings, "wireguard_interface", merged_interface);
-    rc = wg_settings_locked(h, settings, err);
-    size_t inserted = 0;
-    SBJ_ARR_FOREACH(additions, index, peer) {
-        if (rc == 0) rc = restore_peer(h, peer, &inserted, err);
-    }
-    if (rc != 0) goto done;
-    after = wg_snapshot_locked(h, err);
-    if (!after) { rc = -1; goto done; }
-    migration_id = sb_uuid_v4();
-    sqlite3_stmt *st = sbq_prepare(h,
-        "INSERT INTO wireguard_imports(id, before_snapshot, after_snapshot, inserted_ids) VALUES(?1, ?2, ?3, ?4)", err);
-    if (!st) { rc = -1; goto done; }
-    sbq_bind_text(st, 1, migration_id);
-    int bound = bind_dump(st, 2, before, err);
-    if (bound == 0) bound = bind_dump(st, 3, after, err);
-    if (bound == 0) bound = bind_dump(st, 4, ids, err);
-    rc = exec_bound(st, bound, err);
-    if (rc == 0) rc = wg_import_audit(h, actor, actor_len, "wireguard.import", migration_id, err);
-    if (rc == 0) rc = sbq_commit(h, err);
-    if (rc != 0) goto done;
-    sbj_set_str(report, "migration_id", migration_id);
-    sbj_set_bool(report, "restart_required", true);
-success:
-    *out = report; report = NULL;
-done:
-    if (rc != 0) sbq_rollback(h);
-    UNLOCK(s);
-    sbj_free(before); sbj_free(after); sbj_free(report); sbj_free(additions); sbj_free(ids); sbj_free(settings);
-    free(digest); free(migration_id);
-    return rc;
-}
-
-int sb_store_wg_import_rollback(sb_store *s, const char *id, const char *actor,
-                                size_t actor_len, sbj **out, sb_err *err) {
-    sbj *before = NULL, *after = NULL, *ids = NULL, *current = NULL;
-    LOCK(s);
-    sqlite3 *h = H(s);
-    int rc = sbq_begin(h, err);
-    if (rc != 0) goto done;
-    sqlite3_stmt *st = sbq_prepare(h,
-        "SELECT before_snapshot, after_snapshot, inserted_ids, status FROM wireguard_imports WHERE id = ?1", err);
-    if (!st) { rc = -1; goto done; }
-    sbq_bind_text(st, 1, S(id));
-    int found = sbq_step_row(st, err);
-    if (found != 1) {
-        sqlite3_finalize(st);
-        rc = found < 0 ? -1 : sb_fail(err, SB_ERR_NOT_FOUND, "Migration record not found"); goto done;
-    }
-    if (strcmp((const char *)sqlite3_column_text(st, 3), "applied") != 0) {
-        sqlite3_finalize(st); rc = sb_fail(err, SB_ERR_CONFLICT, "Migration was already rolled back"); goto done;
-    }
-    before = parse_object_col(st, 0, "migration before snapshot", err);
-    after = parse_object_col(st, 1, "migration after snapshot", err);
-    ids = sbj_parse((const char *)sqlite3_column_text(st, 2), (size_t)sqlite3_column_bytes(st, 2), NULL, 0);
-    sqlite3_finalize(st);
-    if (!before || !after || !sbj_is_array(ids)) { rc = sb_fail(err, SB_ERR_GENERIC, "Invalid migration rollback record"); goto done; }
-    current = wg_snapshot_locked(h, err);
-    if (!current) { rc = -1; goto done; }
-    if (!sbj_equal(current, after)) {
-        rc = sb_fail(err, SB_ERR_CONFLICT, "WireGuard state changed after import; automatic rollback would overwrite those changes"); goto done;
-    }
-    const sbj *peer_id;
-    SBJ_ARR_FOREACH(ids, index, peer_id) {
-        const char *queries[] = {"DELETE FROM one_time_links WHERE peer_id = ?1", "DELETE FROM wireguard_peers WHERE id = ?1"};
-        for (size_t i = 0; i < 2 && rc == 0; ++i) {
-            st = sbq_prepare(h, queries[i], err);
-            if (!st) { rc = -1; break; }
-            sbq_bind_text(st, 1, sbj_as_str(peer_id, "")); rc = exec_stmt(st, err);
-        }
-    }
-    if (rc == 0) rc = wg_settings_locked(h, sbj_get(before, "app_settings"), err);
-    if (rc == 0) {
-        st = sbq_prepare(h, "UPDATE wireguard_imports SET status = 'rolled_back' WHERE id = ?1", err);
-        if (!st) rc = -1;
-        else { sbq_bind_text(st, 1, id); rc = exec_stmt(st, err); }
-    }
-    if (rc == 0) rc = wg_import_audit(h, actor, actor_len, "wireguard.import.rollback", id, err);
-    if (rc == 0) rc = sbq_commit(h, err);
-    if (rc == 0) {
-        *out = sbj_object(); sbj_set_str(*out, "status", "rolled_back");
-        sbj_set_str(*out, "migration_id", id); sbj_set_bool(*out, "restart_required", true);
-    }
-done:
-    if (rc != 0) sbq_rollback(h);
-    UNLOCK(s);
-    sbj_free(before); sbj_free(after); sbj_free(ids); sbj_free(current);
     return rc;
 }

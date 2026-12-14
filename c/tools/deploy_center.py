@@ -5,6 +5,7 @@ Run on the central Docker host after loading and validating the candidate image.
 This deliberately checks the known deployment topology before stopping anything.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,8 @@ def main():
     parser.add_argument("--root", type=Path, default=Path("/root/workspace/sb-easy"))
     parser.add_argument("--labels-from", type=Path,
                         help="restore Compose ownership from an archived container inspect")
+    parser.add_argument("--expected-config-hashes", type=Path,
+                        help="JSON map of host IDs to SHA-256 hashes of candidate renders for a planned config change")
     args = parser.parse_args()
     os.umask(0o077)
     name = "sb-easy"
@@ -40,6 +43,9 @@ def main():
     assert not host.get("ReadonlyRootfs") and not host.get("Dns") and not host.get("ExtraHosts")
     assert old["Config"]["Cmd"] == ["sb-easy"] and old["Config"]["Entrypoint"] == ["/docker-entrypoint.sh"]
     env = dict(value.split("=", 1) for value in old["Config"]["Env"] if "=" in value)
+    wg_port = env.get("WG_PORT", "51820") + "/udp"
+    center_env = {"WG_ENABLED": "false", "SINGBOX_MANAGED": "false", "SELF_SINGBOX_CONFIG_PATH": ""}
+    env.update(center_env)
     label_source = json.loads(args.labels_from.read_text()) if args.labels_from else old
     labels = dict(label_source["Config"].get("Labels") or {})
     if "com.docker.compose.project" in labels:
@@ -47,11 +53,14 @@ def main():
         service = compose["services"]["sb-easy"]
         assert service["image"] == args.image, "update the Compose image before cutover"
         assert all(str(value) == env.get(key) for key, value in service["environment"].items()), "Compose env drift"
+        assert not any(cap.removeprefix("CAP_") in {"NET_ADMIN", "SYS_MODULE"}
+                       for cap in service.get("cap_add", [])), "remove legacy hub capabilities from Compose"
+        assert not any(f"{p['target']}/{p.get('protocol', 'tcp')}" == wg_port
+                       for p in service.get("ports", [])), "remove the legacy hub port from Compose"
         labels["com.docker.compose.config-hash"] = docker("compose", "--project-directory", str(args.root),
                                                          "config", "--hash", "sb-easy").split()[-1]
         labels["com.docker.compose.image"] = image["Id"]
         labels.pop("com.docker.compose.replace", None)
-    assert env.get("SINGBOX_MANAGED") == "false", "panel cutover does not cover a managed center proxy"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     token = ""
 
@@ -67,8 +76,19 @@ def main():
 
     token = json.loads(request("/api/auth/login", {"username": "admin", "password": env["ADMIN_PASSWORD"]}))["token"]
     hosts = json.loads(request("/api/hosts"))
-    configs = {item["id"]: request(f"/api/hosts/{item['id']}/config") for item in hosts}
-    peers = docker("exec", name, "wg", "show", "wg0", "peers").splitlines() if env.get("WG_ENABLED") == "true" else None
+
+    def config_hash(host_id):
+        return hashlib.sha256(request(f"/api/hosts/{host_id}/config")).hexdigest()
+
+    hashes = {item["id"]: config_hash(item["id"]) for item in hosts}
+    if args.expected_config_hashes:
+        planned = json.loads(args.expected_config_hashes.read_text())
+        if not isinstance(planned, dict) or set(planned) != set(hashes):
+            parser.error("candidate hash manifest must cover the same host IDs as the current center")
+        for digest in planned.values():
+            if not isinstance(digest, str) or len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+                parser.error("invalid candidate SHA-256 digest")
+        hashes = planned
     stamp = time.strftime("%Y%m%d-%H%M%S")
     backup = args.root / "backups" / ("c-cutover-" + stamp)
     backup.mkdir(mode=0o700, parents=True)
@@ -91,11 +111,16 @@ def main():
         command = ["run", "-d", "--name", name, "--restart", host["RestartPolicy"]["Name"],
                    "--network", host["NetworkMode"], "--env-file", str(env_file),
                    "-v", str(data) + ":/app/data:rw"]
+        for key, value in center_env.items():
+            command.extend(["-e", f"{key}={value}"])
         for cap in host.get("CapAdd") or []:
-            command.extend(["--cap-add", cap])
+            if cap.removeprefix("CAP_") not in {"NET_ADMIN", "SYS_MODULE"}:
+                command.extend(["--cap-add", cap])
         for key, value in labels.items():
             command.extend(["--label", key + "=" + value])
         for port, bindings in host["PortBindings"].items():
+            if port == wg_port:
+                continue
             for binding in bindings:
                 prefix = binding["HostIp"] + ":" if binding["HostIp"] else ""
                 command.extend(["-p", prefix + binding["HostPort"] + ":" + port])
@@ -112,12 +137,10 @@ def main():
             if time.monotonic() > deadline:
                 raise TimeoutError("C panel did not become healthy")
             time.sleep(0.5)
-        for host_id, before in configs.items():
-            assert request(f"/api/hosts/{host_id}/config") == before, f"configuration changed for {host_id}"
-        if peers is not None:
-            assert sorted(docker("exec", name, "wg", "show", "wg0", "peers").splitlines()) == sorted(peers)
+        for host_id, expected in hashes.items():
+            assert config_hash(host_id) == expected, f"unexpected configuration for {host_id}"
         assert json.loads(request("/api/auth/session"))["role"] == "admin"
-        print(f"PASS: C panel healthy; {len(configs)} host configs unchanged; session and WireGuard peers verified")
+        print(f"PASS: C configuration center healthy; {len(hashes)} host configs and admin session verified")
         print("rollback container:", rollback_name)
         print("backup:", backup)
     except BaseException:

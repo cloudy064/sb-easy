@@ -277,6 +277,32 @@ TEST(empty_patch_tracks_tailscale_changes_and_rejects_stale_snapshots) {
     sb_test_response_free(&r); sb_host_free(&host); sb_host_free(&saved); sb_test_server_stop(&t);
 }
 
+TEST(archived_hub_arrays_are_removed_from_device_patches) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    sb_err err = {0};
+    sb_database *db = sb_store_database(t.store);
+    REQUIRE(sb_database_execute(db, "UPDATE hosts SET wg_address='10.59.32.8/32' WHERE id='self'", &err) == 0);
+    sbj *base = sbj_parse_cstr("{\"endpoints\":[{\"type\":\"tailscale\",\"tag\":\"sb-easy-tailscale\"}],"
+        "\"outbounds\":[{\"tag\":\"sb-easy-network\"}],\"route\":{\"rules\":[]}}");
+    int64_t version = sb_config_sync_source_version(db, &err);
+    sbj *state = sb_config_sync_get(db, "self", base, base, version, &err);
+    REQUIRE(state); sbj_free(state);
+    sbj *patch = sbj_parse_cstr("{\"endpoints\":[{\"type\":\"wireguard\",\"tag\":\"sb-easy-network group\","
+        "\"address\":[\"10.59.32.8/32\"]}],\"route\":{\"rules\":["
+        "{\"outbound\":\"sb-easy-network group\",\"ip_cidr\":[\"10.59.32.0/24\"]},"
+        "{\"outbound\":\"sb-easy-network\",\"ip_cidr\":[\"10.22.0.0/16\"]}]}}");
+    sbj *settings = sbj_object();
+    state = sb_config_sync_put(db, "self", base, version, version, 0, patch, settings, &err);
+    REQUIRE(state);
+    CHECK(!sbj_has(sbj_get(state, "patch"), "endpoints"));
+    const sbj *config = sbj_get(state, "config");
+    CHECK(sbj_equal(sbj_get(config, "endpoints"), sbj_get(base, "endpoints")));
+    const sbj *rules = sbj_get(sbj_get(config, "route"), "rules");
+    CHECK_EQ_INT(sbj_arr_len(rules), 1);
+    CHECK_STR(sbj_get_str(sbj_arr_at(rules, 0), "outbound", ""), "sb-easy-network");
+    sbj_free(state); sbj_free(patch); sbj_free(settings); sbj_free(base); sb_test_server_stop(&t);
+}
+
 TEST(shared_default_keeps_tailscale_identity_per_device_without_wireguard_provision) {
     sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0); sb_err err = {0};
     sb_host host, created; sb_host_init(&host); sb_host_init(&created);

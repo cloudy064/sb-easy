@@ -924,10 +924,6 @@ TEST(options_defaults_and_copy) {
     CHECK_STR(o.singbox_binary, "sing-box");
     CHECK_EQ_INT(o.self_singbox_interval_seconds, 10);
     CHECK(o.singbox_validate_config);
-    CHECK(!o.wireguard_enabled);
-    CHECK_EQ_INT(o.wireguard_port, 51820);
-    CHECK_STR(o.wireguard_address, "10.59.32.1/24");
-    CHECK_EQ_INT(o.wireguard_mtu, 1420);
     CHECK_STR(o.static_directory, "frontend/dist");
     CHECK_STR(o.log_level, "info");
     sb_http_server_options copy;
@@ -935,7 +931,6 @@ TEST(options_defaults_and_copy) {
     sb_http_server_options_copy(&copy, &o);
     sb_http_server_options_free(&o);
     CHECK_STR(copy.cors_origins, "https://x");
-    CHECK_STR(copy.wireguard_config_directory, "/etc/wireguard");
     sb_http_server_options_free(&copy);
 }
 

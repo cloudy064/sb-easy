@@ -1,0 +1,26 @@
+[Unit]
+Description=sb-easy Lite local proxy
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=sb-easy-lite
+StateDirectory=sb-easy-lite
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/sb-easy-lite/bin/sb-easy-lite run --state /var/lib/sb-easy-lite
+ExecReload=/opt/sb-easy-lite/bin/sb-easy-lite refresh --state /var/lib/sb-easy-lite
+KillMode=mixed
+TimeoutStopSec=40s
+Restart=on-failure
+RestartPreventExitStatus=64
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

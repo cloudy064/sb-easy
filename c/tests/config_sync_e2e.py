@@ -22,8 +22,9 @@ def port():
 
 
 class Api:
-    def __init__(self, url):
+    def __init__(self, url, timeout=2):
         self.url = url
+        self.timeout = timeout
         self.token = None
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -37,7 +38,7 @@ class Api:
         req = urllib.request.Request(self.url + path, data=None if body is None else json.dumps(body).encode(),
                                      headers=headers, method=method)
         try:
-            response = self.opener.open(req, timeout=2)
+            response = self.opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:

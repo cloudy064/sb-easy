@@ -4,7 +4,7 @@
 
 总览页显示 VPN 开关、默认代理、实时流量与配置同步状态。点默认代理可以搜索和选择节点，节点名称旁会显示本地订阅来源。代理页可逐个调整服务分组。订阅、诊断和设置有独立入口。窄屏使用底部导航，宽度达到 720 dp 时改用侧栏。
 
-当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.7.1 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.4.0-preview.2) 提供五种测试签名 APK、对应源码和校验值。此版沿用 1.7.0 的测试证书，新增个人同步的 HTTP 登录确认。
+当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.8.0 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1) 沿用 1.7.1 的测试证书，提供六种 APK、对应源码和校验值。Android 8.0 及以上可选 NSH 版。Android 7.0 请选 `legacy-universal`，32 位 x86 设备也可选专用的 `x86` 包。
 
 与 Windows 互传订阅和固定域名组时，可以选择「跨端加密导出」，也可以在独立模式中使用[前台自动同步](#跨端自动同步)。Android 接收前请先断开 VPN，再解密、预览并确认新增。[查看传输步骤和限制](../docs/preferences-format.md#transfer-between-windows-and-android)。
 

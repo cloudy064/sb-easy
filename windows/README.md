@@ -136,7 +136,7 @@ The application version comes from `development.windows.version` in
 **0.12.0** with sing-box **1.14.3**. Unsigned development binaries report
 `0.12.0-dev`. The local page uses the version reported by its service.
 
-The [Windows 0.11.3 preview](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.11.3-preview.1)
+The [Windows 0.12.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1)
 provides unsigned MSI and portable ZIP packages. Exit the tray before upgrading
 an existing MSI installation. The upgrade restarts the service and can briefly
 interrupt active connections.

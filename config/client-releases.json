@@ -82,111 +82,120 @@
   },
   "previews": {
     "android": {
-      "version": "1.7.1",
-      "version_code": 35,
-      "tag": "v1.4.0-preview.2",
-      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/v1.4.0-preview.2",
-      "commit": "1ed4a1777c094b99f4c3fc7320745db611202f30",
-      "verified_at": "2026-12-12",
-      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.4.0-preview.2/sb-easy-v1.4.0-preview.2-source.tar.gz",
-      "source_sha256": "b91a04c1bd168985eaa2d2fd053a9003d9778ddd49a518e161964e90bdd1b49c",
-      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.4.0-preview.2/SHA256SUMS.txt",
-      "checksums_sha256": "d7fc9158444db930467f9cda193fa445aa9bf4e6f782a33013b6b2b53485c9f3",
+      "version": "1.8.0",
+      "version_code": 36,
+      "nsh_packages": true,
+      "tag": "v1.5.0-preview.1",
+      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1",
+      "commit": "6b35a9e2ca6e6ab7ec392e2ecc2aa8a4e5410d7b",
+      "verified_at": "2026-12-26",
+      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-v1.5.0-preview.1-source.tar.gz",
+      "source_sha256": "729e9572910655521f83754ad1d359b4fa71fc49d558d39a030b18ab24a439a4",
+      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/SHA256SUMS.txt",
+      "checksums_sha256": "d6aa03d1c138d499f5db6877141022948c37f6cb829337804e147de305ffde9c",
       "core_version": "1.14.3",
       "artifacts": [
         {
-          "name": "sb-easy-android-v1.7.1-arm64-v8a.apk",
+          "name": "sb-easy-android-v1.8.0-arm64-v8a.apk",
           "format": "apk",
           "architecture": "arm64-v8a",
-          "size": 44403786,
-          "sha256": "8dff735243865570779a460312b61110b47a64f39ce52b4b70830377a54eb27e",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.4.0-preview.2/sb-easy-android-v1.7.1-arm64-v8a.apk"
+          "size": 60976489,
+          "sha256": "eabd4d9e75e4939093802846db981cf74326e078b31279aa6cc863a31cc344ec",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-arm64-v8a.apk"
         },
         {
-          "name": "sb-easy-android-v1.7.1-armeabi-v7a.apk",
+          "name": "sb-easy-android-v1.8.0-armeabi-v7a.apk",
           "format": "apk",
           "architecture": "armeabi-v7a",
-          "size": 44281106,
-          "sha256": "ac939bfc8ddb7f3a5eccbbf38e51262800710002b2c739a7be7747a284983556",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.4.0-preview.2/sb-easy-android-v1.7.1-armeabi-v7a.apk"
+          "size": 58786371,
+          "sha256": "da735b842148040cb7f64aa9ae57d26984440b4f00a001662d2d38976ce8e81c",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-armeabi-v7a.apk"
         },
         {
-          "name": "sb-easy-android-v1.7.1-universal.apk",
+          "name": "sb-easy-android-v1.8.0-universal.apk",
           "format": "apk",
           "architecture": "universal",
-          "size": 140660779,
-          "sha256": "265c63a97ee7c59add7551f78d1d105c95b351fe3a8568cb1153d26ad219da40",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.4.0-preview.2/sb-easy-android-v1.7.1-universal.apk"
+          "size": 163410250,
+          "sha256": "ca9a55fcbd8bfde64c6743c2b1fbc8b206641b89a0caf3634d6ed927bb1b1cd7",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-universal.apk"
         },
         {
-          "name": "sb-easy-android-v1.7.1-x86.apk",
+          "name": "sb-easy-android-v1.8.0-x86.apk",
           "format": "apk",
           "architecture": "x86",
-          "size": 47571354,
-          "sha256": "0472414692c9178e1244062bd7e864d0f508170d9276dc4fc4a2287f97c7a5b3",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.4.0-preview.2/sb-easy-android-v1.7.1-x86.apk"
+          "size": 40501516,
+          "sha256": "9257ff922e0d87cddf1d2feaf87e5fe1ec83c8b01809ba153c78e51036337c41",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-x86.apk"
         },
         {
-          "name": "sb-easy-android-v1.7.1-x86_64.apk",
+          "name": "sb-easy-android-v1.8.0-x86_64.apk",
           "format": "apk",
           "architecture": "x86_64",
-          "size": 46735488,
-          "sha256": "e5011acab82d6acd3c8744249e0b39b2ac0b24a5acebf016e116977c45772c7e",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.4.0-preview.2/sb-easy-android-v1.7.1-x86_64.apk"
+          "size": 64492320,
+          "sha256": "cfd672aa6a4d75c1222acf35296be99c49b7267a5aa5ebb3a1a15f9aa8d2a8fc",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-x86_64.apk"
+        },
+        {
+          "name": "sb-easy-android-v1.8.0-legacy-universal.apk",
+          "format": "apk",
+          "architecture": "legacy-universal",
+          "size": 124971277,
+          "sha256": "0f699727592e3db04a1f03d8f795cc179cd235fc81cffb529b94a1940b3ff5a1",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-legacy-universal.apk"
         }
       ],
       "channel": "test-signed"
     },
     "linux": {
-      "version": "0.1.1",
-      "tag": "v1.1.0-preview.2",
-      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.2",
-      "commit": "757fcc4abf45822698fd5c2b2f7ef4b797372064",
-      "verified_at": "2026-12-12",
-      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.1.0-preview.2/sb-easy-v1.1.0-preview.2-source.tar.gz",
-      "source_sha256": "fb00b832bed51e1d533a8c44b55adfc3b827b7e208e2f1a46a8e57c18137b5bc",
-      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.1.0-preview.2/SHA256SUMS.txt",
-      "checksums_sha256": "50ad26bad2edd1a99bd6e34c5fe3614f9be992354865144a8d80bc17b0126622",
+      "version": "0.2.0",
+      "tag": "v1.5.0-preview.1",
+      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1",
+      "commit": "6b35a9e2ca6e6ab7ec392e2ecc2aa8a4e5410d7b",
+      "verified_at": "2026-12-26",
+      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-v1.5.0-preview.1-source.tar.gz",
+      "source_sha256": "729e9572910655521f83754ad1d359b4fa71fc49d558d39a030b18ab24a439a4",
+      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/SHA256SUMS.txt",
+      "checksums_sha256": "d6aa03d1c138d499f5db6877141022948c37f6cb829337804e147de305ffde9c",
       "core_version": "1.14.3",
       "artifacts": [
         {
-          "name": "sb-easy-desktop_0.1.1_amd64.deb",
+          "name": "sb-easy-desktop_0.2.0_amd64.deb",
           "format": "deb",
           "architecture": "amd64",
-          "size": 33669000,
-          "sha256": "f96b05fd1212c64de1d335443e169561f5bbb30c58ce48543c8a63a457286291",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.1.0-preview.2/sb-easy-desktop_0.1.1_amd64.deb"
+          "size": 33691406,
+          "sha256": "de9d2a3858ad84e2438db60e5c0c4a294fa1bca6aa301601c67193afa8bed50a",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-desktop_0.2.0_amd64.deb"
         }
       ],
       "channel": "unsigned-preview"
     },
     "windows": {
-      "version": "0.11.3",
-      "tag": "windows-v0.11.3-preview.1",
-      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.11.3-preview.1",
-      "commit": "38dfcd0b8a8af045edd1530e4147af2edfa4f1e7",
-      "verified_at": "2026-12-12",
-      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.3-preview.1/sb-easy-windows-v0.11.3-preview.1-source.tar.gz",
-      "source_sha256": "ca34cb7e1500e2db490ff87a189b0a33768c3356e20778c53c3a534ea8a0c050",
-      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.3-preview.1/SHA256SUMS.txt",
-      "checksums_sha256": "8d81734621a41952bf39fd6602d11598d19bf414f0434b3e20bace28cbe12630",
+      "version": "0.12.0",
+      "tag": "v1.5.0-preview.1",
+      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1",
+      "commit": "6b35a9e2ca6e6ab7ec392e2ecc2aa8a4e5410d7b",
+      "verified_at": "2026-12-26",
+      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-v1.5.0-preview.1-source.tar.gz",
+      "source_sha256": "729e9572910655521f83754ad1d359b4fa71fc49d558d39a030b18ab24a439a4",
+      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/SHA256SUMS.txt",
+      "checksums_sha256": "d6aa03d1c138d499f5db6877141022948c37f6cb829337804e147de305ffde9c",
       "core_version": "1.14.3",
       "artifacts": [
         {
-          "name": "sb-easy-0.11.3-windows-x64.msi",
+          "name": "sb-easy-0.12.0-windows-x64.msi",
           "format": "msi",
           "architecture": "x64",
-          "size": 25145344,
-          "sha256": "5cd1ea78b2a2b244b0dc5cecbeab58ff23becef87b7253e46caf6505419ae868",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.3-preview.1/sb-easy-0.11.3-windows-x64.msi"
+          "size": 28098560,
+          "sha256": "5671f15be7d772547d000b88d002585eb5452380d25f0cd1fad26b2fc621e655",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-0.12.0-windows-x64.msi"
         },
         {
-          "name": "sb-easy-0.11.3-windows-x64-portable.zip",
+          "name": "sb-easy-0.12.0-windows-x64-portable.zip",
           "format": "zip",
           "architecture": "x64",
-          "size": 33807014,
-          "sha256": "479356462bde076e2ea8a2f4f62fb4194f7154772d768dda4743da6478d3479b",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/windows-v0.11.3-preview.1/sb-easy-0.11.3-windows-x64-portable.zip"
+          "size": 37151616,
+          "sha256": "a3408a90064b42472b54f31f13b931ae06edeee808b087acdf1edfce065bdd85",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-0.12.0-windows-x64-portable.zip"
         }
       ],
       "channel": "unsigned-preview"

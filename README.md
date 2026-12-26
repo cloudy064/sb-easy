@@ -26,17 +26,17 @@ diagnostics, see [local runtime notes](docs/local-runtime.md).
 The server, Linux agent and Windows native application use C11. The retired
 Rust and C++ implementations remain available in Git history.
 
-The development versions are C server and Agent **1.4.0**, Android **1.7.1 (35)**,
-Windows **0.11.3**, Linux Desktop **0.1.1**, and macOS/iOS/tvOS **0.1.0 (1)**,
+The development versions are C server and Agent **1.5.0**, Android **1.8.0 (36)**,
+Windows **0.12.0**, Linux Desktop **0.2.0**, and macOS/iOS/tvOS **0.2.0 (2)**,
 using sing-box **1.14.3**. See the [device guide](docs/device-tools.md)
 and [configuration rollout and recovery guide](docs/config-sync.md).
 
 The manual download page offers separate regular and preview channels.
 [Android 1.4.1](https://github.com/cloudy064/sb-easy/releases/tag/android-v1.4.1)
-uses a test certificate. The verified previews include
-[Windows 0.11.3](https://github.com/cloudy064/sb-easy/releases/tag/windows-v0.11.3-preview.1),
-[Android 1.7.1](https://github.com/cloudy064/sb-easy/releases/tag/v1.4.0-preview.2)
-and [Linux 0.1.1](https://github.com/cloudy064/sb-easy/releases/tag/v1.1.0-preview.2).
+uses a test certificate. The verified [1.5.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1)
+includes Windows 0.12.0, Android 1.8.0 and Linux Desktop 0.2.0.
+Android preview APKs are test-signed. Choose the NSH builds for Android 8+
+or the native compatibility builds for Android 7 and 32-bit x86.
 Windows and Linux preview packages are unsigned. Apple clients are source only.
 [Refresh the verified download list](docs/client-releases.md) after publishing.
 

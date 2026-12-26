@@ -1,20 +1,31 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useDirectory } from '../useDirectory'
+import CompactRouting from './CompactRouting.vue'
+import type { RoutingNode } from '../lib/nodeChoices'
 import AppIcon from './AppIcon.vue'
 import NodePicker from './NodePicker.vue'
 import type { RoutingGroup } from '../lib/protocol'
-const props = defineProps<{ groups: RoutingGroup[]; nodes: { tag: string; type: string; label?: string; source?: string }[]; disabled: boolean; pending: string; live: boolean }>()
+const props = defineProps<{ groups: RoutingGroup[]; nodes: RoutingNode[]; disabled: boolean; pending: string; live: boolean }>()
 const emit = defineEmits<{ select: [group: string, mode: 'node' | 'server' | 'default', node?: string] }>()
 const ordered = computed(() => [...props.groups].sort((a, b) => Number(b.id === 'default') - Number(a.id === 'default')))
 const defaultExit = computed(() => props.groups.find(g => g.id === 'default')?.outbound)
+const { available, compact, failed, toggle, fallback } = useDirectory()
 </script>
 <template>
   <section class="routing-home" aria-labelledby="routing-title">
     <div class="section-heading">
       <h2 id="routing-title">服务分流</h2>
       <p class="routing-subtitle">{{ live ? '切换出口后，新连接立即生效' : '切换出口后，下次连接生效' }} · 选择会保存在本机</p>
+      <button v-if="available" class="secondary-button" :aria-pressed="compact" @click="toggle">
+        {{ compact ? '返回标准列表' : 'NSH 紧凑视图' }}
+      </button>
     </div>
-    <div class="routing-home-grid">
+    <p v-if="failed" class="input-hint" role="status">紧凑视图加载失败，已恢复标准列表。</p>
+    <CompactRouting v-if="compact" :groups="ordered" :nodes="nodes" :disabled="disabled || !!pending"
+      :default-exit="defaultExit" @fallback="fallback"
+      @select="(group, mode, node) => emit('select', group, mode, node)" />
+    <div v-else class="routing-home-grid">
       <article v-for="group in ordered" :key="group.id" class="panel routing-home-card" :class="{ 'routing-default': group.id === 'default' }" :aria-busy="pending === group.id">
         <div class="routing-card-heading">
           <span class="routing-monogram" aria-hidden="true">

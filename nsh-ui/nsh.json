@@ -1,0 +1,7 @@
+{
+  "id": "io.github.cloudy064.sbeasy.directory",
+  "name": "SBEasyDirectory",
+  "version": "1.0.0",
+  "build": 1,
+  "capabilities": { "host": ["select"] }
+}

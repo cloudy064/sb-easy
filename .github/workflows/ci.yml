@@ -64,6 +64,8 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: windows/ui/package-lock.json
+      - name: Build Native Shell assets
+        run: python scripts/build-nsh.py web
       - name: Build web assets, native service and tray; run tests
         shell: pwsh
         run: ./windows/scripts/build.ps1
@@ -165,6 +167,8 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Build and test Native Shell
+        run: python3 ../scripts/build-nsh.py web test
       - run: npm ci
       - name: Type-check
         run: npx vue-tsc --noEmit

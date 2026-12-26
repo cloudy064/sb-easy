@@ -1,10 +1,10 @@
 name: Apple native clients
 on:
   pull_request:
-    paths: ['apple/**', 'c/src/proxy_parser.c', 'c/src/json.c', 'c/src/types.c', 'c/include/**', 'config/runtime-versions.json', 'config/client-releases.json', '.github/workflows/apple.yml']
+    paths: ['apple/**', 'nsh-ui/**', 'scripts/build-nsh.py', 'c/src/proxy_parser.c', 'c/src/json.c', 'c/src/types.c', 'c/include/**', 'config/runtime-versions.json', 'config/client-releases.json', '.github/workflows/apple.yml']
   push:
     branches: [master]
-    paths: ['apple/**', 'c/src/proxy_parser.c', 'c/src/json.c', 'c/src/types.c', 'c/include/**', 'config/runtime-versions.json', 'config/client-releases.json', '.github/workflows/apple.yml']
+    paths: ['apple/**', 'nsh-ui/**', 'scripts/build-nsh.py', 'c/src/proxy_parser.c', 'c/src/json.c', 'c/src/types.c', 'c/include/**', 'config/runtime-versions.json', 'config/client-releases.json', '.github/workflows/apple.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,6 +45,11 @@ jobs:
         run: xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-tvOS -destination 'generic/platform=tvOS Simulator' -derivedDataPath apple/DerivedData build CODE_SIGNING_ALLOWED=NO
       - name: macOS App Store app and packet tunnel
         run: xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-macOS -destination 'platform=macOS' -derivedDataPath apple/DerivedData build CODE_SIGNING_ALLOWED=NO
+      - name: Verify the iOS Native Shell build on the simulator SDK
+        run: |
+          python3 scripts/build-nsh.py ios
+          xcodegen generate --spec apple/project-nsh.yml
+          xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-iOS -destination 'generic/platform=iOS Simulator' -derivedDataPath apple/DerivedDataNSH build CODE_SIGNING_ALLOWED=NO
       - uses: actions/upload-artifact@v4
         if: always()
         with:

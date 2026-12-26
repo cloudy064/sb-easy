@@ -45,6 +45,27 @@ object SubscriptionParser {
     const val MAX_NODES = 512
     private val protocols = setOf("shadowsocks", "vmess", "vless", "trojan", "hysteria2", "tuic", "http", "socks")
     private val infrastructure = setOf("direct", "block", "dns", "selector", "urltest")
+    private val forbiddenOptions = listOf(
+        "plugin", "plugin_opts", "detour", "bind_interface", "routing_mark", "certificate_path", "key_path", "domain_resolver"
+    )
+
+    private class ImportNames {
+        private val used = hashSetOf<String>()
+        private val nextSuffix = hashMapOf<String, Int>()
+
+        fun allocate(original: String): String {
+            if (used.add(original)) return original
+            // Labels truncated to the same prefix also share a suffix sequence.
+            val prefix = original.take(56)
+            var suffix = nextSuffix[prefix] ?: 2
+            var candidate: String
+            do {
+                candidate = "${prefix} (${suffix++})"
+            } while (!used.add(candidate))
+            nextSuffix[prefix] = suffix
+            return candidate
+        }
+    }
 
     fun parse(body: String): SubscriptionImport {
         require(body.isNotBlank() && body.toByteArray().size <= MAX_BYTES) { "订阅为空或超过 1 MB" }
@@ -57,7 +78,8 @@ object SubscriptionParser {
                 content.startsWith('{') || content.startsWith('[') -> {
                     val array = if (content.startsWith('[')) JSONArray(content) else JSONObject(content).optJSONArray("outbounds") ?: error("missing outbounds")
                     rows = (0 until array.length()).map { array.get(it) }
-                    convert = { JSONObject((it as JSONObject).toString()) }
+                    // The parse owns this fresh tree. Only the tag is rewritten.
+                    convert = { it as JSONObject }
                     format = "sing-box JSON"
                 }
                 Regex("(?m)^\\s*proxies\\s*:").containsMatchIn(content) -> {
@@ -81,7 +103,7 @@ object SubscriptionParser {
         }
         require(rows.isNotEmpty() && rows.size <= MAX_NODES + 64) { "订阅须包含 1–$MAX_NODES 个代理节点" }
         val issues = mutableListOf<SubscriptionIssue>()
-        val names = mutableSetOf<String>()
+        val names = ImportNames()
         val nodes = rows.mapIndexedNotNull { index, row ->
             try {
                 val node = convert(row)
@@ -90,10 +112,7 @@ object SubscriptionParser {
                 } else {
                     validate(node)
                     val original = node.optString("tag").ifBlank { "节点 ${index + 1}" }.take(64)
-                    var tag = original
-                    var suffix = 2
-                    while (!names.add(tag)) tag = "${original.take(56)} (${suffix++})"
-                    node.put("tag", tag)
+                    node.put("tag", names.allocate(original))
                 }
             } catch (error: ImportError) {
                 issues.add(SubscriptionIssue(index + 1, error.message.orEmpty())); null
@@ -211,14 +230,14 @@ object SubscriptionParser {
         supported(n.optString("server").isNotBlank() && !n.getString("server").any { it.isWhitespace() || it == '/' }, "缺少或无效的服务器地址")
         supported(n.optInt("server_port") in 1..65535, "端口须为 1–65535")
         supported(!n.optString("tag").any { it.code < 32 }, "节点名称含控制字符")
-        listOf("plugin", "plugin_opts", "detour", "bind_interface", "routing_mark", "certificate_path", "key_path", "domain_resolver").forEach {
+        forbiddenOptions.forEach {
             supported(!n.has(it), "不支持文件、接口绑定或跨节点引用")
         }
         fun inspect(value: Any?, depth: Int = 0) {
             supported(depth < 20, "节点参数嵌套过深")
             when (value) {
                 is JSONObject -> value.keys().forEach { key ->
-                    supported(!key.endsWith("_path") && key !in setOf("ech", "private_key_path"), "不支持引用本机文件或 ECH 配置")
+                    supported(!key.endsWith("_path") && key != "ech", "不支持引用本机文件或 ECH 配置")
                     inspect(value.get(key), depth + 1)
                 }
                 is JSONArray -> (0 until value.length()).forEach { inspect(value.get(it), depth + 1) }

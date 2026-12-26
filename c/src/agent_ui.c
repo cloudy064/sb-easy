@@ -152,6 +152,7 @@ typedef struct {
     const char *content_type; /* NULL -> no Content-Type header */
     const char *cache_control; /* non-NULL -> secure_response() headers */
     char *set_cookie;          /* full cookie value, or NULL */
+    bool nsh_frame;            /* only the embedded directory may run WebAssembly */
 } response;
 
 static void response_json(response *resp, int status, sbj *body) {
@@ -207,9 +208,15 @@ static void send_response(struct mg_connection *conn, const response *resp, bool
     if (resp->cache_control) {
         sb_buf_printf(&head_buf, "Cache-Control: %s\r\n", resp->cache_control);
         sb_buf_puts(&head_buf, "X-Content-Type-Options: nosniff\r\n"
-                               "X-Frame-Options: DENY\r\n"
-                               "Referrer-Policy: no-referrer\r\n"
-                               "Content-Security-Policy: " CONTENT_SECURITY_POLICY "\r\n");
+                               "Referrer-Policy: no-referrer\r\n");
+        if (resp->nsh_frame) {
+            sb_buf_puts(&head_buf, "X-Frame-Options: SAMEORIGIN\r\n"
+                                   "Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+                                   "img-src 'self' blob: data:; frame-ancestors 'self'; base-uri 'none'\r\n");
+        } else {
+            sb_buf_puts(&head_buf, "X-Frame-Options: DENY\r\n"
+                                   "Content-Security-Policy: " CONTENT_SECURITY_POLICY "\r\n");
+        }
     }
     if (resp->set_cookie) sb_buf_printf(&head_buf, "Set-Cookie: %s\r\n", resp->set_cookie);
     sb_buf_puts(&head_buf, "Connection: close\r\n\r\n");
@@ -709,6 +716,15 @@ static void route_regex(sb_agent_ui *ui, const request *req, int method, respons
             return;
         }
         response_not_found_page(resp);
+        return;
+    }
+    if (method == M_GET && sb_starts_with(req->path, "/nsh/") &&
+        dot_star(req->path + 5, req->path_len - 5)) {
+        const char *file = req->path + 5;
+        bool hashed = sb_starts_with(file, "nsh.") || sb_starts_with(file, "browser.") ||
+                      sb_starts_with(file, "app.") || sb_starts_with(file, "facades/");
+        static_file_response(ui, resp, req->path + 1, req->path_len - 1, hashed);
+        resp->nsh_frame = resp->status == 200 && strcmp(file, "frame.html") == 0;
         return;
     }
     /* ^/assets/(.*)$ GET/HEAD */

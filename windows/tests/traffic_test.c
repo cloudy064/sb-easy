@@ -32,6 +32,20 @@ int main(void) {
     sbw_traffic_new_core(restored);
     s = sample(5, 6, "new", "C:\\Apps\\other.exe"); sbw_traffic_record(restored, s, 20); sbj_free(s);
     result = sbw_traffic_snapshot(restored); CHECK(sbj_get_int(result, "upload", 0) == 40); sbj_free(result);
+    /* Restore may replace row zero while its original connection remains live. */
+    result = sbw_traffic_snapshot(restored);
+    sbj *replaced = sbj_arr_at(sbj_get(result, "rows"), 0);
+    sbj_set_str(replaced, "app", "replaced.exe");
+    CHECK(sbw_traffic_restore(t, result));
+    sbj_free(result);
+    s = sample(150, 300, "one", ""); sbw_traffic_record(t, s, 10); sbj_free(s);
+    result = sbw_traffic_snapshot(t);
+    const sbj *rows = sbj_get(result, "rows");
+    CHECK(sbj_arr_len(rows) == 3);
+    CHECK(sbj_get_int(sbj_arr_at(rows, 0), "upload", 0) == 10);
+    CHECK(sbj_string_is(sbj_get(sbj_arr_at(rows, 2), "app"), "codex.exe"));
+    CHECK(sbj_get_int(sbj_arr_at(rows, 2), "upload", 0) == 20);
+    sbj_free(result);
     sbj *bad = sbj_object(); sbj_set_int(bad, "version", 99);
     CHECK(!sbw_traffic_restore(restored, bad)); sbj_free(bad);
     sbw_traffic_free(restored); sbw_traffic_free(t);

@@ -92,6 +92,7 @@ static void remove_file(const wchar_t *root, const wchar_t *name) {
 int main(void) {
     WSADATA data;
     assert(!WSAStartup(MAKEWORD(2, 2), &data));
+    wchar_t nsh[MAX_PATH];
     wchar_t temporary[MAX_PATH], root[MAX_PATH], assets[MAX_PATH], extension_dir[MAX_PATH], plugin[MAX_PATH];
     assert(GetTempPathW(MAX_PATH, temporary));
     assert(GetTempFileNameW(temporary, L"sbw", 0, root));
@@ -99,6 +100,11 @@ int main(void) {
     assert(CreateDirectoryW(root, NULL));
     assert(swprintf(assets, MAX_PATH, L"%ls\\assets", root) > 0);
     assert(CreateDirectoryW(assets, NULL));
+    assert(swprintf(nsh, MAX_PATH, L"%ls\\nsh", root) > 0);
+    assert(CreateDirectoryW(nsh, NULL));
+    write_file(nsh, L"frame.html", "<!doctype html><title>NSH</title>");
+    write_file(nsh, L"engine.wasm", "wasm");
+    write_file(nsh, L"other.html", "must not be served");
     assert(swprintf(extension_dir, MAX_PATH, L"%ls\\extensions", root) > 0);
     assert(CreateDirectoryW(extension_dir, NULL));
     assert(swprintf(plugin, MAX_PATH, L"%ls\\test-plugin", extension_dir) > 0);
@@ -123,6 +129,7 @@ int main(void) {
     status_is(response, 200);
     assert(strstr(response, "Local UI"));
     assert(strstr(response, "frame-ancestors 'none'"));
+    assert(!strstr(response, "wasm-unsafe-eval"));
     assert(strstr(response, "Cache-Control: no-store"));
     assert(strstr(response, "X-Content-Type-Options: nosniff"));
     assert(strstr(response, "Referrer-Policy: no-referrer"));
@@ -145,7 +152,22 @@ int main(void) {
     assert(!strstr(response, "X-Frame-Options: DENY"));
     free(response);
 
-    const char *bad_paths[] = {"/private.json", "/assets/app.js.map", "/../index.html", "/assets/../index.html",
+    snprintf(wire, sizeof(wire), "GET /nsh/frame.html HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n", (unsigned)port);
+    response = request(port, wire);
+    status_is(response, 200);
+    assert(strstr(response, "script-src 'self' 'wasm-unsafe-eval'"));
+    assert(strstr(response, "frame-ancestors 'self'"));
+    assert(!strstr(response, "X-Frame-Options: DENY"));
+    free(response);
+    snprintf(wire, sizeof(wire), "GET /nsh/engine.wasm HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n", (unsigned)port);
+    response = request(port, wire);
+    status_is(response, 200);
+    assert(strstr(response, "Content-Type: application/wasm"));
+    assert(!strstr(response, "Access-Control-Allow-Origin"));
+    free(response);
+    snprintf(wire, sizeof(wire), "GET /nsh/engine.wasm HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: null\r\n\r\n", (unsigned)port);
+    response = request(port, wire); status_is(response, 403); free(response);
+    const char *bad_paths[] = {"/nsh/other.html", "/nsh/../assets/app.js", "/private.json", "/assets/app.js.map", "/../index.html", "/assets/../index.html",
         "/assets/%2e%2e/index.html", "/assets/..\\index.html", "/assets/app.js:secret", "/extensions/test-plugin/private.json"};
     for (size_t i = 0; i < sizeof(bad_paths) / sizeof(bad_paths[0]); ++i) {
         snprintf(wire, sizeof(wire), "GET %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n", bad_paths[i], (unsigned)port);
@@ -226,6 +248,10 @@ int main(void) {
     remove_file(plugin, L"view.js");
     assert(RemoveDirectoryW(plugin));
     assert(RemoveDirectoryW(extension_dir));
+    remove_file(nsh, L"frame.html");
+    remove_file(nsh, L"engine.wasm");
+    remove_file(nsh, L"other.html");
+    assert(RemoveDirectoryW(nsh));
     assert(RemoveDirectoryW(assets));
     assert(RemoveDirectoryW(root));
     WSACleanup();

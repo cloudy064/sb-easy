@@ -11,14 +11,28 @@ val clientManifest = JsonSlurper().parseText(providers.fileContents(
     rootProject.layout.projectDirectory.file("../config/client-releases.json")
 ).asText.get()) as Map<*, *>
 val androidVersion = (clientManifest["development"] as Map<*, *>)["android"] as Map<*, *>
+// The release AAR only supports Android 8+ and three ABIs. Keep the existing
+// Android 7 and x86 builds available without requiring the optional SDK.
+val withNsh = providers.gradleProperty("sbNsh").orNull?.toBooleanStrict() ?: false
+val nshDir = rootProject.file(".nsh")
+if (withNsh) {
+    require(listOf("nsh.aar", "assets/nsh/bundle.nshc", "assets/nsh/capabilities.json").all {
+        nshDir.resolve(it).length() > 0
+    }) {
+        "Run python3 scripts/build-nsh.py android from the repository root before building with -PsbNsh=true"
+    }
+}
 
 android {
     namespace = "io.sbeasy.android"
     compileSdk = 36
+    // Match the libbox toolchain. The NDK removes the SDK's native debug
+    // symbols during packaging while the original AAR retains them.
+    if (withNsh) ndkVersion = "28.0.13004108"
 
     defaultConfig {
         applicationId = "io.sbeasy.android"
-        minSdk = 24
+        minSdk = if (withNsh) 26 else 24
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = (androidVersion["version_code"] as Number).toInt()
@@ -37,6 +51,11 @@ android {
     }
 
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/runtime-provenance").get().asFile)
+    sourceSets.getByName("main").java.srcDir(if (withNsh) "src/nsh/java" else "src/compose/java")
+    if (withNsh) {
+        sourceSets.getByName("main").assets.srcDir(nshDir.resolve("assets"))
+        sourceSets.getByName("androidTest").java.srcDir("src/nshAndroidTest/java")
+    }
 
     buildTypes {
         release {
@@ -57,13 +76,15 @@ android {
     packaging {
         jniLibs.useLegacyPackaging = true
         jniLibs.keepDebugSymbols += "**/libbox.so"
+        if (withNsh) jniLibs.excludes += "**/x86/*.so"
     }
 
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            if (!withNsh) include("x86")
             isUniversalApk = true
         }
     }
@@ -72,6 +93,7 @@ android {
 apply(from = rootProject.file("signing.gradle"))
 
 dependencies {
+    if (withNsh) implementation(files(nshDir.resolve("nsh.aar")))
     implementation(project(":core"))
     implementation(project(":libbox-bridge"))
 

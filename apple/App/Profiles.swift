@@ -6,6 +6,9 @@ struct Profiles: View {
     let add: () -> Void
     @State private var editing: Profile?
     @State private var removing: Profile?
+    #if os(iOS) && SB_NSH
+    @State private var choosing = false
+    #endif
 
     var body: some View {
         HStack {
@@ -44,6 +47,15 @@ struct Profiles: View {
 
     private var profileList: some View {
         VStack(alignment: .leading, spacing: 12) {
+            #if os(iOS) && SB_NSH
+            if model.state.profiles.count > 1 {
+                Button("搜索并切换配置") { choosing = true }
+                    .disabled(model.active || model.busy)
+                    .sheet(isPresented: $choosing) {
+                        DirectorySheet(model: model, source: .profiles) { choosing = false }
+                    }
+            }
+            #endif
             ForEach(model.state.profiles) { profile in
                 let current = profile.id == model.state.selectedID
                 ChoiceRow(title: profile.name, detail: profile.modeTitle, selected: current,

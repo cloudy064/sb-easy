@@ -5,11 +5,21 @@ ARG GO_IMAGE=golang:1.26-bookworm
 ARG NODE_IMAGE=node:20-alpine
 ARG RUNTIME_IMAGE=debian:bookworm-slim
 
+ARG NSH_IMAGE=python:3.13-slim-trixie
+FROM --platform=$BUILDPLATFORM ${NSH_IMAGE} AS nsh-builder
+WORKDIR /src
+COPY scripts/build-nsh.py scripts/
+COPY nsh-ui/ nsh-ui/
+RUN --mount=type=cache,target=/src/build/nsh,sharing=locked \
+    --mount=type=cache,target=/root/.cache/nsh,sharing=locked \
+    python3 scripts/build-nsh.py web test
+
 FROM ${NODE_IMAGE} AS agent-ui-builder
 WORKDIR /src/agent-ui
 COPY agent-ui/package.json agent-ui/package-lock.json ./
 RUN npm ci
 COPY agent-ui/ ./
+COPY --from=nsh-builder /src/agent-ui/public/nsh ./public/nsh
 RUN npm run check && npm run build
 
 FROM ${GO_IMAGE} AS singbox-bridge-builder

@@ -17,6 +17,7 @@ typedef struct {
         *system_proxy, *refresh_interval;
     GtkWidget *probe_url, *probe_result, *offline_node, *storage, *retry;
     GtkListStore* connections;
+    GHashTable* node_names;
     sbl_controller* controller;
     sbj* view;
     char *profiles_hash, *groups_hash, *data_dir, *runtime_dir, *pending_uri;
@@ -521,13 +522,8 @@ static const char* friendly(app* a, const char* tag) {
         return "直接连接";
     if (!strcmp(tag, "GLOBAL"))
         return "全局策略";
-    const sbj* nodes = sbj_get(profile(a), "nodes");
-    for (size_t i = 0; i < sbj_arr_len(nodes); ++i) {
-        const sbj* node = sbj_arr_at(nodes, i);
-        if (sbj_string_is(sbj_get(node, "tag"), tag))
-            return sbj_get_str(node, "name", tag);
-    }
-    return tag;
+    const char* name = a->node_names ? g_hash_table_lookup(a->node_names, tag) : NULL;
+    return name ? name : tag;
 }
 static char* friendly_chain(app* a, const sbj* chain) {
     GString* out = g_string_new(NULL);
@@ -785,11 +781,24 @@ static void render(app* a) {
         }
         gtk_combo_box_set_active_id(GTK_COMBO_BOX(a->profiles),
                                     sbj_get_str(a->view, "selected_id", ""));
+        /* Status events replace the view even if the profile is unchanged.
+         * Keep independent strings and preserve the first matching tag. */
+        g_clear_pointer(&a->node_names, g_hash_table_unref);
+        a->node_names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+        const sbj* nodes = sbj_get(p, "nodes");
+        for (size_t i = 0; i < sbj_arr_len(nodes); ++i) {
+            const sbj* node = sbj_arr_at(nodes, i);
+            const char* tag = sbj_get_str(node, "tag", NULL);
+            if (tag && !g_hash_table_contains(a->node_names, tag))
+                g_hash_table_insert(a->node_names, g_strdup(tag),
+                                    g_strdup(sbj_get_str(node, "name", tag)));
+        }
+        free(a->groups_hash);
+        a->groups_hash = NULL;
         render_subscriptions(a, p);
         render_rules(a, p, "local_groups", a->domains);
         render_rules(a, p, "process_rules", a->processes);
         gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(a->offline_node));
-        const sbj* nodes = sbj_get(p, "nodes");
         for (size_t i = 0; i < sbj_arr_len(nodes); ++i) {
             const sbj* node = sbj_arr_at(nodes, i);
             if (!sbj_string_is(sbj_get(node, "type"), "direct"))
@@ -1445,6 +1454,7 @@ int main(int argc, char** argv) {
         g_object_unref(a.connections);
     g_object_unref(a.application);
     sbj_free(a.view);
+    g_clear_pointer(&a.node_names, g_hash_table_unref);
     free(a.profiles_hash);
     free(a.groups_hash);
     free(a.data_dir);

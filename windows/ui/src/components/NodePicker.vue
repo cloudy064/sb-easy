@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
+import { choiceKey, nodeChoices, type Choice, type RoutingNode } from '../lib/nodeChoices'
 
-type Choice = { key: string; tag: string; label?: string; type: string; mode: 'node' | 'server' | 'default' }
-const props = defineProps<{ id: string; current?: string; mode: 'node' | 'server' | 'default' | 'automatic'; server: string; defaultExit?: string; allowDefault: boolean; allowServer?: boolean; editable: boolean; disabled?: boolean; loading?: boolean; nodes: { tag: string; type: string; label?: string; source?: string }[] }>()
+const props = defineProps<{ id: string; current?: string; mode: 'node' | 'server' | 'default' | 'automatic'; server: string; defaultExit?: string; allowDefault: boolean; allowServer?: boolean; editable: boolean; disabled?: boolean; loading?: boolean; nodes: RoutingNode[] }>()
 const emit = defineEmits<{ select: [mode: 'node' | 'server' | 'default', node?: string] }>()
 const trigger = ref<HTMLButtonElement>()
 const popup = ref<HTMLElement>()
@@ -13,13 +13,13 @@ const query = ref('')
 const active = ref(0)
 const position = ref({ left: '0px', top: '0px', width: '320px', maxHeight: '360px' })
 const sourceLabel = computed(() => props.mode === 'automatic' ? '自动候选组' : props.mode === 'server' ? '跟随服务器' : props.mode === 'default' ? '跟随默认代理' : '本机指定节点')
-const choices = computed<Choice[]>(() => [
-  ...(props.allowServer === false ? [] : [{ key: 'server', tag: '跟随服务器', type: props.server || '由服务器决定', mode: 'server' as const }]),
-  ...(props.editable && props.allowDefault ? [{ key: 'default', tag: '跟随默认代理', type: props.defaultExit || '与默认代理保持一致', mode: 'default' as const }] : []),
-  ...(props.editable ? props.nodes.map(n => ({ key: `node:${n.tag}`, tag: n.tag, label: n.label, type: `${n.type.toUpperCase()}${n.source ? ' · ' + n.source : ''}`, mode: 'node' as const })) : []),
-])
-const filtered = computed(() => choices.value.filter(n => `${n.tag} ${n.type}`.toLowerCase().includes(query.value.trim().toLowerCase())))
-function selected(choice: Choice) { return choice.mode === props.mode && (choice.mode !== 'node' || choice.tag === props.current) }
+const choices = computed(() => nodeChoices(props))
+const index = computed(() => choices.value.map(n => [n.tag, n.type, n.source].filter(Boolean).join(' ').toLowerCase()))
+const filtered = computed(() => {
+  const needle = query.value.trim().toLowerCase()
+  return needle ? choices.value.filter((_, i) => index.value[i].includes(needle)) : choices.value
+})
+function selected(choice: Choice) { return choice.key === choiceKey(props.mode, props.current) }
 const activeId = computed(() => filtered.value.length ? `${props.id}-option-${active.value}` : undefined)
 function place() {
   const r = trigger.value?.getBoundingClientRect()
@@ -77,7 +77,7 @@ onBeforeUnmount(cleanup)
       <div class="picker-list-heading"><span>可用出口</span><span>{{ filtered.length }} 个</span></div>
       <div :id="`${id}-list`" role="listbox" aria-label="本机出口节点" class="picker-options">
         <div v-for="(node, index) in filtered" :id="`${id}-option-${index}`" :key="node.key" role="option" :aria-selected="selected(node)" class="picker-option" :aria-disabled="disabled" :class="{ inherited: node.mode !== 'node', highlighted: index === active, selected: selected(node) }" @pointermove="active = index" @mousedown.prevent @click="choose(node)">
-          <span class="picker-option-copy"><strong>{{ node.label || node.tag }}</strong><small>{{ node.type }}<span v-if="node.mode === 'node' && node.tag === current" class="picker-current">当前出口</span></small></span><AppIcon v-if="selected(node)" name="check" />
+          <span class="picker-option-copy"><strong>{{ node.label || node.tag }}</strong><small>{{ node.type }}{{ node.source ? ' · ' + node.source : '' }}<span v-if="node.mode === 'node' && node.tag === current" class="picker-current">当前出口</span></small></span><AppIcon v-if="selected(node)" name="check" />
         </div>
         <div v-if="!filtered.length" class="picker-empty">没有匹配的节点<small>试试地区名称或协议</small></div>
       </div>

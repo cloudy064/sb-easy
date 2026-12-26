@@ -1,5 +1,6 @@
 /* Agent-side Clash API access (port of cpp/src/agent_clash.cpp). */
 #include "sb/agent_clash.h"
+#include "text_index.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -301,7 +302,6 @@ typedef struct {
 
 typedef struct {
     char *id;
-    uint64_t hash;
     char *route_key;
     int64_t uplink_total, downlink_total;
     bool seen;
@@ -574,13 +574,6 @@ static int64_t nonnegative_connection_integer(const sbj *connection, const char 
     return max64(as_int64(value), 0);
 }
 
-static observed_connection *find_observed(sb_agent_clash *clash, const char *id, uint64_t hash) {
-    for (size_t i = 0; i < clash->observed_len; ++i)
-        if (clash->observed[i].hash == hash && strcmp(clash->observed[i].id, id) == 0)
-            return &clash->observed[i];
-    return NULL;
-}
-
 static int compare_stats(const void *a, const void *b) {
     const domain_stat *left = *(const domain_stat *const *)a;
     const domain_stat *right = *(const domain_stat *const *)b;
@@ -600,18 +593,28 @@ static sbj *update_domain_route_stats(sb_agent_clash *clash, const sbj *connecti
         return sbj_array();
     }
     int64_t now = realtime_ms();
-    for (size_t i = 0; i < clash->observed_len; ++i) clash->observed[i].seen = false;
+    /* Rebuild before every sample: the previous pass compacted the array.
+     * Pointers to IDs remain valid across realloc, pointers to records do not. */
+    sb_text_index by_id = sb_text_index_new(clash->observed_len + sbj_arr_len(connections));
+    for (size_t i = 0; i < clash->observed_len; ++i) {
+        observed_connection *row = &clash->observed[i];
+        row->seen = false;
+        *sb_text_index_slot(by_id, row->id, strlen(row->id)) = i + 1;
+    }
     const sbj *connection;
     SBJ_ARR_FOREACH(connections, i, connection) {
         if (!sbj_is_object(connection)) continue;
         const sbj *id_value = sbj_get(connection, "id");
         if (!sbj_is_string(id_value) || id_value->v.str.len == 0) continue;
         const char *id = id_value->v.str.ptr;
-        uint64_t id_hash = fnv1a(id);
-        observed_connection *observed = find_observed(clash, id, id_hash);
+        size_t *slot = sb_text_index_slot(by_id, id, strlen(id));
+        observed_connection *observed = *slot ? &clash->observed[*slot - 1] : NULL;
         if (observed) observed->seen = true;
         sbj *identity = domain_route_identity(connection, err);
-        if (!identity) return NULL;
+        if (!identity) {
+            free(by_id.slots);
+            return NULL;
+        }
         char *route_key = sbj_dump(identity, -1);
         uint64_t key_hash = fnv1a(route_key);
         int64_t uplink = nonnegative_connection_integer(connection, "upload");
@@ -625,7 +628,7 @@ static sbj *update_domain_route_stats(sb_agent_clash *clash, const sbj *connecti
             }
             observed_connection *added = &clash->observed[clash->observed_len++];
             added->id = sb_strdup(id);
-            added->hash = id_hash;
+            *slot = clash->observed_len;
             added->route_key = route_key;
             added->uplink_total = uplink;
             added->downlink_total = downlink;
@@ -651,6 +654,7 @@ static sbj *update_domain_route_stats(sb_agent_clash *clash, const sbj *connecti
         free(route_key);
         sbj_free(identity);
     }
+    free(by_id.slots);
     size_t kept = 0;
     for (size_t i = 0; i < clash->observed_len; ++i) {
         if (clash->observed[i].seen) {
@@ -716,8 +720,10 @@ int sb_agent_clash_sample_telemetry(sb_agent_clash *clash, sbj **out, sb_err *er
     clash->last_download_total = download_total;
     clash->last_sample_ns = now;
 
-    const sbj *found = sbj_get(response.body, "connections");
-    sbj *connections = found ? sbj_clone(found) : sbj_array();
+    /* Move the owned snapshot into telemetry instead of duplicating it
+     * under the sample lock. Explicit JSON null still passes through. */
+    sbj *connections = sbj_take(response.body, "connections");
+    if (!connections) connections = sbj_array();
     size_t connection_count = sbj_is_array(connections) ? sbj_arr_len(connections) : 0u;
     sbj *domain_stats = update_domain_route_stats(clash, connections, err);
     pthread_mutex_unlock(&clash->mutex);

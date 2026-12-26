@@ -7,6 +7,9 @@
   <https://github.com/nlohmann/json/tree/v3.12.0>.
 - **Vue 3**, MIT license: <https://github.com/vuejs/core/blob/main/LICENSE>.
   Exact frontend dependency versions are recorded in `ui/package-lock.json`.
+- [Native Shell 0.11.0](https://github.com/longbridge/nsh/tree/v0.11.0)
+  powers the optional compact node list. Its Apache 2.0 license is included
+  in `ui/nsh/LICENSE` for builds with this component.
 
 The local management interface runs in the user's browser. No WebView2 SDK,
 loader or runtime is bundled or required. Native service and tray code use C11.

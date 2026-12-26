@@ -78,11 +78,11 @@ struct StoreState: Codable {
     var profiles: [Profile] = []
     var selectedID: String?
 }
-struct LiveItem: Codable, Identifiable {
+struct LiveItem: Codable, Identifiable, Equatable {
     var tag: String; var type: String; var delay_ms: Int?; var checked_at: Int64?
     var id: String { tag }
 }
-struct LiveGroup: Codable, Identifiable {
+struct LiveGroup: Codable, Identifiable, Equatable {
     var tag: String; var type: String; var selected: String; var selectable: Bool; var items: [LiveItem]
     var id: String { tag }
 }

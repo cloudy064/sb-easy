@@ -30,13 +30,15 @@
           <div v-if="platform.release"><dt>{{ t('downloads.version') }}</dt><dd>{{ platform.release.version }}</dd></div>
           <div v-if="platform.release"><dt>{{ t('downloads.core') }}</dt><dd>sing-box {{ platform.release.core_version }}</dd></div>
           <div v-if="platform.release"><dt>{{ text('核验日期', 'Verified') }}</dt><dd>{{ platform.release.verified_at }}</dd></div>
-          <div><dt>{{ t('downloads.requirements') }}</dt><dd>{{ t(`downloads.requirements.${platform.id}`) }}</dd></div>
+          <div><dt>{{ t('downloads.requirements') }}</dt><dd>{{ platform.release?.nsh_packages
+            ? text('NSH 版 Android 8.0+，兼容版 Android 7.0+', 'NSH requires Android 8.0+, compatibility builds support Android 7.0+')
+            : t(`downloads.requirements.${platform.id}`) }}</dd></div>
         </dl>
         <template v-if="platform.release">
           <div class="download-actions">
             <a v-for="artifact in platform.release.artifacts" :key="artifact.name" class="btn-primary download-button"
                :href="artifact.url" target="_blank" rel="noopener noreferrer">
-              {{ artifact.architecture === 'universal' ? t('downloads.universal') : artifact.architecture }} · {{ artifact.format.toUpperCase() }}
+              {{ packageLabel(artifact.architecture, platform.release) }} · {{ artifact.format.toUpperCase() }}
               <small>{{ Math.ceil(artifact.size / 1048576) }} MiB</small>
             </a>
           </div>
@@ -85,8 +87,16 @@ interface Release {
   release_url: string
   checksums_url: string
   source_url: string
+  nsh_packages?: boolean
   features?: { packet_capture?: boolean; http_debug?: boolean }
   artifacts: Array<{ name: string; architecture: string; format: string; size: number; url: string; sha256: string }>
+}
+function packageLabel(arch: string, release: Release) {
+  const name = arch === 'universal' ? t('downloads.universal') : arch
+  if (!release.nsh_packages) return name
+  if (arch === 'legacy-universal') return text('兼容版 · 通用', 'Compatibility · Universal')
+  if (arch === 'x86') return text('兼容版 · x86', 'Compatibility · x86')
+  return 'NSH · ' + name
 }
 const channels = ['published', 'previews'] as const
 type Channel = typeof channels[number]

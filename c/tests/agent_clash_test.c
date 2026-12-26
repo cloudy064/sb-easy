@@ -726,3 +726,34 @@ TEST(agent_clash_byte_tags_survive_filter_paths_results_and_selection) {
     free(dir);
     clash_fixture_stop(&fixture);
 }
+
+TEST(connection_index_handles_growth_duplicates_and_compaction) {
+    clash_fixture fixture;
+    REQUIRE(clash_fixture_start(&fixture) == 0);
+    char *dir = temp_dir();
+    char *config = clash_config(dir, fixture.port, 7);
+    sb_agent_clash *clash = sb_agent_clash_new(config);
+    sb_err err = {0};
+    for (int pass = 0; pass < 3; ++pass) {
+        sb_buf input = {0};
+        sb_buf_puts(&input, "{\"connections\":[");
+        for (int i = pass; i < 100; ++i)
+            sb_buf_printf(&input, "{\"id\":\"conn%d\",\"download\":%d},", i, pass + 1);
+        sb_buf_puts(&input, "{\"id\":\"conn99\",\"download\":5}]}");
+        fixture_set_connections(&fixture, input.p);
+        sb_buf_free(&input);
+        sbj *telemetry = NULL;
+        REQUIRE(sb_agent_clash_sample_telemetry(clash, &telemetry, &err) == 0);
+        sbj *stat = sbj_arr_at(sbj_get(telemetry, "domain_stats"), 0);
+        CHECK_EQ_INT(sbj_get_int(stat, "connection_count", 0), 100);
+        const int expected[] = {104, 202, 299};
+        CHECK_EQ_INT(sbj_get_int(stat, "downlink_total", 0), expected[pass]);
+        CHECK_EQ_INT(sbj_arr_len(sbj_get(telemetry, "connections")), 101 - pass);
+        sbj_free(telemetry);
+    }
+    sb_agent_clash_free(clash);
+    free(config);
+    remove_dir(dir);
+    free(dir);
+    clash_fixture_stop(&fixture);
+}

@@ -10,77 +10,88 @@
       </div>
     </div>
 
-    <DeviceRollout v-if="auth.isAdmin && hostsStore.hosts.length" :hosts="hostsStore.hosts" />
+    <details v-if="auth.isAdmin && hostsStore.hosts.length" class="rollout card" @toggle="rolloutRequested = true">
+      <summary>{{ text('分批应用设备设置', 'Stage device changes') }}</summary>
+      <!-- Keep the editor mounted after first opening, including unsaved progress. -->
+      <DeviceRollout v-if="rolloutRequested" :hosts="hostsStore.hosts" />
+    </details>
 
-    <!-- Platform and runtime are device metadata, not separate device types. -->
-    <div class="filters mb-5">
-      <div class="filter-row">
-        <label class="search">
-          <Icon name="search" :size="17" />
-          <input type="search" v-model.trim="search" :placeholder="locale === 'zh' ? '搜索设备名称或平台' : 'Find a device or platform'" />
-        </label>
-        <div class="seg">
-          <button class="seg-btn" :class="{ active: statusFilter === 'all' }" @click="statusFilter = 'all'">{{ t('devices.filter.all') }}<span class="seg-count">{{ statusCounts.all }}</span></button>
-          <button class="seg-btn" :class="{ active: statusFilter === 'online' }" @click="statusFilter = 'online'">{{ t('devices.filter.online') }}<span class="seg-count">{{ statusCounts.online }}</span></button>
-          <button class="seg-btn" :class="{ active: statusFilter === 'offline' }" @click="statusFilter = 'offline'">{{ t('devices.filter.offline') }}<span class="seg-count">{{ statusCounts.offline }}</span></button>
+    <NshList :snapshot="deviceSnapshot" @choose="openDevice">
+      <!-- Platform and runtime are device metadata, not separate device types. -->
+      <div class="filters mb-5">
+        <div class="filter-row">
+          <label class="search">
+            <Icon name="search" :size="17" />
+            <input type="search" v-model.trim="search" :placeholder="locale === 'zh' ? '搜索设备名称或平台' : 'Find a device or platform'" />
+          </label>
+          <div class="seg">
+            <button class="seg-btn" :class="{ active: statusFilter === 'all' }" @click="statusFilter = 'all'">{{ t('devices.filter.all') }}<span class="seg-count">{{ statusCounts.all }}</span></button>
+            <button class="seg-btn" :class="{ active: statusFilter === 'online' }" @click="statusFilter = 'online'">{{ t('devices.filter.online') }}<span class="seg-count">{{ statusCounts.online }}</span></button>
+            <button class="seg-btn" :class="{ active: statusFilter === 'offline' }" @click="statusFilter = 'offline'">{{ t('devices.filter.offline') }}<span class="seg-count">{{ statusCounts.offline }}</span></button>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div v-if="loading" class="loading-center"><div class="spinner"></div></div>
+      <div v-if="loading" class="loading-center"><div class="spinner"></div></div>
 
-    <div v-else-if="devices.length === 0" class="empty-state">
-      <span class="empty-icon">+</span>
-      <p>{{ allDevices.length ? (locale === 'zh' ? '没有符合筛选条件的设备' : 'No matching devices') : t('devices.empty') }}</p>
-    </div>
+      <div v-else-if="devices.length === 0" class="empty-state">
+        <span class="empty-icon">+</span>
+        <p>{{ allDevices.length ? (locale === 'zh' ? '没有符合筛选条件的设备' : 'No matching devices') : t('devices.empty') }}</p>
+      </div>
 
-    <div v-else class="device-grid">
-      <article v-for="d in devices" :key="d.id" class="card device-card">
-        <div class="device-top">
-          <span class="device-symbol" :class="{ connected:online(d) }">
-            <Icon :name="d.capabilities.is_self ? 'server' : /ios|android/i.test(d.capabilities.platform || '') ? 'phone' : 'monitor'" :size="21"/>
-          </span>
-          <div class="device-info">
-            <h3 class="device-name">
-              <router-link :to="'/devices/' + encodeURIComponent(d.id)" class="device-name-link truncate">
-                {{ locale === 'zh' && d.capabilities.is_self && d.name === 'This server' ? '本机服务器' : d.name }}
-              </router-link>
-              <span v-if="d.config_drift" class="badge badge-red" :title="t('hosts.drift.hint')">{{ t('hosts.drift') }}</span>
-            </h3>
-            <p class="subtitle truncate">
-              <span :class="{ connected:online(d) }">● {{ hostStatus(d) }}</span>
-              <span v-if="d.capabilities.platform === 'lite'"> · Lite · {{ d.capabilities.model || d.capabilities.architecture }}</span>
-              <span v-else-if="d.capabilities.platform"> · {{ d.capabilities.platform }}</span>
-              <span v-if="d.tailscale?.enabled"> · {{ d.tailscale.hostname || 'Tailscale' }}</span>
-            </p>
+      <div v-else class="device-grid">
+        <article v-for="d in visibleDevices" :key="d.id" class="card device-card">
+          <div class="device-top">
+            <span class="device-symbol" :class="{ connected:online(d) }">
+              <Icon :name="d.capabilities.is_self ? 'server' : /ios|android/i.test(d.capabilities.platform || '') ? 'phone' : 'monitor'" :size="21"/>
+            </span>
+            <div class="device-info">
+              <h3 class="device-name">
+                <router-link :to="'/devices/' + encodeURIComponent(d.id)" class="device-name-link truncate">
+                  {{ locale === 'zh' && d.capabilities.is_self && d.name === 'This server' ? '本机服务器' : d.name }}
+                </router-link>
+                <span v-if="d.config_drift" class="badge badge-red" :title="t('hosts.drift.hint')">{{ t('hosts.drift') }}</span>
+              </h3>
+              <p class="subtitle truncate">
+                <span :class="{ connected:online(d) }">● {{ hostStatus(d) }}</span>
+                <span v-if="d.capabilities.platform === 'lite'"> · Lite · {{ d.capabilities.model || d.capabilities.architecture }}</span>
+                <span v-else-if="d.capabilities.platform"> · {{ d.capabilities.platform }}</span>
+                <span v-if="d.tailscale?.enabled"> · {{ d.tailscale.hostname || 'Tailscale' }}</span>
+              </p>
+            </div>
+            <label v-if="auth.isAdmin" class="toggle">
+              <input type="checkbox" :aria-label="d.name" :checked="d.enabled" @change="toggle(d)" />
+              <span class="slider"></span>
+            </label>
           </div>
-          <label v-if="auth.isAdmin" class="toggle">
-            <input type="checkbox" :aria-label="d.name" :checked="d.enabled" @change="toggle(d)" />
-            <span class="slider"></span>
-          </label>
-        </div>
-        <dl class="device-stats">
-          <dt>{{ t('devices.host.proxies') }}</dt>
-          <dd>{{ d.assigned_outbounds ? d.assigned_outbounds + ' ' + t('devices.host.proxies.n') : t('devices.host.proxies.all') }}</dd>
-          <dt>sing-box</dt><dd class="truncate">{{ singboxState(d) || '—' }}</dd>
-          <template v-if="d.capabilities.platform === 'lite'">
-            <dt>sb-easy Lite</dt><dd class="truncate">{{ liteVersion(d) }} · {{ d.capabilities.architecture }}</dd>
-          </template>
-          <template v-else><dt>Clash API</dt><dd class="truncate" :title="d.clash_api || ''">{{ d.clash_api || '—' }}</dd></template>
-        </dl>
-        <DeviceReceipts v-if="commandIds.has(d.id)" :host-id="d.id" :focus-id="commandIds.get(d.id)" compact
-          :host-name="d.name" :can-operate="auth.isAdmin || d.access?.operate" @queued="commandIds.set(d.id, $event)" />
-        <!-- Actions -->
-        <div class="device-actions">
-          <router-link :to="'/devices/' + encodeURIComponent(d.id)">{{ locale === 'zh' ? '详情' : 'Details' }} <Icon name="next" :size="14" /></router-link>
-          <button v-if="!d.capabilities.is_self && (auth.isAdmin || d.access?.operate)" class="btn-ghost btn-sm" :disabled="sending.has(d.id)" @click="cmd(d, 'reload')">{{ t('hosts.reload') }}</button>
-          <button v-if="!d.capabilities.is_self && (auth.isAdmin || d.access?.operate)" class="btn-ghost btn-sm" :disabled="sending.has(d.id)" @click="cmd(d, 'restart')">{{ t('hosts.restart') }}</button>
-          <button v-if="auth.isAdmin && !d.capabilities.is_self" class="btn-ghost btn-sm" @click="openQrCenter(d)">{{ t('devices.qr.open') }}</button>
-          <button v-if="auth.isAdmin" class="btn-ghost btn-sm" @click="manageHost = d">{{ t('hosts.edit') }}</button>
-          <button v-if="auth.isAdmin && !d.capabilities.is_self" class="btn-danger btn-sm" @click="deleteTarget = d">{{ t('action.delete') }}</button>
-        </div>
-      </article>
-    </div>
+          <dl class="device-stats">
+            <dt>{{ t('devices.host.proxies') }}</dt>
+            <dd>{{ d.assigned_outbounds ? d.assigned_outbounds + ' ' + t('devices.host.proxies.n') : t('devices.host.proxies.all') }}</dd>
+            <dt>sing-box</dt><dd class="truncate">{{ singboxState(d) || '—' }}</dd>
+            <template v-if="d.capabilities.platform === 'lite'">
+              <dt>sb-easy Lite</dt><dd class="truncate">{{ liteVersion(d) }} · {{ d.capabilities.architecture }}</dd>
+            </template>
+            <template v-else><dt>Clash API</dt><dd class="truncate" :title="d.clash_api || ''">{{ d.clash_api || '—' }}</dd></template>
+          </dl>
+          <DeviceReceipts v-if="commandIds.has(d.id)" :host-id="d.id" :focus-id="commandIds.get(d.id)" compact
+            :host-name="d.name" :can-operate="auth.isAdmin || d.access?.operate" @queued="commandIds.set(d.id, $event)" />
+          <!-- Actions -->
+          <div class="device-actions">
+            <router-link :to="'/devices/' + encodeURIComponent(d.id)">{{ locale === 'zh' ? '详情' : 'Details' }} <Icon name="next" :size="14" /></router-link>
+            <button v-if="!d.capabilities.is_self && (auth.isAdmin || d.access?.operate)" class="btn-ghost btn-sm" :disabled="sending.has(d.id)" @click="cmd(d, 'reload')">{{ t('hosts.reload') }}</button>
+            <button v-if="!d.capabilities.is_self && (auth.isAdmin || d.access?.operate)" class="btn-ghost btn-sm" :disabled="sending.has(d.id)" @click="cmd(d, 'restart')">{{ t('hosts.restart') }}</button>
+            <button v-if="auth.isAdmin && !d.capabilities.is_self" class="btn-ghost btn-sm" @click="openQrCenter(d)">{{ t('devices.qr.open') }}</button>
+            <button v-if="auth.isAdmin" class="btn-ghost btn-sm" @click="manageHost = d">{{ t('hosts.edit') }}</button>
+            <button v-if="auth.isAdmin && !d.capabilities.is_self" class="btn-danger btn-sm" @click="deleteTarget = d">{{ t('action.delete') }}</button>
+          </div>
+        </article>
+      </div>
+
+      <button v-if="!loading && visibleDevices.length < devices.length"
+        ref="moreButton" type="button" class="btn-secondary more-devices" @click="showMore">
+        {{ text('显示更多设备', 'Show more devices') }} · {{ visibleDevices.length }} / {{ devices.length }}
+      </button>
+    </NshList>
 
     <!-- One enrollment flow for every managed device. The device reports its
          platform only after it has redeemed the shared one-time code. -->
@@ -235,23 +246,26 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, defineAsyncComponent } from 'vue'
+import { useVisibleRows } from '../composables/visibleRows'
+import NshList from '../components/NshList.vue'
 import Icon from '../components/Icon.vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from '../composables/i18n'
-import DeviceRollout from '../components/DeviceRollout.vue'
-import DeviceReceipts from '../components/DeviceReceipts.vue'
 import { usePolling } from '../composables/polling'
 import { useAuthStore } from '../stores/auth'
 import { useHostsStore } from '../stores/hosts'
-import HostManageModal from '../components/HostManageModal.vue'
-import TailscaleSettings from '../components/TailscaleSettings.vue'
 import { tailscaleForm, tailscaleUpdate } from '../lib/tailscale'
 import { isAxiosError } from 'axios'
 import { hostOnline as online } from '../lib/hostStatus'
 import type { AgentEnrollment, Host } from '../types'
 
-const { t, locale } = useI18n()
+const DeviceRollout = defineAsyncComponent(() => import('../components/DeviceRollout.vue'))
+const DeviceReceipts = defineAsyncComponent(() => import('../components/DeviceReceipts.vue'))
+const HostManageModal = defineAsyncComponent(() => import('../components/HostManageModal.vue'))
+const TailscaleSettings = defineAsyncComponent(() => import('../components/TailscaleSettings.vue'))
+const rolloutRequested = ref(false)
+const { t, locale, text } = useI18n()
 const hostsStore = useHostsStore()
 const auth = useAuthStore()
 
@@ -410,6 +424,21 @@ const devices = computed(() => {
   return query ? rows.filter(d => [d.name, d.capabilities.platform, d.tailscale?.hostname]
     .some(v => v?.toLowerCase().includes(query))) : rows
 })
+const { visible: visibleDevices, moreButton, showMore } = useVisibleRows(devices, [search, statusFilter], 24)
+
+function deviceSnapshot() {
+  return {
+    title: t('page.devices.title'), locale: locale.value, action: text('详情', 'Details'),
+    rows: allDevices.value.map(d => ({
+      id: d.id, name: d.name, group: d.capabilities.platform || text('未知平台', 'Unknown platform'),
+      detail: hostStatus(d) + (d.enabled ? '' : text(' · 已停用', ' · Disabled')),
+    })),
+  }
+}
+function openDevice(id: string) {
+  if (allDevices.value.some(d => d.id === id)) router.push('/devices/' + encodeURIComponent(id))
+}
+
 const statusCounts = computed(() => {
   const base = allDevices.value
   const on = base.filter((d) => online(d)).length
@@ -464,6 +493,9 @@ function enrollmentExpiry(value: string) { return new Date(value.replace(' ', 'T
 </script>
 
 <style scoped>
+.more-devices { display:block; margin:1.5rem auto }
+.rollout { margin-bottom:1rem; padding:1rem 1.15rem }
+.rollout summary { cursor:pointer; font-weight:600 }
 .seg { display: inline-flex; gap: 2px; background: var(--paper-bg); border: 1px solid var(--paper-border); border-radius: var(--radius-sm); padding: 3px; }
 .seg-btn {
   background: transparent; border: none; color: var(--ink-secondary);

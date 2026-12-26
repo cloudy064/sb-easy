@@ -13,6 +13,8 @@ target_link_libraries(sbeasy_apple_core PUBLIC PkgConfig::YAML OpenSSL::Crypto m
 target_compile_options(sbeasy_apple_core PRIVATE -Wall -Wextra -Wshadow -Werror)
 add_executable(apple_core_test Tests/core_test.c)
 target_link_libraries(apple_core_test PRIVATE sbeasy_apple_core)
+add_executable(apple_subscription_benchmark EXCLUDE_FROM_ALL Tests/subscription_benchmark.c)
+target_link_libraries(apple_subscription_benchmark PRIVATE sbeasy_apple_core)
 enable_testing()
 add_test(NAME apple_core_contract COMMAND apple_core_test)
 

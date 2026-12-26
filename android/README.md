@@ -472,6 +472,27 @@ physical phones should use the ARM64 build; use the universal build when the
 device architecture is unknown. Published builds keep these files separate so
 users do not need to download native libraries for unrelated architectures.
 
+### NSH 节点与订阅列表
+
+完成上面的 libbox 构建后，在仓库根目录执行以下命令。共享列表由 NSH 0.11.0 编译，嵌入使用随 APK 打包的字节码。修改 `nsh-ui/` 后重新执行第一条命令。
+
+```sh
+python3 scripts/build-nsh.py android
+cd android
+./gradlew -PsbNsh=true :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+```
+
+NSH 版支持 Android 8 及以上，包含 arm64-v8a、armeabi-v7a、x86_64 及合并这三种架构的通用包。普通构建不需要 NSH SDK，继续支持 Android 7 和 x86。`android/.nsh/` 是本地生成目录，Gradle clean 后可继续使用。
+
+在代理页选择节点时，可按协议搜索和按延迟排序。两个及以上订阅时，可在订阅页搜索后进入原生编辑器。NSH 只接收展示字段和条目标识。原生端会重新检查选项，保留原有提交、刷新和删除流程。点「使用原生列表」可回退，组件加载失败也会回退。
+
+测试设备上的 `io.sbeasy.android.NshNodePickerTest` 使用模拟数据验证列表刷新、触屏选择与回退。导入速度可用以下 JVM 用例单独复测。每种输入含 512 个节点，先预热 50 次，再测 31 组，每组 3 次。
+
+```sh
+./gradlew :core:testDebugUnitTest --tests '*SubscriptionBenchmark' --rerun
+grep 'JSON import' core/build/test-results/testDebugUnitTest/*SubscriptionBenchmark*.xml
+```
+
 ## Enrollment
 
 1. Install the APK matching the phone architecture from

@@ -6,7 +6,7 @@ uses the same sing-box revision as the other clients, from
 [`config/runtime-versions.json`](../config/runtime-versions.json). It does not
 launch an external process or expose a local HTTP/Clash control listener.
 
-The current development version is **0.1.0 (build 1)**, read from
+The current development version is **0.2.0 (build 2)**, read from
 [`config/client-releases.json`](../config/client-releases.json). There is no
 published Apple release or download entry. Release metadata is added only after
 the native build, device acceptance and distribution signing are complete.
@@ -70,6 +70,29 @@ with Developer ID produces a supported direct-download client. See Apple's
 and [packet tunnel provider documentation](https://developer.apple.com/documentation/networkextension/packet-tunnel-provider).
 Supply the intended App Store icon artwork and product metadata before store
 submission. The unsigned CI schemes are compilation checks, not store packages.
+
+### Optional NSH lists on iOS
+
+After preparing the normal Apple dependencies, run the commands below from the
+repository root with NSH 0.11.0 available. Repeat the first command after editing
+`nsh-ui/`. Only the iOS UI target links the static SDK. The tunnel, tvOS and
+macOS targets keep their existing dependencies.
+
+```sh
+python3 scripts/build-nsh.py ios
+xcodegen generate --spec apple/project-nsh.yml
+xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-iOS \
+  -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
+```
+
+Use an Apple silicon simulator or an arm64 iOS device. Test opening a selectable
+group while connected, filtering by type, sorting by latency, and selecting a
+member. With two or more profiles, disconnect before searching and switching
+profiles. Check that the active profile cannot be selected again. The app checks
+current membership and connection state before applying a selection. The list
+only receives identifiers and display fields. Choosing “使用原生列表” or a failed
+bundle load returns to SwiftUI. To build without the SDK, regenerate with
+`apple/project.yml`.
 
 ## Behavior and boundaries
 
@@ -136,6 +159,17 @@ for `sing-box check -c <file>`; the command does not start a tunnel.
 vault tamper rejection, stale writes and profile isolation on macOS. The Go
 bridge tests start only an in-memory core with direct outbounds and a selector:
 no TUN, route modification, command listener, outbound probe or production port.
+
+To measure full JSON subscription import on the portable C core, build the
+optional benchmark in Release mode. It checks the output for 256 unique and
+256 identical labels and reports CPU time per import after 15 warm-up calls.
+Each of the 31 timed samples averages three calls.
+
+```sh
+cmake -S apple -B build/apple-perf -DCMAKE_BUILD_TYPE=Release
+cmake --build build/apple-perf --target apple_subscription_benchmark
+build/apple-perf/apple_subscription_benchmark
+```
 
 ## Required device acceptance
 

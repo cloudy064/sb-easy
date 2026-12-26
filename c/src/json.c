@@ -332,15 +332,13 @@ void sbj_set(sbj *o, const char *key, sbj *value) {
     sbj_setn(o, key, key ? strlen(key) : 0, value);
 }
 
-void sbj_setn(sbj *o, const char *key, size_t key_len, sbj *value) {
-    if (!sbj_is_object(o) || !key) {
-        sbj_free(value);
-        return;
-    }
+/* When parsing, the decoded key is already owned and NUL terminated. */
+static void object_put(sbj *o, const char *key, size_t key_len, sbj *value, char *owned_key) {
     if (!value) value = sbj_null();
     int found;
     size_t i = obj_find(o, key, key_len, &found);
     if (found) {
+        free(owned_key);
         sbj_free(o->v.obj.vals[i]);
         o->v.obj.vals[i] = value;
         return;
@@ -356,12 +354,23 @@ void sbj_setn(sbj *o, const char *key, size_t key_len, sbj *value) {
     memmove(o->v.obj.keys + i + 1, o->v.obj.keys + i, tail * sizeof(char *));
     memmove(o->v.obj.key_lens + i + 1, o->v.obj.key_lens + i, tail * sizeof(size_t));
     memmove(o->v.obj.vals + i + 1, o->v.obj.vals + i, tail * sizeof(sbj *));
-    o->v.obj.keys[i] = xrealloc(NULL, key_len + 1);
-    memcpy(o->v.obj.keys[i], key, key_len);
-    o->v.obj.keys[i][key_len] = '\0';
+    if (!owned_key) {
+        owned_key = xrealloc(NULL, key_len + 1);
+        memcpy(owned_key, key, key_len);
+        owned_key[key_len] = '\0';
+    }
+    o->v.obj.keys[i] = owned_key;
     o->v.obj.key_lens[i] = key_len;
     o->v.obj.vals[i] = value;
     o->v.obj.len++;
+}
+
+void sbj_setn(sbj *o, const char *key, size_t key_len, sbj *value) {
+    if (!sbj_is_object(o) || !key) {
+        sbj_free(value);
+        return;
+    }
+    object_put(o, key, key_len, value, NULL);
 }
 
 sbj *sbj_take(sbj *o, const char *key) {
@@ -706,14 +715,38 @@ static char *parse_string_raw(parser_t *p, size_t *out_len) {
     /* assumes s[pos] == '"' */
     ++p->pos;
     buf_t b = {0};
-    buf_grow(&b, 16);
-    b.p[0] = '\0';
     while (p->pos < p->len) {
+        /* Most keys and values need no escapes. Validate them in place
+         * and allocate exactly their length instead of a 256-byte buffer. */
+        size_t start = p->pos;
+        while (p->pos < p->len) {
+            unsigned char ch = (unsigned char)p->s[p->pos];
+            if (ch < 0x20 || ch == '"' || ch == '\\') break;
+            size_t n = ch < 0x80 ? 1 : utf8_seq((const unsigned char *)p->s + p->pos, p->len - p->pos);
+            if (!n) {
+                perr(p, "invalid UTF-8");
+                goto fail;
+            }
+            p->pos += n;
+        }
+        if (p->pos == p->len) break;
+        size_t len = p->pos - start;
         unsigned char c = (unsigned char)p->s[p->pos];
+        if (c == '"' && !b.p) {
+            char *result = xrealloc(NULL, len + 1);
+            memcpy(result, p->s + start, len);
+            result[len] = '\0';
+            *out_len = len;
+            ++p->pos;
+            return result;
+        }
+        if (len) buf_put(&b, p->s + start, len);
         if (c == '"') {
             ++p->pos;
             *out_len = b.len;
-            return b.p;
+            /* Escaped keys also outlive the parser. Release spare space from
+             * the growable buffer when it dwarfs the decoded string. */
+            return b.len + 1 < b.cap / 2 ? xrealloc(b.p, b.len + 1) : b.p;
         }
         if (c < 0x20) {
             perr(p, "control character in string");
@@ -762,13 +795,6 @@ static char *parse_string_raw(parser_t *p, size_t *out_len) {
             }
             continue;
         }
-        size_t n = utf8_seq((const unsigned char *)p->s + p->pos, p->len - p->pos);
-        if (!n) {
-            perr(p, "invalid UTF-8");
-            goto fail;
-        }
-        buf_put(&b, p->s + p->pos, n);
-        p->pos += n;
     }
     perr(p, "unterminated string");
 fail:
@@ -878,8 +904,7 @@ static sbj *parse_value(parser_t *p) {
                 free(key);
                 goto obj_fail;
             }
-            sbj_setn(o, key, klen, val);
-            free(key);
+            object_put(o, key, klen, val, key);
             skip_ws(p);
             if (p->pos < p->len && p->s[p->pos] == ',') {
                 ++p->pos;

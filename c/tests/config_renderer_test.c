@@ -80,7 +80,11 @@ TEST(managed_rendering_injects_outbounds_and_script_rules) {
 
     sb_err err = {0};
     sbj *config = render(&r, &err);
-    REQUIRE(config != NULL);
+    if (!config) {
+        sb_render_request_free(&r);
+        SB_FAIL_AT("building script rules failed: %s", err.msg);
+        return;
+    }
     CHECK_EQ_INT(sbj_arr_len(at(config, "outbounds")), 3);
     CHECK_STR(at_str(config, "route.final"), "auto");
     CHECK_STR(at_str(config, "route.rules.0.outbound"), "hk");

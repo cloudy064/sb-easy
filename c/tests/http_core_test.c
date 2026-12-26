@@ -623,7 +623,19 @@ TEST(static_assets_and_spa) {
     CHECK_STR(r.cache_control, "public, max-age=31536000, immutable");
     CHECK_STR(r.content_type, "text/javascript; charset=utf-8");
     sb_test_response_free(&r);
-    static const char *const missing[] = {"/assets/missing.js", "/assets/", "/assets/../index.html",
+    char *dir = sb_path_join(t.env.static_dir, "nsh");
+    sb_mkdirs(dir, 0755);
+    char *runtime = sb_path_join(dir, "nsh.1234567890.wasm");
+    CHECK_EQ_INT(sb_write_file(runtime, "test", 4), 0);
+    free(runtime);
+    free(dir);
+    sb_test_request_ex(&t, "GET", "/nsh/nsh.1234567890.wasm", NULL, "", NULL, &r);
+    CHECK_EQ_INT(r.status, 200);
+    CHECK_STR(r.content_type, "application/wasm");
+    CHECK_STR(r.cache_control, "public, max-age=31536000, immutable");
+    sb_test_response_free(&r);
+    static const char *const missing[] = {"/nsh/host.js", "/nsh/%2e%2e/index.html", "/nsh/file.js%00",
+                                          "/assets/missing.js", "/assets/", "/assets/../index.html",
                                           "/assets/%2e%2e/index.html", "/assets/contract.js%00.png",
                                           "/assets/sub/../../index.html"};
     for (size_t i = 0; i < sizeof missing / sizeof missing[0]; ++i) {

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #define SBA_LIMIT (1024u * 1024u)
+#define SBA_MAX_SUBSCRIPTION_NODES 256u
 #ifndef SBA_PLATFORM_PREFIX
 #define SBA_PLATFORM_PREFIX "sb-easy-apple-"
 #endif
@@ -166,6 +167,41 @@ static bool subscription_resource_bound(const char *body, size_t length) {
     free(decoded);
     return valid;
 }
+
+/* Borrow the final strings from nodes already accepted into this import. Each
+ * repeated label resumes at its last suffix, skipping manually named entries. */
+typedef struct {
+    const char *used[SBA_MAX_SUBSCRIPTION_NODES];
+    unsigned suffix[SBA_MAX_SUBSCRIPTION_NODES];
+    size_t count;
+} import_names;
+
+static size_t find_import_name(const import_names *names, const char *label) {
+    for (size_t i = 0; i < names->count; ++i)
+        if (!strcmp(names->used[i], label))
+            return i;
+    return names->count;
+}
+
+static void assign_import_name(import_names *names, sbj *node) {
+    const char *label = sbj_get_str(node, "tag", "");
+    size_t index = find_import_name(names, label);
+    if (index < names->count) {
+        size_t prefix = strlen(label);
+        if (prefix > 220)
+            prefix = 220;
+        while (prefix && ((unsigned char)label[prefix] & 0xc0u) == 0x80u)
+            --prefix;
+        char candidate[256];
+        do {
+            snprintf(candidate, sizeof candidate, "%.*s (%u)", (int)prefix, label, ++names->suffix[index]);
+        } while (find_import_name(names, candidate) < names->count);
+        sbj_set_str(node, "tag", candidate);
+    }
+    names->suffix[names->count] = 1;
+    names->used[names->count++] = sbj_get_str(node, "tag", "");
+}
+
 char *sba_import_subscription(const char *body, size_t length, char **error) {
     if (error)
         *error = NULL;
@@ -183,37 +219,25 @@ char *sba_import_subscription(const char *body, size_t length, char **error) {
     for (size_t i = 0; i < imported.skipped.len && i < 128; ++i)
         sbj_arr_push(warnings, sbj_str(imported.skipped.items[i]));
     size_t skipped = imported.skipped.len;
-    sb_strvec tags = {0};
+    import_names names = {0};
     for (size_t i = 0; i < imported.nodes.len; ++i) {
-        const sb_parsed_node *item = &imported.nodes.items[i];
-        sbj *node = sbj_clone(item->protocol_config);
+        sb_parsed_node *item = &imported.nodes.items[i];
+        sbj *node = item->protocol_config;
+        item->protocol_config = NULL;
         sbj_set_str(node, "type", item->node_type);
         sbj_set_str(node, "tag", item->tag);
         sbj_set_str(node, "server", item->server);
         sbj_set_int(node, "server_port", item->server_port);
-        if (!node_valid(node) || sbj_arr_len(nodes) >= 256) {
+        if (names.count >= SBA_MAX_SUBSCRIPTION_NODES || !node_valid(node)) {
             ++skipped;
             if (sbj_arr_len(warnings) < 128)
                 sbj_arr_push(warnings, sbj_str("Proxy entry: unsupported " SBA_PLATFORM_LABEL " option or node limit"));
             sbj_free(node);
             continue;
         }
-        char *tag = sb_strdup(item->tag);
-        unsigned suffix = 1;
-        while (sb_strvec_contains(&tags, tag)) {
-            free(tag);
-            size_t prefix = strlen(item->tag);
-            if (prefix > 220)
-                prefix = 220;
-            while (prefix && ((unsigned char)item->tag[prefix] & 0xc0u) == 0x80u)
-                --prefix;
-            tag = sb_asprintf("%.*s (%u)", (int)prefix, item->tag, ++suffix);
-        }
-        sbj_set_str(node, "tag", tag);
-        sb_strvec_push_take(&tags, tag);
+        assign_import_name(&names, node);
         sbj_arr_push(nodes, node);
     }
-    sb_strvec_free(&tags);
     sb_proxy_import_free(&imported);
     if (!sbj_arr_len(nodes)) {
         sbj_free(nodes);
@@ -505,7 +529,7 @@ char *sba_build_runtime(const char *source, const char *subscriptions, const cha
         const sbj *sub = sbj_arr_at(subs, i), *id = sbj_get(sub, "id"), *nodes = sbj_get(sub, "nodes");
         if (!text(id, 64, false) ||
             strspn(id->v.str.ptr, "abcdefghijklmnopqrstuvwxyz0123456789-") != id->v.str.len ||
-            !sbj_is_array(nodes) || sbj_arr_len(nodes) > 256) {
+            !sbj_is_array(nodes) || sbj_arr_len(nodes) > SBA_MAX_SUBSCRIPTION_NODES) {
             free(tun_tag);
             sb_strvec_free(&names);
             sbj_free(leafs);

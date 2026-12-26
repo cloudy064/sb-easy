@@ -67,6 +67,16 @@ class SubscriptionParserTest {
         assertEquals(3, result.issues.first().index)
     }
 
+    @Test fun repeatedLabelsSkipOccupiedSuffixesAndShareTheirTruncatedPrefix() {
+        val prefix = "a".repeat(56)
+        val tags = listOf("one", "one (2)", "one", "one (4)", "one", prefix + "A", prefix + "B", prefix + "A", prefix + "B")
+        val result = SubscriptionParser.parse(tags.joinToString(",", "[", "]") {
+            """{"type":"trojan","tag":"$it","server":"proxy.example","server_port":443,"password":"fixture"}"""
+        })
+        assertEquals(listOf("one", "one (2)", "one (3)", "one (4)", "one (5)",
+            prefix + "A", prefix + "B", "$prefix (2)", "$prefix (3)"), result.nodes.map { it.getString("tag") })
+    }
+
     @Test fun entirelyUnsupportedImportCannotReplaceNodes() {
         assertThrows(IllegalArgumentException::class.java) { SubscriptionParser.parse("ssr://not-supported") }
         assertThrows(IllegalArgumentException::class.java) { SubscriptionParser.parse("[]") }

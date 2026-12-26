@@ -29,3 +29,11 @@ windows/ui/dist/
 extensions/http-debug/.venv/
 downloads/
 updates/
+
+# Rebuild NSH bundles inside the builder. Keep mobile SDKs off the build context.
+nsh-ui/.nsh/
+frontend/public/nsh/
+agent-ui/public/nsh/
+windows/ui/public/nsh/
+android/.nsh/
+apple/Vendor/nsh/

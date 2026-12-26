@@ -56,6 +56,20 @@ class ReleaseInventoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.validate(self.data)
 
+    def test_nsh_inventory_requires_a_compatibility_apk(self):
+        android = self.data["previews"]["android"]
+        android["nsh_packages"] = True
+        android["artifacts"] = [a for a in android["artifacts"] if a["architecture"] != "legacy-universal"]
+        with self.assertRaisesRegex(ValueError, "incomplete android"):
+            release.validate(self.data)
+        name = f"sb-easy-android-v{android['version']}-legacy-universal.apk"
+        url = android["artifacts"][0]["url"].rsplit("/", 1)[0] + "/" + name
+        android["artifacts"].append({**android["artifacts"][0], "name": name, "architecture": "legacy-universal", "url": url})
+        release.validate(self.data)
+        android["nsh_packages"] = False
+        with self.assertRaisesRegex(ValueError, "incomplete android"):
+            release.validate(self.data)
+
     def test_remote_asset_replacement_is_detected(self):
         expected = self.data["published"]["android"]
         actual = {"draft": False, "prerelease": False, "tag_name": expected["tag"], "html_url": expected["release_url"], "assets": [

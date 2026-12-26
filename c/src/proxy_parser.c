@@ -2284,6 +2284,8 @@ done:
     return rc;
 }
 
+static int parse_outbound(const sbj *outbound, sb_parsed_node *out, sb_err *err);
+
 int sb_parse_subscription_report(const char *body, size_t len, sb_proxy_import *out,
                                  sb_err *err) {
     sb_proxy_import_init(out);
@@ -2304,16 +2306,14 @@ int sb_parse_subscription_report(const char *body, size_t len, sb_proxy_import *
                 if (sbj_string_is(type, "selector") || sbj_string_is(type, "urltest") ||
                     sbj_string_is(type, "direct") || sbj_string_is(type, "block") ||
                     sbj_string_is(type, "dns")) continue;
-                sbj *one = sbj_array();
-                sbj_arr_push(one, sbj_clone(entry));
-                sb_proxy_import parsed;
+                /* Parse the borrowed entry directly. The parser copies only
+                 * the protocol fields owned by the resulting node. */
+                sb_parsed_node parsed = {0};
                 sb_err ignored = {0};
-                int parsed_rc = sb_parse_outbound_config(one, &parsed, &ignored);
-                sbj_free(one);
-                if (parsed_rc == 0 && parsed.nodes.len == 1) {
+                if (parse_outbound(entry, &parsed, &ignored) == 1) {
                     /* The legacy config-import API preserves old array-default
                      * quirks. Subscription refresh must emit runnable scalars. */
-                    sbj *config = parsed.nodes.items[0].protocol_config;
+                    sbj *config = parsed.protocol_config;
                     if (sbj_string_is(type, "vmess")) {
                         if (!sbj_has(entry, "alter_id")) sbj_set_int(config, "alter_id", 0);
                         if (!sbj_has(entry, "security")) sbj_set_str(config, "security", "auto");
@@ -2321,12 +2321,12 @@ int sb_parse_subscription_report(const char *body, size_t len, sb_proxy_import *
                         if (!sbj_has(entry, "flow")) sbj_del(config, "flow");
                         if (!sbj_has(entry, "packet_encoding")) sbj_set_str(config, "packet_encoding", "xudp");
                     }
-                    vec_push_move(&out->nodes, &parsed.nodes.items[0]);
+                    vec_push_move(&out->nodes, &parsed);
                 } else {
                     sb_strvec_push_take(&out->skipped,
                         sb_asprintf("JSON outbound %zu: unsupported protocol or invalid required fields", i + 1));
                 }
-                sb_proxy_import_free(&parsed);
+                sb_parsed_node_free(&parsed);
             }
             sbj_free(json);
             goto done;
@@ -2375,14 +2375,18 @@ int sb_parse_subscription_report(const char *body, size_t len, sb_proxy_import *
     }
 done:
     str_free(&decoded);
-    for (size_t i = 0; i < out->nodes.len;) {
-        if (subscription_node_valid(&out->nodes.items[i])) { ++i; continue; }
-        sb_parsed_node_free(&out->nodes.items[i]);
-        memmove(&out->nodes.items[i], &out->nodes.items[i + 1],
-            (out->nodes.len - i - 1) * sizeof out->nodes.items[0]);
-        --out->nodes.len;
-        sb_strvec_push(&out->skipped, "Proxy entry: missing credentials, invalid text, or local-file TLS settings");
+    size_t kept = 0;
+    for (size_t i = 0; i < out->nodes.len; ++i) {
+        sb_parsed_node *node = &out->nodes.items[i];
+        if (subscription_node_valid(node)) {
+            if (kept != i) out->nodes.items[kept] = *node;
+            ++kept;
+        } else {
+            sb_parsed_node_free(node);
+            sb_strvec_push(&out->skipped, "Proxy entry: missing credentials, invalid text, or local-file TLS settings");
+        }
     }
+    out->nodes.len = kept;
     if (out->nodes.len == 0) {
         if (first_error.code) {
             if (err) *err = first_error;

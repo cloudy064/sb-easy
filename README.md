@@ -11,7 +11,9 @@ versions and conflict checks. See [the product model](docs/concepts.md) and
 
 - **Backend**: C11 (CivetWeb + SQLite + QuickJS), serving the Vue frontend.
 - **Data plane**: sing-box (supervised in-process by sb-easy when managed).
-- **Frontend**: Vue 3 + TS + Pinia.
+- **Frontend**: Vue 3 + TS + Pinia. The panel, local Agent UI, Windows,
+  Android and iOS can share the [Native Shell directory](docs/nsh-performance.md)
+  with search, filters and selection. The host retains all edit and VPN operations.
 
 [sb-easy Lite](docs/lite.md) is the small, separately packaged gateway for
 Android hotspots such as the F50 and x86-64 Linux. The same center controls
@@ -189,6 +191,14 @@ recover shared defaults, device settings and accounts. See the
   health status for alerting.
 
 ## Development
+
+Run `python3 scripts/build-nsh.py web test` before building the web apps to
+include the optional NSH view. Both container builds do this automatically.
+The script checks the pinned 0.11.0 toolchain and caches downloaded components
+under `build/nsh/`. See [benchmarks and build instructions](docs/nsh-performance.md),
+[Android](android/README.md#nsh-节点与订阅列表) and
+[iOS](apple/README.md#optional-nsh-lists-on-ios) for mobile builds and compatibility.
+
 ```sh
 cmake -S c -B build/c -DCMAKE_BUILD_TYPE=Release -DSB_EASY_WARNINGS_AS_ERRORS=ON
 cmake --build build/c --parallel 4

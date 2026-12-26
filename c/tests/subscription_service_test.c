@@ -169,3 +169,21 @@ TEST(background_worker_refreshes_without_a_manual_http_request) {
     free(id); free(url); sb_subscription_free(&source); sb_fixture_stop(&fixture);
     sb_store_free(store); sb_test_env_free(&env);
 }
+
+TEST(report_compacts_rejected_nodes_in_source_order) {
+    const char *json = "[{\"type\":\"trojan\",\"server\":\"missing\",\"server_port\":443},"
+                       "{\"type\":\"socks\",\"server\":\"first\",\"server_port\":80},"
+                       "{\"type\":\"socks\",\"server\":\"bad\",\"server_port\":80,\"tls\":{}},"
+                       "{\"type\":\"socks\",\"tag\":1,\"server\":\"bad\",\"server_port\":80},"
+                       "{\"type\":\"http\",\"server\":\"second\",\"server_port\":80},"
+                       "{\"type\":\"trojan\",\"server\":\"missing\",\"server_port\":443}]";
+    sb_proxy_import parsed;
+    sb_err err = {0};
+    REQUIRE(sb_parse_subscription_report(json, strlen(json), &parsed, &err) == 0);
+    REQUIRE(parsed.nodes.len == 2);
+    CHECK_STR(parsed.nodes.items[0].tag, "first");
+    CHECK_STR(parsed.nodes.items[1].tag, "second");
+    REQUIRE(parsed.skipped.len == 4);
+    CHECK_CONTAINS(parsed.skipped.items[0], "JSON outbound 4");
+    sb_proxy_import_free(&parsed);
+}

@@ -5,10 +5,6 @@
   import Brand from './Brand.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import Overview from './Overview.svelte'
-  import Proxies from './Proxies.svelte'
-  import DeviceSettings from './DeviceSettings.svelte'
-  import ConfigSync from './ConfigSync.svelte'
-  import RouteTest from './RouteTest.svelte'
 
   export let status: AgentStatus
   export let onSessionExpired: () => void
@@ -99,13 +95,37 @@
     {#if page === 'overview'}
       <Overview {status} {firstVisit} {navigate} {notify} {onSessionExpired}/>
     {:else if page === 'proxies'}
-      <Proxies {notify} {onSessionExpired}/>
+      {#await import('./Proxies.svelte')}
+        <div class="loading" role="status">正在加载…</div>
+      {:then panel}
+        <svelte:component this={panel.default} {notify} {onSessionExpired}/>
+      {:catch}
+        <p class="error" role="alert">页面加载失败，请刷新后重试。</p>
+      {/await}
     {:else if page === 'test'}
-      <RouteTest {navigate} {onSessionExpired}/>
+      {#await import('./RouteTest.svelte')}
+        <div class="loading" role="status">正在加载…</div>
+      {:then panel}
+        <svelte:component this={panel.default} {navigate} {onSessionExpired}/>
+      {:catch}
+        <p class="error" role="alert">页面加载失败，请刷新后重试。</p>
+      {/await}
     {:else if page === 'settings'}
-      <DeviceSettings bind:changed {notify} {onSessionExpired}/>
+      {#await import('./DeviceSettings.svelte')}
+        <div class="loading" role="status">正在加载…</div>
+      {:then panel}
+        <svelte:component this={panel.default} bind:changed {notify} {onSessionExpired}/>
+      {:catch}
+        <p class="error" role="alert">页面加载失败，请刷新后重试。</p>
+      {/await}
     {:else}
-      <ConfigSync bind:changed {onSessionExpired}/>
+      {#await import('./ConfigSync.svelte')}
+        <div class="loading" role="status">正在加载…</div>
+      {:then panel}
+        <svelte:component this={panel.default} bind:changed {onSessionExpired}/>
+      {:catch}
+        <p class="error" role="alert">页面加载失败，请刷新后重试。</p>
+      {/await}
     {/if}
   </div>
 </main>

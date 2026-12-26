@@ -231,23 +231,54 @@ int sbl_enroll(sbj* p, const char* url, const char* code, sb_err* err) {
     sb_device_credential_free(&cred);
     return 0;
 }
+static const sbj* saved_preferences(const sbj* p) {
+    return sbj_get(sbj_get(sbj_get(p, "config_sync"), "agent_settings"),
+                   "linux_preferences");
+}
+
+/* Project just the four desktop-owned fields. During the two-second status
+ * poll, compare the borrowed nodes in place. Copy only for a sync request. */
+static bool project_preferences(const sbj* p, sbj* output) {
+    const sbj *saved = saved_preferences(p), *settings = sbj_get(p, "settings"),
+              *subscriptions = sbj_get(p, "subscriptions");
+    int64_t minutes = sbj_get_int(p, "refresh_minutes", 360);
+    const sbj enabled = {.type = SBJ_BOOL, .v.b = true};
+    const sbj interval = {.type = SBJ_INT, .v.i = minutes};
+    const struct {
+        const char* name;
+        const sbj* value;
+    } fields[] = {
+        {"settings", sbj_obj_len(settings) ? settings : NULL},
+        {"subscriptions", sbj_arr_len(subscriptions) ? subscriptions : NULL},
+        {"system_proxy", sbj_get_bool(p, "system_proxy", false) ? &enabled : NULL},
+        {"refresh_minutes", minutes != 360 ? &interval : NULL},
+    };
+    if (!output && saved && !sbj_is_object(saved))
+        return true;
+    for (size_t i = 0; i < G_N_ELEMENTS(fields); ++i) {
+        const char* key = fields[i].name;
+        const sbj* value = fields[i].value;
+        if (output) {
+            if (value)
+                sbj_set(output, key, sbj_clone(value));
+            else
+                sbj_del(output, key);
+        } else {
+            const sbj* previous = sbj_get(saved, key);
+            if (value ? !sbj_equal(value, previous) : previous != NULL)
+                return true;
+        }
+    }
+    return false;
+}
 static sbj* sync_preferences(const sbj* p) {
-    const sbj* previous = sbj_get(sbj_get(sbj_get(p, "config_sync"), "agent_settings"), "linux_preferences");
+    const sbj* previous = saved_preferences(p);
     sbj* out = sbj_is_object(previous) ? sbj_clone(previous) : sbj_object();
-    sbj_del(out, "settings"); sbj_del(out, "subscriptions"); sbj_del(out, "refresh_minutes"); sbj_del(out, "system_proxy");
-    if (sbj_obj_len(sbj_get(p, "settings"))) sbj_set(out, "settings", sbj_clone(sbj_get(p, "settings")));
-    if (sbj_arr_len(sbj_get(p, "subscriptions"))) sbj_set(out, "subscriptions", sbj_clone(sbj_get(p, "subscriptions")));
-    if (sbj_get_bool(p, "system_proxy", false)) sbj_set_bool(out, "system_proxy", true);
-    if (sbj_get_int(p, "refresh_minutes", 360) != 360) sbj_set_int(out, "refresh_minutes", sbj_get_int(p, "refresh_minutes", 360));
+    project_preferences(p, out);
     return out;
 }
 bool sbl_sync_pending(const sbj* p) {
-    const sbj* snapshot = sbj_get(p, "config_sync");
-    if (!snapshot) return false;
-    const sbj* saved = sbj_get(sbj_get(snapshot, "agent_settings"), "linux_preferences");
-    sbj* current = sync_preferences(p);
-    bool pending = saved ? !sbj_equal(current, saved) : sbj_obj_len(current) != 0;
-    sbj_free(current); return pending;
+    return sbj_get(p, "config_sync") && project_preferences(p, NULL);
 }
 static int sync_apply_preferences(sbj* p, const sbj* state, sb_err* err) {
     const sbj* preferences = sbj_get(sbj_get(state, "agent_settings"), "linux_preferences");
@@ -268,13 +299,18 @@ static int sync_exchange(sbj* p, sb_agent_client* client, sbj** output, sb_err* 
     sbj* remote = sb_agent_client_config_state(client, NULL, err);
     if (!remote) return -1;
     const sbj* snapshot = sbj_get(p, "config_sync");
-    sbj* current = sync_preferences(p);
-    bool migrate = !snapshot && !sbj_get_bool(remote, "agent_settings_initialized", false) && !sbj_obj_len(sbj_get(remote, "agent_settings")) && sbj_obj_len(current);
+    bool migrate = !snapshot && !sbj_get_bool(remote, "agent_settings_initialized", false) &&
+                   !sbj_obj_len(sbj_get(remote, "agent_settings"));
     if (migrate || sbl_sync_pending(p)) {
+        sbj* current = sync_preferences(p);
         const sbj* expected = snapshot ? snapshot : remote;
         sbj *update = sbj_object(), *settings = sbj_clone(sbj_get(expected, "agent_settings"));
-        if (sbj_obj_len(current)) sbj_set(settings, "linux_preferences", sbj_clone(current));
-        else sbj_del(settings, "linux_preferences");
+        if (sbj_obj_len(current)) {
+            sbj_set(settings, "linux_preferences", current);
+        } else {
+            sbj_free(current);
+            sbj_del(settings, "linux_preferences");
+        }
         sbj_set(update, "base_version", sbj_clone(sbj_get(expected, "base_version")));
         sbj_set(update, "patch_version", sbj_clone(sbj_get(expected, "patch_version")));
         sbj_set(update, "patch", sbj_clone(sbj_get(expected, "patch")));
@@ -282,12 +318,12 @@ static int sync_exchange(sbj* p, sb_agent_client* client, sbj** output, sb_err* 
         if (!sbj_equal(sbj_get(update, "patch"), sbj_get(remote, "patch")) ||
             !sbj_equal(settings, sbj_get(remote, "agent_settings"))) {
             sbj* accepted = sb_agent_client_config_state(client, update, err);
-            if (!accepted) { sbj_free(update); sbj_free(current); sbj_free(remote); return -1; }
+            if (!accepted) { sbj_free(update); sbj_free(remote); return -1; }
             sbj_free(remote); remote = accepted;
         }
         sbj_free(update);
     }
-    sbj_free(current); *output = remote; return 0;
+    *output = remote; return 0;
 }
 int sbl_sync_resolve_profile(sbj* p, bool keep_local, bool* changed, sb_err* err) {
     if (!sbj_string_is(sbj_get(p, "mode"), "managed"))

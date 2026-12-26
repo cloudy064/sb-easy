@@ -180,11 +180,14 @@ sbj* lite_compile(const lite_options* opt, const sbj* state) {
         const sbj* v = sbj_get(src, keys[i]);
         if (v && !portable(v, 0))
             goto fail;
-        if (v)
+        /* Direct mode still validates the original tree, but never copies
+         * thousands of proxy credentials just to immediately discard them. */
+        if (v && !(bypass && !strcmp(keys[i], "outbounds")))
             sbj_set(cfg, keys[i], sbj_clone(v));
     }
-    sbj* out = sbj_get(cfg, "outbounds");
-    if (!sbj_arr_len(out) || (!bypass && !select_nodes(out, settings, opt)))
+    const sbj* out = sbj_get(src, "outbounds");
+    if (!sbj_arr_len(out) ||
+        (!bypass && !select_nodes(sbj_get(cfg, "outbounds"), settings, opt)))
         goto fail;
     sbj* route = sbj_get_or_object(cfg, "route");
     if (!sbj_is_object(route))
@@ -229,8 +232,8 @@ sbj* lite_compile(const lite_options* opt, const sbj* state) {
             target = sbj_get_str(route, "final", "");
             if (!*target || !strcmp(target, "direct"))
                 target = by_tag(out, "Proxy") ? "Proxy" : "auto";
-            if (!by_tag(out, target) ||
-                sbj_string_is(sbj_get(by_tag(out, target), "type"), "direct"))
+            const sbj* selected = by_tag(out, target);
+            if (!selected || sbj_string_is(sbj_get(selected, "type"), "direct"))
                 goto fail;
         }
         char* copy = sb_strdup(target);

@@ -1,23 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import AppIcon from './components/AppIcon.vue'
-import SubscriptionsPanel from './components/SubscriptionsPanel.vue'
 import ServiceRouting from './components/ServiceRouting.vue'
+import NshDirectory from './components/NshDirectory.vue'
+import { useDirectory } from './useDirectory'
 import TailscalePanel from './components/TailscalePanel.vue'
 import LocalGroupEditor from './components/LocalGroupEditor.vue'
-import ManagementSettingsPanel from './components/ManagementSettings.vue'
 import UsageModePanel from './components/UsageMode.vue'
-import PreferencesPanel from './components/PreferencesPanel.vue'
-import UpdatesPanel from './components/UpdatesPanel.vue'
 import HealthSettingsPanel from './components/HealthSettings.vue'
 import { subscriptionNotices } from './lib/health'
-import RoutingDiagnostics from './components/RoutingDiagnostics.vue'
-import DiagnosticUploadPanel from './components/DiagnosticUploadPanel.vue'
 import { panelProtocol } from './lib/protocol'
-import ExtensionView from './components/ExtensionView.vue'
-import ExtensionsPanel from './components/ExtensionsPanel.vue'
-import NetworkToolsView from './components/NetworkToolsView.vue'
-import LogsView from './components/LogsView.vue'
 import type { ExtensionId, ExtensionInfo } from './lib/protocol'
 import { rates, shortVersion, nodeKind, telemetryMethod } from './lib/dashboard'
 import brandMark from './mark.svg'
@@ -28,10 +20,22 @@ import { configStage } from './lib/config'
 import { connectionActions, runtimeDetail } from './lib/connection'
 import type { HealthPolicy, SubscriptionImport, ManagementSettings, LocalRoutingGroup, ConfigSummary, EnrollmentResult, HelloResult, Method, StatusResult, ConfigInspection, RuntimeSummary, ProxyNode } from './lib/protocol'
 
+const SubscriptionsPanel = defineAsyncComponent(() => import('./components/SubscriptionsPanel.vue'))
+const ManagementSettingsPanel = defineAsyncComponent(() => import('./components/ManagementSettings.vue'))
+const UpdatesPanel = defineAsyncComponent(() => import('./components/UpdatesPanel.vue'))
+const RoutingDiagnostics = defineAsyncComponent(() => import('./components/RoutingDiagnostics.vue'))
+const DiagnosticUploadPanel = defineAsyncComponent(() => import('./components/DiagnosticUploadPanel.vue'))
+const ExtensionView = defineAsyncComponent(() => import('./components/ExtensionView.vue'))
+const ExtensionsPanel = defineAsyncComponent(() => import('./components/ExtensionsPanel.vue'))
+const NetworkToolsView = defineAsyncComponent(() => import('./components/NetworkToolsView.vue'))
+const LogsView = defineAsyncComponent(() => import('./components/LogsView.vue'))
+const PreferencesPanel = defineAsyncComponent(() => import('./components/PreferencesPanel.vue'))
+
 type ConnectionState = 'checking' | 'online' | 'offline' | 'host_missing'
 const bridge = new NativeBridge(findLocalTransport())
 type Page = 'connections' | 'logs' | 'rules' | 'extensions' | 'http-debug' | 'capture' | 'statistics' | 'network-tools' | 'overview' | 'proxies' | 'profiles' | 'activity' | 'settings' | 'diagnostics'
 const page = ref<Page>('overview')
+const hasOpenedSettings = ref(false)
 const toolsOpen = ref(true)
 const menuOpen = ref(false)
 const modeOpen = ref(false)
@@ -71,7 +75,7 @@ const currentPage = computed(() => navigation.find(item => item.id === page.valu
   (page.value === 'settings'
     ? { label: '设置', description: '管理外观、状态刷新和设备信息。' }
     : { label: '连接诊断', description: '查看节点延迟和路由测试结果。' }))
-const inspection = ref<ConfigInspection | null>(null)
+const inspection = shallowRef<ConfigInspection | null>(null)
 const catalogIssue = ref('')
 const runtime = shallowRef<RuntimeSummary | null>(null)
 const liveNodes = shallowRef<ProxyNode[] | null>(null)
@@ -115,15 +119,37 @@ let telemetryTimer: ReturnType<typeof setTimeout> | undefined
 const catalog = computed(() => catalogSource.value === 'active' ? inspection.value?.active : inspection.value?.candidate)
 const displayNodes = computed(() => (catalogSource.value === 'active' && liveNodes.value?.length ? liveNodes.value : catalog.value?.nodes ?? []).filter(node => !node.tag.startsWith('sb-easy-local-')))
 const groups = computed(() => displayNodes.value.filter(item => item.member_count > 0))
-const filteredNodes = computed(() => displayNodes.value.filter(item =>
-  (!sourceFilter.value || (sourceMap.value.get(item.tag)?.key ?? 'unknown') === sourceFilter.value) &&
-  (nodeFilter.value === 'all' || (nodeFilter.value === 'groups' ? item.member_count > 0 : item.member_count === 0)) &&
-  `${item.tag} ${item.type} ${item.selected}`.toLowerCase().includes(search.value.toLowerCase())))
+const { available: hasDirectory, compact, failed: directoryFailed, toggle, fallback } = useDirectory()
+const filteredNodes = computed(() => {
+  const query = compact.value ? '' : search.value.toLowerCase()
+  if (!query && !sourceFilter.value && nodeFilter.value === 'all') return displayNodes.value
+  return displayNodes.value.filter(item =>
+    (!sourceFilter.value || (sourceMap.value.get(item.tag)?.key ?? 'unknown') === sourceFilter.value) &&
+    (nodeFilter.value === 'all' || (nodeFilter.value === 'groups' ? item.member_count > 0 : item.member_count === 0)) &&
+    (!query || `${item.tag} ${item.type} ${item.selected}`.toLowerCase().includes(query)))
+})
+const directoryNodes = computed(() => ({
+  title: sourceLabel.value,
+  action: '详情',
+  rows: filteredNodes.value.map((node, index) => ({
+    id: JSON.stringify([catalogSource.value, index, node.tag]),
+    name: nodeLabel(node.tag) || '未命名出站',
+    detail: nodeKind(node.type) + (node.tag === catalog.value?.final ? ' · 默认出口' : ''),
+    group: sourceMap.value.get(node.tag)?.name || '其他 / 未知来源',
+    latency: node.delay || null,
+  })),
+}))
+const selectedRow = ref('')
+const detailNode = computed(() => {
+  const index = directoryNodes.value.rows.findIndex(row => row.id === selectedRow.value)
+  return filteredNodes.value[index]
+})
 const runningCatalog = computed(() => inspection.value?.active ?? inspection.value?.candidate)
 const proxyEndpoint = computed(() => runningCatalog.value?.inbounds.find(item => ['mixed', 'socks', 'http'].includes(item.type)))
 const sourceLabel = computed(() => catalogSource.value === 'active' ? '当前运行配置' : '已下载候选配置')
 function selectPage(value: Page): void {
   if (page.value !== value && !operation.value && !actionFailed.value) actionNotice.value = ''
+  if (value === 'settings') hasOpenedSettings.value = true
   page.value = value
   menuOpen.value = false
   if (['profiles', 'rules', 'activity'].includes(value)) toolsOpen.value = true
@@ -773,7 +799,7 @@ onBeforeUnmount(() => {
 
       <template v-else-if="page === 'proxies'">
         <SubscriptionsPanel :summary="subscriptionSummary" :independent="status?.mode === 'independent'" :disabled="!canAct('subscriptions.import')" :busy="operation === 'subscription'" :filter="sourceFilter" @filter="sourceFilter = $event" @add="input => changeSubscription('add', '', input)" @refresh="id => changeSubscription('refresh', id)" @remove="id => changeSubscription('remove', id)" />
-        <div class="content-toolbar nodes-toolbar"><div class="segments" aria-label="配置来源"><button :class="{ active: catalogSource === 'active' }" @click="catalogSource = 'active'">当前运行</button><button :class="{ active: catalogSource === 'candidate' }" @click="catalogSource = 'candidate'">已下载配置</button></div><label class="search-box"><AppIcon name="search" /><input v-model="search" placeholder="搜索节点或协议" aria-label="搜索节点" /></label>
+        <div class="content-toolbar nodes-toolbar"><div class="segments" aria-label="配置来源"><button :class="{ active: catalogSource === 'active' }" @click="catalogSource = 'active'">当前运行</button><button :class="{ active: catalogSource === 'candidate' }" @click="catalogSource = 'candidate'">已下载配置</button></div><label v-if="!compact" class="search-box"><AppIcon name="search" /><input v-model="search" placeholder="搜索节点或协议" aria-label="搜索节点" /></label>
           <button class="secondary-button" @click="selectPage('diagnostics')"><AppIcon name="diagnostics" />测速与路由测试</button>
         </div>
         <div class="data-source-line"><span>{{ sourceLabel }} · <code>{{ shortVersion(catalog?.etag) }}</code></span><span v-if="catalog">{{ catalog.node_count }} 个出站</span></div>
@@ -783,7 +809,18 @@ onBeforeUnmount(() => {
         <template v-else>
           <section v-if="groups.length" class="proxy-groups"><article v-for="group in groups" :key="group.tag" class="panel group-card"><div class="section-heading"><span class="group-icon"><AppIcon name="proxies" /></span><span class="status-tag">{{ nodeKind(group.type) }}</span></div><h2>{{ group.tag }}</h2><p>当前出口</p><strong>{{ group.selected || '由内核自动选择' }}</strong><span class="group-count">{{ group.member_count }} 个成员 · {{ catalogSource === 'active' && runtime ? '内核实时状态' : '配置初始值' }}</span></article></section>
           <div class="section-heading node-heading"><h2>节点列表 <span>{{ filteredNodes.length }}</span></h2><div class="segments"><button :class="{ active: nodeFilter === 'all' }" @click="nodeFilter = 'all'">全部</button><button :class="{ active: nodeFilter === 'nodes' }" @click="nodeFilter = 'nodes'">节点</button><button :class="{ active: nodeFilter === 'groups' }" @click="nodeFilter = 'groups'">代理组</button></div></div>
-          <div class="node-grid"><article v-for="(node, index) in filteredNodes" :key="`${node.tag}-${index}`" class="node-card" :class="{ 'default-node': node.tag === catalog.final }"><div class="node-avatar"><AppIcon :name="node.member_count ? 'layers' : 'globe'" /></div><div class="node-copy"><h3>{{ nodeLabel(node.tag) || '未命名出站' }}</h3><span>{{ nodeKind(node.type) }} · {{ sourceMap.get(node.tag)?.name ?? '其他 / 未知来源' }}<b v-if="node.tag === catalog.final">默认出口</b></span></div><span class="node-delay" :class="{ measured: node.delay }"><AppIcon v-if="node.delay" name="signal" />{{ node.delay ? `${node.delay} ms` : '未测速' }}</span><details v-if="node.members.length"><summary>查看组成员</summary><ul><li v-for="member in node.members" :key="member">{{ member }}</li></ul><p v-if="node.member_count > node.members.length">另有 {{ node.member_count - node.members.length }} 个成员</p></details></article></div>
+          <button v-if="hasDirectory" class="secondary-button" :aria-pressed="compact" @click="toggle">{{ compact ? '返回标准列表' : 'NSH 紧凑视图' }}</button>
+          <p v-if="directoryFailed" class="input-hint" role="status">紧凑视图加载失败，已恢复标准列表。</p>
+          <template v-if="compact">
+            <section v-if="selectedRow && detailNode" class="panel" aria-live="polite">
+              <h3>{{ nodeLabel(detailNode.tag) || '未命名出站' }}</h3>
+              <p>{{ nodeKind(detailNode.type) }} · {{ detailNode.delay ? detailNode.delay + ' ms' : '未测速' }}</p>
+              <p v-if="detailNode.member_count">共 {{ detailNode.member_count }} 个成员 · {{ detailNode.members.join('、') }}</p>
+              <button class="text-button" @click="selectedRow = ''">收起详情</button>
+            </section>
+            <NshDirectory :snapshot="directoryNodes" @choose="selectedRow = $event" @fallback="fallback" />
+          </template>
+          <div v-else class="node-grid"><article v-for="(node, index) in filteredNodes" :key="`${node.tag}-${index}`" class="node-card" :class="{ 'default-node': node.tag === catalog.final }"><div class="node-avatar"><AppIcon :name="node.member_count ? 'layers' : 'globe'" /></div><div class="node-copy"><h3>{{ nodeLabel(node.tag) || '未命名出站' }}</h3><span>{{ nodeKind(node.type) }} · {{ sourceMap.get(node.tag)?.name ?? '其他 / 未知来源' }}<b v-if="node.tag === catalog.final">默认出口</b></span></div><span class="node-delay" :class="{ measured: node.delay }"><AppIcon v-if="node.delay" name="signal" />{{ node.delay ? `${node.delay} ms` : '未测速' }}</span><details v-if="node.members.length"><summary>查看组成员</summary><ul><li v-for="member in node.members" :key="member">{{ member }}</li></ul><p v-if="node.member_count > node.members.length">另有 {{ node.member_count - node.members.length }} 个成员</p></details></article></div>
           <div v-if="!filteredNodes.length" class="panel empty-inline"><p>没有匹配的节点</p><button class="text-button" @click="search = ''; nodeFilter = 'all'; sourceFilter = ''">清除筛选</button></div><p class="collection-note">可在“连接概览”切换出口，在“连接诊断”测量延迟。</p><p v-if="catalog.node_count > catalog.nodes.length" class="collection-note">配置包含 {{ catalog.node_count }} 个出站，当前最多展示 1024 个。</p>
         </template>
 
@@ -865,7 +902,7 @@ onBeforeUnmount(() => {
           <details v-if="hello" class="protocol-details"><summary>服务支持的操作</summary><ul><li v-for="method in hello.supported_methods" :key="method"><code>{{ method }}</code></li></ul></details>
         </section>
 </template>
-      <PreferencesPanel v-if="supports('preferences.export')" v-show="page === 'settings'" :sync-enabled="page === 'settings' && supports('preferences.sync')" :bridge="bridge" :disabled="locked" :configured="enrollment?.enrolled === true || status?.mode === 'independent'" :running="status?.core_running === true" @busy="preferencesBusy" @applied="refresh" />
+      <PreferencesPanel v-if="hasOpenedSettings && supports('preferences.export')" v-show="page === 'settings'" :sync-enabled="page === 'settings' && supports('preferences.sync')" :bridge="bridge" :disabled="locked" :configured="enrollment?.enrolled === true || status?.mode === 'independent'" :running="status?.core_running === true" @busy="preferencesBusy" @applied="refresh" />
       <footer class="page-footer"><span><i :class="{ ready: connection === 'online' }"></i>{{ deviceMetadata?.host_name || 'Windows 客户端' }} · 服务 {{ serviceLabel }}</span><span>最近检查 {{ checkedTime }} · {{ autoRefresh ? '自动刷新' : '手动刷新' }}</span></footer>
     </main>
   </div>

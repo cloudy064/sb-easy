@@ -5,7 +5,27 @@
 #include <string.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, err.msg); exit(1); } } while (0)
 static sb_err err;
+static void pending_projection(void) {
+    sbj* p = sbl_new_profile("Pending changes");
+    sbj* snapshot = sbj_get_or_object(p, "config_sync");
+    sbj* settings = sbj_get_or_object(snapshot, "agent_settings");
+    sbj* saved = sbj_get_or_object(settings, "linux_preferences");
+    sbj_set_str(saved, "future_field", "server-only");
+    CHECK(!sbl_sync_pending(p));
+    sbj_set_bool(saved, "system_proxy", false);
+    CHECK(sbl_sync_pending(p)); /* Explicit defaults are removed when sent. */
+    sbj_del(saved, "system_proxy");
+    sbj* subs = sbj_get(p, "subscriptions");
+    sbj_arr_push(subs, sbj_parse_cstr("{\"nodes\":[{\"tag\":\"test\"}]}"));
+    CHECK(sbl_sync_pending(p));
+    sbj_set(saved, "subscriptions", sbj_clone(subs));
+    CHECK(!sbl_sync_pending(p));
+    sbj_set_str(sbj_arr_at(sbj_get(sbj_arr_at(subs, 0), "nodes"), 0), "tag", "rename");
+    CHECK(sbl_sync_pending(p));
+    sbj_free(p);
+}
 int main(int argc, char** argv) {
+    pending_projection();
     CHECK(argc == 2);
     sbj* p = sbl_new_profile("Sync fixture");
     sbj_set_str(p, "mode", "managed"); sbj_set_str(p, "server", argv[1]); sbj_set_str(p, "token", "fixture-token");

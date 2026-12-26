@@ -14,82 +14,84 @@
       </div>
     </div>
 
-    <!-- Latency-tier stats — click a chip to filter -->
-    <div class="stat-bar">
-      <button v-for="s in statChips" :key="s.key" class="stat-chip" :class="[s.cls, { active: tierFilter === s.key }]" @click="toggleTier(s.key)">
-        <span class="stat-count">{{ s.count }}</span>
-        <span class="stat-label">{{ s.label }}</span>
-      </button>
-    </div>
-
-    <div class="node-filters">
-      <input v-model="search" type="search" :placeholder="zh ? '搜索节点名称或服务器' : 'Filter by name or tag...'" />
-      <select v-model="filterType"  :aria-label="zh ? '协议' : 'Protocol'">
-        <option value="">{{ zh ? '全部协议' : 'All Protocols' }}</option>
-        <option value="shadowsocks">Shadowsocks</option>
-        <option value="vmess">VMess</option>
-        <option value="trojan">Trojan</option>
-        <option value="vless">VLESS</option>
-        <option value="hysteria2">Hysteria2</option>
-        <option value="tuic">TUIC</option>
-        <option value="socks">SOCKS5</option>
-        <option value="http">HTTP</option>
-      </select>
-      <select v-model="filterSource"  :aria-label="zh ? '订阅来源' : 'Source'">
-        <option value="">{{ zh ? '全部来源' : 'All sources' }}</option>
-        <option value="__manual__">{{ zh ? '手动添加' : 'Manual' }}</option>
-        <option v-for="s in subs" :key="s.id" :value="s.id">{{ s.name }}</option>
-      </select>
-      <span class="text-xs text-muted" v-if="store.nodes.length">
-        {{ filteredNodes.length }} / {{ store.nodes.length }} {{ zh ? '个节点' : 'nodes' }}
-      </span>
-    </div>
-
-    <div v-if="store.loading" class="loading-center"><div class="spinner"></div></div>
-    <div v-else-if="filteredNodes.length === 0" class="empty-state">
-      <span class="empty-icon">···</span>
-      <p>{{ store.nodes.length ? (zh ? '没有匹配的节点' : 'No matching nodes') : (zh ? '还没有节点。可以手动添加或从订阅导入。' : 'Add a node or import a subscription to get started.') }}</p>
-    </div>
-
-    <div v-else class="card node-list">
-      <div class="node-row row-title">
-        <span>{{ zh ? '节点与服务器' : 'Node and server' }}</span>
-        <span>{{ zh ? '来源' : 'Source' }}</span><span>{{ zh ? '延迟' : 'Latency' }}</span>
-        <span>{{ zh ? '启用' : 'Enabled' }}</span><span>{{ zh ? '操作' : 'Actions' }}</span>
+    <NshList :snapshot="nodeSnapshot" @choose="openNode">
+      <!-- Latency-tier stats — click a chip to filter -->
+      <div class="stat-bar">
+        <button v-for="s in statChips" :key="s.key" class="stat-chip" :class="[s.cls, { active: tierFilter === s.key }]" @click="toggleTier(s.key)">
+          <span class="stat-count">{{ s.count }}</span>
+          <span class="stat-label">{{ s.label }}</span>
+        </button>
       </div>
-      <article v-for="node in visibleNodes" :key="node.id" class="node-card node-row">
-        <div class="node-info">
-          <span :class="['protocol-badge', protocolBadge(node.node_type)]">{{ protocolLabel(node.node_type) }}</span>
-          <h3 class="node-tag truncate" :title="node.tag">{{ node.tag }}</h3>
-          <span class="node-endpoint truncate">{{ node.server }}:{{ node.server_port }}</span>
-        </div>
-        <span class="source-badge truncate">{{ sourceLabel(node) }}</span>
-          <div class="latency-group">
-            <span v-if="node.latency !== null" class="latency-value" :class="latencyColor(node.latency)">{{ node.latency }}<span class="latency-unit">ms</span></span>
-            <span v-else-if="node.last_latency_test" class="latency-dead">{{ t('proxies.tier.dead') }}</span>
-            <span v-else class="latency-untested">{{ t('proxies.tier.untested') }}</span>
-            <button class="latency-test-btn" :disabled="!!batchTotal || testing.has(node.id)" :title="t('proxies.test.one')" :aria-label="t('proxies.test.one') + ' · ' + node.tag" @click="testOne(node)">
-              <span v-if="testing.has(node.id)" class="spinner-sm"></span>
-              <svg v-else width="13" height="13" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M15.5 9a6.5 6.5 0 1 1-2-4.7" stroke-linecap="round"/><path d="M15.5 3v3h-3"/>
-              </svg>
-            </button>
-          </div>
-        <label class="toggle">
-          <input type="checkbox" :aria-label="node.tag" :checked="node.enabled" @change="toggleNode(node)" />
-          <span class="slider"></span>
-        </label>
-        <div class="row-actions">
-          <button class="btn-ghost btn-sm" @click="editNode(node)">{{ t('hosts.edit') }}</button>
-          <button class="btn-danger btn-sm" @click="confirmDelete(node)">{{ t('action.delete') }}</button>
-        </div>
-      </article>
-    </div>
 
-    <button v-if="!store.loading && visibleNodes.length < filteredNodes.length"
-      ref="moreButton" class="btn-secondary more-nodes" @click="showMore">
-      {{ t('proxies.showMore') }}
-    </button>
+      <div class="node-filters">
+        <input v-model="search" type="search" :placeholder="zh ? '搜索节点名称或服务器' : 'Filter by name or tag...'" />
+        <select v-model="filterType"  :aria-label="zh ? '协议' : 'Protocol'">
+          <option value="">{{ zh ? '全部协议' : 'All Protocols' }}</option>
+          <option value="shadowsocks">Shadowsocks</option>
+          <option value="vmess">VMess</option>
+          <option value="trojan">Trojan</option>
+          <option value="vless">VLESS</option>
+          <option value="hysteria2">Hysteria2</option>
+          <option value="tuic">TUIC</option>
+          <option value="socks">SOCKS5</option>
+          <option value="http">HTTP</option>
+        </select>
+        <select v-model="filterSource"  :aria-label="zh ? '订阅来源' : 'Source'">
+          <option value="">{{ zh ? '全部来源' : 'All sources' }}</option>
+          <option value="__manual__">{{ zh ? '手动添加' : 'Manual' }}</option>
+          <option v-for="s in subs" :key="s.id" :value="s.id">{{ s.name }}</option>
+        </select>
+        <span class="text-xs text-muted" v-if="store.nodes.length">
+          {{ filteredNodes.length }} / {{ store.nodes.length }} {{ zh ? '个节点' : 'nodes' }}
+        </span>
+      </div>
+
+      <div v-if="store.loading" class="loading-center"><div class="spinner"></div></div>
+      <div v-else-if="filteredNodes.length === 0" class="empty-state">
+        <span class="empty-icon">···</span>
+        <p>{{ store.nodes.length ? (zh ? '没有匹配的节点' : 'No matching nodes') : (zh ? '还没有节点。可以手动添加或从订阅导入。' : 'Add a node or import a subscription to get started.') }}</p>
+      </div>
+
+      <div v-else class="card node-list">
+        <div class="node-row row-title">
+          <span>{{ zh ? '节点与服务器' : 'Node and server' }}</span>
+          <span>{{ zh ? '来源' : 'Source' }}</span><span>{{ zh ? '延迟' : 'Latency' }}</span>
+          <span>{{ zh ? '启用' : 'Enabled' }}</span><span>{{ zh ? '操作' : 'Actions' }}</span>
+        </div>
+        <article v-for="node in visibleNodes" :key="node.id" class="node-card node-row">
+          <div class="node-info">
+            <span :class="['protocol-badge', protocolBadge(node.node_type)]">{{ protocolLabel(node.node_type) }}</span>
+            <h3 class="node-tag truncate" :title="node.tag">{{ node.tag }}</h3>
+            <span class="node-endpoint truncate">{{ node.server }}:{{ node.server_port }}</span>
+          </div>
+          <span class="source-badge truncate">{{ sourceLabel(node) }}</span>
+            <div class="latency-group">
+              <span v-if="node.latency !== null" class="latency-value" :class="latencyColor(node.latency)">{{ node.latency }}<span class="latency-unit">ms</span></span>
+              <span v-else-if="node.last_latency_test" class="latency-dead">{{ t('proxies.tier.dead') }}</span>
+              <span v-else class="latency-untested">{{ t('proxies.tier.untested') }}</span>
+              <button class="latency-test-btn" :disabled="!!batchTotal || testing.has(node.id)" :title="t('proxies.test.one')" :aria-label="t('proxies.test.one') + ' · ' + node.tag" @click="testOne(node)">
+                <span v-if="testing.has(node.id)" class="spinner-sm"></span>
+                <svg v-else width="13" height="13" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M15.5 9a6.5 6.5 0 1 1-2-4.7" stroke-linecap="round"/><path d="M15.5 3v3h-3"/>
+                </svg>
+              </button>
+            </div>
+          <label class="toggle">
+            <input type="checkbox" :aria-label="node.tag" :checked="node.enabled" @change="toggleNode(node)" />
+            <span class="slider"></span>
+          </label>
+          <div class="row-actions">
+            <button class="btn-ghost btn-sm" @click="editNode(node)">{{ t('hosts.edit') }}</button>
+            <button class="btn-danger btn-sm" @click="confirmDelete(node)">{{ t('action.delete') }}</button>
+          </div>
+        </article>
+      </div>
+
+      <button v-if="!store.loading && visibleNodes.length < filteredNodes.length"
+        ref="moreButton" class="btn-secondary more-nodes" @click="showMore">
+        {{ t('proxies.showMore') }}
+      </button>
+    </NshList>
 
     <!-- Create Dialog -->
     <div v-if="showCreate" class="modal-overlay" @click.self="showCreate = false">
@@ -270,7 +272,9 @@
 <script setup lang="ts">
 import { useI18n } from '../composables/i18n'
 import Icon from '../components/Icon.vue'
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import NshList from '../components/NshList.vue'
+import { useVisibleRows } from '../composables/visibleRows'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, toRaw } from 'vue'
 import { useProxyNodesStore } from '../stores/proxyNodes'
 import client from '../api/client'
 import type { ProxyNode, ConfigProfile, Subscription } from '../types'
@@ -423,35 +427,47 @@ const statChips = computed(() => [
 ])
 function toggleTier(k: string) { tierFilter.value = (tierFilter.value === k ? '' : k) as '' | Tier }
 
+function nodeSnapshot() {
+  // Keep progress in the header. Send one final set of latencies rather than
+  // copying every node over the NSH bridge after every individual probe.
+  const inBatch = batchTotal.value > 0
+  return {
+    title: t('page.nodes.title'), locale: locale.value, action: t('hosts.edit'),
+    rows: store.nodes.map(n => ({
+      id: n.id, name: n.tag, group: protocolLabel(n.node_type),
+      latency: inBatch ? toRaw(n).latency : n.latency,
+      detail: sourceLabel(n) + (n.enabled ? '' : zh.value ? ' · 已停用' : ' · Disabled'),
+    })),
+  }
+}
+function openNode(id: string) {
+  const node = store.nodes.find(n => n.id === id)
+  if (node) editNode(node)
+}
+
+// Build once on first search. Latency updates leave the searchable fields intact.
+const searchable = computed(() => store.nodes.map(node => ({
+  node, tag: node.tag.toLowerCase(), server: node.server.toLowerCase(),
+})))
 const filteredNodes = computed(() => {
   const query = search.value.toLowerCase()
   const source = filterSource.value
   const type = filterType.value
   const tier = tierFilter.value
-  if (!query && !source && !type && !tier) return store.nodes
-  return store.nodes.filter(n => {
+  const matches = query ? searchable.value
+    .filter(row => row.tag.includes(query) || row.server.includes(query))
+    .map(row => row.node) : store.nodes
+  if (!source && !type && !tier) return matches
+  return matches.filter(n => {
     if (type && n.node_type !== type) return false
     if (source && (n.subscription_id || '__manual__') !== source) return false
-    if (tier && tierOf(n) !== tier) return false
-    return !query || n.tag.toLowerCase().includes(query) || n.server.toLowerCase().includes(query)
+    return !tier || tierOf(n) === tier
   })
 })
 
-// Limit card creation only. Search, counts and batch tests always use the full list.
-const batchSize = 48
-const visibleLimit = ref(batchSize)
-const visibleNodes = computed(() => filteredNodes.value.slice(0, visibleLimit.value))
-const moreButton = ref<HTMLButtonElement | null>(null)
-function showMore() { visibleLimit.value += batchSize }
-watch([search, filterType, filterSource, tierFilter], () => { visibleLimit.value = batchSize })
-watch(moreButton, (button, _, onCleanup) => {
-  if (!button || typeof IntersectionObserver === 'undefined') return
-  const observer = new IntersectionObserver(entries => {
-    if (entries.some(entry => entry.isIntersecting)) showMore()
-  }, { rootMargin: '600px 0px' })
-  observer.observe(button)
-  onCleanup(() => observer.disconnect())
-})
+const { visible: visibleNodes, moreButton, showMore } = useVisibleRows(
+  filteredNodes, [search, filterType, filterSource, tierFilter],
+)
 
 const testing = reactive(new Set<string>())
 const batchDone = ref(0)

@@ -1662,14 +1662,16 @@ static bool no_line_breaks(const char *s) { return !strpbrk(s, "\r\n"); }
 static int h_assets(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
     (void)err;
     const http_exchange *ex = exchange_of(req);
-    const char *relative = req->path + strlen("/assets/");
+    const bool nsh = strncmp(req->path, "/nsh/", 5) == 0;
+    const char *relative = req->path + (nsh ? 5 : 8);
     if (!safe_static_relative_path(relative, ex && ex->path_has_nul)) {
         sb_resp_error(resp, 404, "Static resource not found");
         return 0;
     }
-    char *assets = sb_path_join(req->server->opts.static_directory, "assets");
+    char *assets = sb_path_join(req->server->opts.static_directory, nsh ? "nsh" : "assets");
     resp->file_path = sb_path_join(assets, relative);
-    resp->immutable = true;
+    resp->immutable = !nsh || sb_starts_with(relative, "nsh.") || sb_starts_with(relative, "browser.") ||
+                      sb_starts_with(relative, "app.") || sb_starts_with(relative, "facades/");
     free(assets);
     return 0;
 }
@@ -1701,7 +1703,8 @@ static bool starts_with_ci(const char *s, const char *prefix) { return strncasec
 static sb_http_handler builtin_route(const http_exchange *ex) {
     const char *path = ex->path;
     if (!no_line_breaks(path)) return NULL;
-    if (ex->method == M_GET && starts_with_ci(path, "/assets/")) return h_assets;
+    if (ex->method == M_GET && (starts_with_ci(path, "/assets/") || sb_starts_with(path, "/nsh/")))
+        return h_assets;
     if (ex->method == M_GET && (strcmp(path, "/sb-easy-mark.svg") == 0 || strcmp(path, "/favicon.svg") == 0))
         return h_public_asset;
     if ((ex->method == M_GET || ex->method == M_POST || ex->method == M_PUT || ex->method == M_DELETE ||

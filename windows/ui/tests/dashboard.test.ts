@@ -78,3 +78,18 @@ test('quality weighs success, latency and spread for at most the latest ten comp
   assert.equal(quality([100, 100]).score, 99)
   assert.deepEqual(quality([null, ...Array(10).fill(100)]), { score: 99, count: 10, success: 10 })
 })
+
+import { choiceKey, nodeChoices } from '../src/lib/nodeChoices.js'
+
+test('compact and standard choices respect local groups and non-editable policies', () => {
+  const nodes = [{ tag: 'server', type: 'socks', label: 'My exit', source: 'Home' }]
+  const base = { server: 'A', editable: true, allowDefault: true, nodes }
+  const choices = nodeChoices(base)
+  assert.deepEqual(choices.map(choice => choice.key), ['server', 'default', 'node:server'])
+  assert.equal(choices[2].key, choiceKey('node', 'server'))
+  assert.equal(choices[2].source, 'Home')
+  assert.equal(choices[2].type, 'SOCKS')
+  assert.deepEqual(nodeChoices({ ...base, editable: false }).map(choice => choice.key), ['server'])
+  assert.deepEqual(nodeChoices({ ...base, allowDefault: false, allowServer: false }).map(choice => choice.key), ['node:server'])
+  assert.deepEqual(nodeChoices({ ...base, editable: false, allowServer: false }), [])
+})

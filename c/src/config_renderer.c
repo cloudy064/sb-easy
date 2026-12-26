@@ -1,4 +1,5 @@
 #include "sb/config_renderer.h"
+#include "text_index.h"
 
 #include <arpa/inet.h>
 #include <stdlib.h>
@@ -394,7 +395,7 @@ sbj *sb_config_generate_outbound(const sb_proxy_node *node, sb_err *err) {
 }
 
 sbj *sb_config_generate_outbounds(const sb_proxy_node *nodes, size_t count, sb_err *err) {
-    sbj *seen_counts = sbj_object();
+    sb_text_index seen_counts = sb_text_index_new(count);
     sbj *outbounds = sbj_array();
     sbj *auto_tags = sbj_array();
 
@@ -405,23 +406,22 @@ sbj *sb_config_generate_outbounds(const sb_proxy_node *nodes, size_t count, sb_e
         if (!outbound) {
             sbj_free(outbounds);
             sbj_free(auto_tags);
-            sbj_free(seen_counts);
+            free(seen_counts.slots);
             return NULL;
         }
-        sbj *seen = sbj_getn(seen_counts, node->tag, node->tag_len);
-        if (seen) {
+        size_t occurrence = node->tag
+            ? ++*sb_text_index_slot(seen_counts, node->tag, node->tag_len) : 1;
+        if (occurrence > 1) {
             sb_buf tag = {0};
             sb_buf_append(&tag, node->tag, node->tag_len);
-            sb_buf_printf(&tag, " #%lld", (long long)++seen->v.i);
+            sb_buf_printf(&tag, " #%zu", occurrence);
             sbj_set(outbound, "tag", sbj_strn(tag.p, tag.len));
             sb_buf_free(&tag);
-        } else {
-            sbj_setn(seen_counts, node->tag, node->tag_len, sbj_int(1));
         }
         sbj_arr_push(auto_tags, sbj_clone(sbj_get(outbound, "tag")));
         sbj_arr_push(outbounds, outbound);
     }
-    sbj_free(seen_counts);
+    free(seen_counts.slots);
 
     if (sbj_arr_len(auto_tags) > 0) {
         sbj *urltest = sbj_object();
@@ -454,7 +454,8 @@ static int render_managed(const sb_render_request *request, sbj *config, bool *h
                           sb_err *err) {
     sbj *outbounds = sb_config_generate_outbounds(request->nodes.items, request->nodes.len, err);
     if (!outbounds) return -1;
-    const bool has_auto = outbounds_have_tag(outbounds, "auto");
+    /* The generator always appends the URLTest group for non-empty input. */
+    const bool has_auto = sbj_arr_len(outbounds) > 0;
     *has_proxy = has_auto;
 
     /* host_context.value("capabilities", json::object()) */

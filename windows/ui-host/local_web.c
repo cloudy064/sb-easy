@@ -15,6 +15,8 @@
 #define WEB_IO_TIMEOUT 2000
 #define WEB_REQUEST_TIMEOUT 10000
 
+enum { FRAME_PLUGIN = 1, FRAME_NSH };
+
 typedef struct web_worker {
     struct sbw_local_web *server;
     HANDLE thread;
@@ -70,7 +72,12 @@ static int headers(sbw_local_web *server, SOCKET socket, int status,
         status == 405 ? "Method Not Allowed" : status == 413 ? "Content Too Large" :
         status == 431 ? "Request Header Fields Too Large" : "Internal Server Error";
     char policy[1024];
-    if (frame) {
+    if (frame == FRAME_NSH) {
+        snprintf(policy, sizeof(policy), "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; "
+            "style-src 'self'; img-src 'self' data:; font-src 'self' data:; "
+            "connect-src 'self'; frame-src 'none'; frame-ancestors 'self'; "
+            "base-uri 'none'; form-action 'none'; object-src 'none'");
+    } else if (frame == FRAME_PLUGIN) {
         snprintf(policy, sizeof(policy), "default-src 'none'; script-src %s; "
             "style-src %s 'unsafe-inline'; img-src %s data:; font-src %s data:; "
             "connect-src 'none'; frame-src 'none'; frame-ancestors 'self'; "
@@ -184,7 +191,20 @@ static int json_content_type(const char *value) {
 static const char *static_type(const char *path, int *frame, int *asset) {
     *frame = *asset = 0;
     if (!strcmp(path, "/")) return "text/html; charset=utf-8";
-    if (!strcmp(path, "/plugin-frame.html")) { *frame = 1; return "text/html; charset=utf-8"; }
+    if (!strcmp(path, "/plugin-frame.html")) { *frame = FRAME_PLUGIN; return "text/html; charset=utf-8"; }
+    /* NSH runs in a dedicated same-origin frame. Unlike extension assets,
+     * these resources are not available to null-origin plugin frames. */
+    if (!strncmp(path, "/nsh/", 5)) {
+        if (!strcmp(path, "/nsh/frame.html")) { *frame = FRAME_NSH; return "text/html; charset=utf-8"; }
+        if (!strcmp(path, "/nsh/LICENSE")) return "text/plain; charset=utf-8";
+        const char *suffix = strrchr(path, '.');
+        if (!suffix) return NULL;
+        if (!strcmp(suffix, ".js")) return "text/javascript; charset=utf-8";
+        if (!strcmp(suffix, ".wasm")) return "application/wasm";
+        if (!strcmp(suffix, ".bin")) return "application/octet-stream";
+        if (!strcmp(suffix, ".txt")) return "text/plain; charset=utf-8";
+        return NULL;
+    }
     if (!strcmp(path, "/plugin-frame.js")) { *asset = 1; return "text/javascript; charset=utf-8"; }
     if (!strncmp(path, "/extensions/", 12)) {
         const char *id = path + 12, *slash = strchr(id, '/');

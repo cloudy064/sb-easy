@@ -104,3 +104,12 @@ TEST(strict_documents_reject_duplicate_decoded_keys_and_invalid_utf8) {
     sbj *value = sbj_parse_strict(valid, strlen(valid), NULL, 0); REQUIRE(value); sbj_free(value);
     value = sbj_parse_cstr(invalid[0]); REQUIRE(value); CHECK_EQ_INT(sbj_get_int(value, "key", 0), 2); sbj_free(value);
 }
+
+TEST(string_runs_and_escaped_duplicate_keys) {
+    RT("{\"\":\"\",\"北京\":\"AB\\n上海\\tcd\"}", -1, "{\"\":\"\",\"北京\":\"AB\\n上海\\tcd\"}");
+    const char *text = "{\"key\":1,\"k\\u0065y\":2}";
+    RT(text, -1, "{\"key\":2}");
+    CHECK(sbj_parse_strict(text, strlen(text), NULL, 0) == NULL);
+    CHECK(sbj_parse_cstr("\"prefix\\n\xe0\x80\x80\"") == NULL);
+    CHECK(sbj_parse_cstr("\"prefix\\ntruncated") == NULL);
+}

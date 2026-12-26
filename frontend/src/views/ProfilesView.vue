@@ -9,25 +9,26 @@
       <button class="btn-primary" @click="openCreate">{{ t('profiles.add') }}</button>
     </div>
 
-    <div v-if="loading" class="loading-center"><div class="spinner"></div></div>
-    <div v-else class="section-stack">
-      <article v-for="p in store.profiles" :key="p.id" class="card profile-card">
-        <div class="flex-between">
-          <div>
-            <h3 class="profile-name">{{ p.name }}</h3>
-            <span class="profile-id">{{ p.id }}<span v-if="p.id === 'default'" class="badge badge-gray" style="margin-left:.5rem">{{ t('profiles.builtin') }}</span><span v-if="p.rule_script_enabled" class="badge script-badge" style="margin-left:.5rem">{{ t('profiles.script.badge') }}</span></span>
+    <NshList :snapshot="profileSnapshot" @choose="openProfile">
+      <div v-if="loading" class="loading-center"><div class="spinner"></div></div>
+      <div v-else class="section-stack">
+        <article v-for="p in store.profiles" :key="p.id" class="card profile-card">
+          <div class="flex-between">
+            <div>
+              <h3 class="profile-name">{{ p.name }}</h3>
+              <span class="profile-id">{{ p.id }}<span v-if="p.id === 'default'" class="badge badge-gray" style="margin-left:.5rem">{{ t('profiles.builtin') }}</span><span v-if="p.rule_script_enabled" class="badge script-badge" style="margin-left:.5rem">{{ t('profiles.script.badge') }}</span></span>
+            </div>
+            <div class="flex-center gap-2">
+              <button class="btn-ghost btn-sm quickjs-entry" @click="openScript(p)">QuickJS</button>
+              <button class="btn-ghost btn-sm" @click="openEdit(p)">{{ t('profiles.edit') }}</button>
+              <button v-if="p.id !== 'default'" class="btn-danger btn-sm" @click="deleteTarget = p">{{ t('action.delete') }}</button>
+            </div>
           </div>
-          <div class="flex-center gap-2">
-            <button class="btn-ghost btn-sm quickjs-entry" @click="openScript(p)">QuickJS</button>
-            <button class="btn-ghost btn-sm" @click="openEdit(p)">{{ t('profiles.edit') }}</button>
-            <button v-if="p.id !== 'default'" class="btn-danger btn-sm" @click="deleteTarget = p">{{ t('action.delete') }}</button>
-          </div>
-        </div>
-        <p class="profile-summary text-xs text-muted">{{ summarize(p) }}</p>
-        <ConfigHistory v-if="p.id === 'default'" :disabled="editor.open" @restored="store.fetchProfiles()" />
-      </article>
-    </div>
-
+          <p class="profile-summary text-xs text-muted">{{ summarize(p) }}</p>
+          <ConfigHistory v-if="p.id === 'default'" :disabled="editor.open" @restored="store.fetchProfiles()" />
+        </article>
+      </div>
+    </NshList>
     <!-- Editor -->
     <div v-if="editor.open" class="modal-overlay" @click.self="editor.open = false">
       <div class="modal modal-wide">
@@ -164,6 +165,7 @@ import { useHostsStore } from '../stores/hosts'
 import { useProxyNodesStore } from '../stores/proxyNodes'
 import client from '../api/client'
 import ConfigHistory from '../components/ConfigHistory.vue'
+import NshList from '../components/NshList.vue'
 import RulesEditor from '../components/RulesEditor.vue'
 import type { ConfigProfile } from '../types'
 
@@ -260,6 +262,20 @@ onMounted(async () => {
   await Promise.all([store.fetchProfiles(), nodesStore.fetchNodes()])
   loading.value = false
 })
+
+function profileSnapshot() {
+  return {
+    title: t('page.profiles.title'), locale: locale.value, action: t('profiles.edit'),
+    rows: store.profiles.map(p => ({
+      id: p.id, name: p.name, group: p.mode,
+      detail: p.rule_script_enabled ? 'QuickJS' : p.id === 'default' ? t('profiles.builtin') : '',
+    })),
+  }
+}
+function openProfile(id: string) {
+  const profile = store.profiles.find(p => p.id === id)
+  if (profile) void openEdit(profile)
+}
 
 function summarize(profile: ConfigProfile): string {
   try {

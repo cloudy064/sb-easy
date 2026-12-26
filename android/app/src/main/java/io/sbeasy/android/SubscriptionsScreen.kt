@@ -44,6 +44,7 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<LocalSubscription?>(null) }
     var showEditor by remember { mutableStateOf(false) }
+    var showDirectory by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<LocalSubscription?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -64,6 +65,10 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                 Button(onClick = { editing = null; showEditor = true }, enabled = !busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) {
                     Text("添加订阅或粘贴节点")
+                }
+                if (embeddedPicker != null && subscriptions.size > 1) {
+                    OutlinedButton(onClick = { showDirectory = true }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("搜索并编辑订阅") }
                 }
                 if (mode == ClientMode.MANAGED) OutlinedButton(onClick = {
                     scope.launch { runCatching { CoreGraph.repository.switchMode(ClientMode.STANDALONE) }.onFailure { message = it.message } }
@@ -114,6 +119,17 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
             }
         }
     }
+    if (showDirectory) {
+        val close = { showDirectory = false }
+        val snapshot = remember(subscriptions, busy) { subscriptionDirectory(subscriptions, busy) }
+        DirectorySheet(snapshot, close, close) { id ->
+            if (!busy) subscriptions.firstOrNull { it.id == id }?.let {
+                close()
+                editing = it
+                showEditor = true
+            }
+        }
+    }
     if (showEditor) SubscriptionEditor(editing, onDismiss = { showEditor = false }, onSaved = { report ->
         showEditor = false; message = report
     })
@@ -126,6 +142,16 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
             }) { Text("删除") } }, dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } })
     }
 }
+
+// Editing still takes place in the native dialog. Never send URLs, credentials,
+// raw nodes or provider responses to the embedded directory.
+internal fun subscriptionDirectory(subscriptions: List<LocalSubscription>, busy: Boolean) = mapOf(
+    "title" to "本机订阅", "action" to "编辑",
+    "rows" to subscriptions.map {
+        mapOf("id" to it.id, "name" to it.name, "group" to if (it.remote) "远程订阅" else "本机粘贴",
+            "detail" to "${it.nodes.size} 个节点", "disabled" to busy)
+    },
+)
 
 @Composable
 private fun SubscriptionEditor(record: LocalSubscription?, onDismiss: () -> Unit, onSaved: (String) -> Unit) {

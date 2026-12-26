@@ -42,6 +42,8 @@ def validate(data):
             raise ValueError("Invalid native build number")
     if any(a > b for a, b in zip(version(development["windows"]["version"]), (255, 255, 65535))):
         raise ValueError("Windows version exceeds MSI limits")
+    if type(development["android"].get("nsh_packages", False)) is not bool:
+        raise ValueError("Invalid Android package variant")
     validate_inventory(development, data["published"], preview=False)
     validate_inventory(development, data.get("previews", {}), preview=True)
 
@@ -95,14 +97,19 @@ def validate_inventory(development, inventory, preview):
         if not artifacts:
             raise ValueError("Published platforms need real downloadable artifacts")
         if platform != "apple":
-            expected = package_names(platform, release["version"])
+            expected = package_names(platform, release["version"], release.get("nsh_packages", False))
             if {a["name"]: a["architecture"] for a in artifacts} != expected:
                 raise ValueError(f"Incorrect or incomplete {platform} download inventory")
 
 
-def package_names(platform, app_version):
+def package_names(platform, app_version, nsh_packages=False):
+    if type(nsh_packages) is not bool or (nsh_packages and platform != "android"):
+        raise ValueError("Invalid Android package variant")
     if platform == "android":
-        return {f"sb-easy-android-v{app_version}-{abi}.apk": abi for abi in ANDROID_ABIS}
+        # NSH requires API 26 and does not ship 32-bit x86. Keep the native
+        # x86 APK and require a verified API 24 fallback for all four ABIs.
+        variants = ANDROID_ABIS + (("legacy-universal",) if nsh_packages else ())
+        return {f"sb-easy-android-v{app_version}-{abi}.apk": abi for abi in variants}
     if platform == "windows":
         base = f"sb-easy-{app_version}-windows-x64"
         return {base + ".msi": "x64", base + "-portable.zip": "x64"}
@@ -203,7 +210,7 @@ def sync_preview(data, tag, platforms, directory):
         if old and version(app_version) < version(old["version"]):
             raise ValueError(f"Refusing to downgrade the {platform} preview")
         packages = []
-        for name, arch in package_names(platform, app_version).items():
+        for name, arch in package_names(platform, app_version, identity.get("nsh_packages", False)).items():
             path = directory / name
             packages.append({"name": name, "format": path.suffix[1:], "architecture": arch,
                              "size": path.stat().st_size, "sha256": checked(path), "url": prefix + name})

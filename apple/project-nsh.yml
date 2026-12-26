@@ -1,0 +1,15 @@
+# Optional iOS build. The static SDK belongs only to the UI process.
+include:
+  - project.yml
+targets:
+  SBEasy-iOS:
+    sources:
+      - path: Vendor/nsh/assets/nsh
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Vendor/nsh/NativeShell.xcframework
+        embed: false
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SB_NSH"

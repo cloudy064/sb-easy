@@ -43,6 +43,74 @@ internal fun rememberNodeLabels(standalone: Boolean): NodeLabels {
     return remember(subscriptions) { NodeLabels(subscriptions) }
 }
 
+internal typealias PickerRenderer = @Composable (
+    snapshot: Map<String, Any>,
+    select: (String) -> Unit,
+    fallback: () -> Unit,
+) -> Unit
+
+// Keep the bridge limited to the same display fields as the Compose rows.
+internal fun pickerSnapshot(
+    title: String,
+    nodes: List<ProxyItemSnapshot>,
+    selectedTag: String?,
+    label: NodeLabels,
+    measurements: List<NodeHealthResult>,
+    enabled: Boolean,
+): Map<String, Any> {
+    val health = measurements.associateBy { it.tag }
+    val rows = nodes.map { node ->
+        val automatic = node.tag == LocalRouting.AUTOMATIC
+        val direct = node.tag == "direct"
+        val result = if (automatic || direct) null else health[node.tag]
+        val detail = when {
+            automatic -> "仅使用候选池内的节点"
+            direct -> "不使用代理"
+            else -> listOfNotNull(
+                result?.takeUnless { it.healthy }?.let { "不可用" },
+                result?.quality?.let { "${it.score} 分 · ${it.successes}/${it.samples} 次响应" },
+            ).joinToString(" · ")
+        }
+        buildMap<String, Any> {
+            put("id", node.tag)
+            put("name", if (automatic) "自动选择" else if (direct) "直接连接" else label(node.tag))
+            put("group", node.type)
+            put("detail", detail)
+            put("disabled", !enabled)
+            result?.takeIf { it.healthy }?.latencyMillis?.let { put("latency", it) }
+        }
+    }
+    return buildMap {
+        put("title", title)
+        put("rows", rows)
+        selectedTag?.let { put("selected", it) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DirectorySheet(
+    snapshot: Map<String, Any>,
+    onDismiss: () -> Unit,
+    onFallback: () -> Unit,
+    error: String? = null,
+    onChoose: (String) -> Unit,
+) {
+    val renderer = embeddedPicker ?: return
+    ModalBottomSheet(
+        onDismissRequest = onDismiss, containerColor = SurfaceColor,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onFallback) { Text("使用原生列表") }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+        error?.let { ErrorText(it) }
+        renderer(snapshot, onChoose, onFallback)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NodePicker(
@@ -56,6 +124,16 @@ internal fun NodePicker(
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit,
 ) {
+    var fallback by remember { mutableStateOf(false) }
+    if (embeddedPicker != null && !fallback) {
+        val snapshot = remember(title, nodes, selectedTag, label, measurements, enabled) {
+            pickerSnapshot(title, nodes, selectedTag, label, measurements, enabled)
+        }
+        DirectorySheet(snapshot, onDismiss, { fallback = true }, error) { id ->
+            if (enabled && nodes.any { it.tag == id }) onChoose(id)
+        }
+        return
+    }
     var query by remember { mutableStateOf("") }
     val rows = remember(nodes, query, label) {
         val q = query.trim()

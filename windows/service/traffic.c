@@ -43,11 +43,14 @@ void sbw_traffic_clear(sbw_traffic *t) {
     /* Keep connection counters: clearing must not recount live connections. */
     for (size_t i = sbj_obj_len(t->checkpoints); i > 0; --i) {
         const char *key = sbj_obj_key(t->checkpoints, i - 1);
-        if (sbj_get_int(sbj_obj_val(t->checkpoints, i - 1), "generation", -1) != t->generation)
+        sbj *checkpoint = sbj_obj_val(t->checkpoints, i - 1);
+        if (sbj_get_int(checkpoint, "generation", -1) != t->generation)
             sbj_del(t->checkpoints, key);
+        else
+            sbj_del(checkpoint, "row");
     }
 }
-static sbj *detail(sbw_traffic *t, const sbj *source) {
+static sbj *connection_key(const sbj *source) {
     const sbj *m = sbj_get(source, "metadata");
     const char *path = text(m, "processPath", 32768), *app = path;
     for (const char *p = path; *p; ++p) if (*p == '/' || *p == '\\') app = p + 1;
@@ -58,17 +61,46 @@ static sbj *detail(sbw_traffic *t, const sbj *source) {
     if (strlen(outbound) > 128) outbound = "";
     for (const char *p = outbound; *p; ++p) if ((unsigned char)*p < 32) { outbound = ""; break; }
     const char *rule = text(source, "rule", 96);
-    for (size_t i = 0; i < sbj_arr_len(t->rows); ++i) {
-        sbj *r = sbj_arr_at(t->rows, i);
-        if (sb_streq(app, sbj_get_str(r, "app", "")) && sb_streq(host, sbj_get_str(r, "host", "")) &&
-            sb_streq(outbound, sbj_get_str(r, "outbound", "")) && sb_streq(rule, sbj_get_str(r, "rule", ""))) return r;
+    sbj *key = sbj_object();
+    sbj_set_str(key, "app", app); sbj_set_str(key, "host", host);
+    sbj_set_str(key, "outbound", outbound); sbj_set_str(key, "rule", rule);
+    return key;
+}
+
+static bool same_key(const sbj *row, const sbj *key) {
+    return sbj_equal(sbj_get(row, "app"), sbj_get(key, "app")) &&
+           sbj_equal(sbj_get(row, "host"), sbj_get(key, "host")) &&
+           sbj_equal(sbj_get(row, "outbound"), sbj_get(key, "outbound")) &&
+           sbj_equal(sbj_get(row, "rule"), sbj_get(key, "rule"));
+}
+
+/* Rows only append between clear/restore operations. Cache the array index
+ * in the private checkpoint, and keep the original key for live connections
+ * whose later samples omit metadata. No pointer into a snapshot is retained. */
+static sbj *detail(sbw_traffic *t, sbj *checkpoint, const sbj *source) {
+    int64_t index = sbj_get_int(checkpoint, "row", -1);
+    if (index >= 0) return sbj_arr_at(t->rows, (size_t)index);
+
+    sbj *key = sbj_get(checkpoint, "detail");
+    bool fresh = !key;
+    if (fresh) {
+        key = connection_key(source);
+        sbj_set(checkpoint, "detail", key);
     }
-    if (sbj_arr_len(t->rows) >= DETAIL_LIMIT) { t->limited = true; return NULL; }
-    sbj *r = sbj_object();
-    sbj_set_str(r, "app", app); sbj_set_str(r, "host", host);
-    sbj_set_str(r, "outbound", outbound); sbj_set_str(r, "rule", rule);
-    sbj_set_int(r, "upload", 0); sbj_set_int(r, "download", 0); sbj_set_int(r, "last_seen", 0);
-    sbj_arr_push(t->rows, r); return r;
+    size_t i = 0;
+    while (i < sbj_arr_len(t->rows) && !same_key(sbj_arr_at(t->rows, i), key)) ++i;
+    if (i == sbj_arr_len(t->rows)) {
+        if (i >= DETAIL_LIMIT) {
+            if (fresh) sbj_del(checkpoint, "detail");
+            t->limited = true;
+            return NULL;
+        }
+        sbj *r = sbj_clone(key);
+        sbj_set_int(r, "upload", 0); sbj_set_int(r, "download", 0); sbj_set_int(r, "last_seen", 0);
+        sbj_arr_push(t->rows, r);
+    }
+    sbj_set_int(checkpoint, "row", (int64_t)i);
+    return sbj_arr_at(t->rows, i);
 }
 void sbw_traffic_record(sbw_traffic *t, const sbj *snapshot, DWORD pid) {
     if (!pid || !sbj_is_integer(sbj_get(snapshot, "uploadTotal")) ||
@@ -91,13 +123,6 @@ void sbw_traffic_record(sbw_traffic *t, const sbj *snapshot, DWORD pid) {
         if (!checkpoint) {
             if (sbj_obj_len(t->checkpoints) >= CHECKPOINT_LIMIT) { t->limited = true; continue; }
             checkpoint = sbj_object(); sbj_set(t->checkpoints, id, checkpoint);
-            sbj *row = detail(t, c);
-            /* Preserve attribution when later snapshots omit process/host. */
-            if (row) sbj_set(checkpoint, "detail", sbj_clone(row));
-        }
-        if (!sbj_get(checkpoint, "detail")) {
-            sbj *row = detail(t, c);
-            if (row) sbj_set(checkpoint, "detail", sbj_clone(row));
         }
         sbj_set_int(checkpoint, "generation", t->generation);
         up = count(c, "upload"); down = count(c, "download");
@@ -105,16 +130,9 @@ void sbw_traffic_record(sbw_traffic *t, const sbj *snapshot, DWORD pid) {
         int64_t du = up > old_up ? up - old_up : 0, dd = down > old_down ? down - old_down : 0;
         sbj_set_int(checkpoint, "upload", up > old_up ? up : old_up);
         sbj_set_int(checkpoint, "download", down > old_down ? down : old_down);
-        const sbj *attribution = sbj_get(checkpoint, "detail");
-        if (!attribution || (!du && !dd)) continue;
-        sbj *synthetic = sbj_object(), *metadata = sbj_object(), *chains = sbj_array();
-        sbj_set_str(metadata, "process", sbj_get_str(attribution, "app", ""));
-        sbj_set_str(metadata, "host", sbj_get_str(attribution, "host", ""));
-        sbj_set(synthetic, "metadata", metadata);
-        sbj_arr_push(chains, sbj_str(sbj_get_str(attribution, "outbound", "")));
-        sbj_set(synthetic, "chains", chains); sbj_set_str(synthetic, "rule", sbj_get_str(attribution, "rule", ""));
-        sbj *row = detail(t, synthetic); sbj_free(synthetic);
-        if (!row) continue;
+        if (!du && !dd && sbj_get(checkpoint, "detail")) continue;
+        sbj *row = detail(t, checkpoint, c);
+        if (!row || (!du && !dd)) continue;
         sbj_set_int(row, "upload", plus(count(row, "upload"), du));
         sbj_set_int(row, "download", plus(count(row, "download"), dd));
         sbj_set_int(row, "last_seen", t->sampled_at);
@@ -137,6 +155,8 @@ bool sbw_traffic_restore(sbw_traffic *t, const sbj *saved) {
             sbj_get_int(r, "download", -1) < 0 || sbj_get_int(r, "download", -1) > SAFE_MAX ||
             sbj_get_int(r, "last_seen", -1) < 0 || sbj_get_int(r, "last_seen", -1) > SAFE_MAX) return false;
     }
+    for (size_t i = 0; i < sbj_obj_len(t->checkpoints); ++i)
+        sbj_del(sbj_obj_val(t->checkpoints, i), "row");
     sbj_free(t->rows); t->rows = sbj_clone(rows);
     t->upload = count(saved, "upload"); t->download = count(saved, "download");
     t->sampled_at = count(saved, "sampled_at"); t->cleared_at = count(saved, "cleared_at");

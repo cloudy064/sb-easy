@@ -1,11 +1,13 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
-import client from '../api/client'
+import { computed, ref } from 'vue'
+import client from '../api/client.ts'
 import type { ProxyNode } from '../types'
 
 export const useProxyNodesStore = defineStore('proxyNodes', () => {
   const nodes = ref<ProxyNode[]>([])
   const loading = ref(false)
+  // Latency writes do not alter IDs, so the index survives a full batch.
+  const byId = computed(() => new Map(nodes.value.map(node => [node.id, node])))
 
   async function fetchNodes() {
     loading.value = true
@@ -39,7 +41,7 @@ export const useProxyNodesStore = defineStore('proxyNodes', () => {
     const { data } = await client.post<{ latency: number | null; tested_at: string }>(
       `/proxy/nodes/${id}/test-latency`,
     )
-    const node = nodes.value.find(n => n.id === id)
+    const node = byId.value.get(id)
     if (node) {
       node.latency = data.latency
       node.last_latency_test = data.tested_at

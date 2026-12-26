@@ -8,73 +8,79 @@
       <button class="btn-primary" @click="startAdd"><Icon name="plus" :size="18"/>{{ t('subs.add') }}</button>
     </div>
 
-    <div v-if="store.subs.length" class="flex-between mb-4">
-      <input type="search" v-model.trim="filter" :placeholder="locale === 'zh' ? '搜索订阅名称或来源' : 'Search subscriptions'" style="max-width:340px" />
-      <span class="text-muted text-sm">{{ matching.length }} / {{ store.subs.length }}</span>
-    </div>
-    <div v-if="store.loading" class="loading-center"><div class="spinner"></div></div>
-    <div v-else-if="store.subs.length === 0" class="empty-state">
-      <span class="empty-icon">&infin;</span>
-      <p>{{ t('subs.empty') }}</p>
-    </div>
+    <NshList :snapshot="subscriptionSnapshot" @choose="openSubscription">
+      <div v-if="store.subs.length" class="flex-between mb-4">
+        <input type="search" v-model.trim="filter" :placeholder="locale === 'zh' ? '搜索订阅名称或来源' : 'Search subscriptions'" style="max-width:340px" />
+        <span class="text-muted text-sm">{{ matching.length }} / {{ store.subs.length }}</span>
+      </div>
+      <div v-if="store.loading" class="loading-center"><div class="spinner"></div></div>
+      <div v-else-if="store.subs.length === 0" class="empty-state">
+        <span class="empty-icon">&infin;</span>
+        <p>{{ t('subs.empty') }}</p>
+      </div>
 
-    <div v-else-if="!matching.length" class="empty-state">{{ locale === 'zh' ? '没有匹配的订阅' : 'No matching subscriptions' }}</div>
-    <div v-else class="subscription-grid">
-      <article v-for="sub in matching" :key="sub.id" class="card sub-card">
-        <div class="sub-main">
-          <div class="sub-info">
-            <h3 class="sub-name">
-              <span class="sub-icon"><Icon name="subs" :size="18"/></span>
-              <span class="truncate">{{ sub.name }}</span>
-              <span class="state" :class="{ ready:sub.enabled }">{{ sub.enabled ? (locale === 'zh' ? '已启用' : 'Enabled') : t('subs.paused') }}</span>
-            </h3>
-            <div class="sub-url text-xs font-mono text-muted truncate">{{ sourceOrigin(sub.url) }}</div>
-            <div class="sub-meta">
-              <span v-if="sub.enabled && sub.background_refresh_enabled !== false">{{ t('subs.refreshEvery') }} {{ Math.max(60, sub.refresh_interval) }}{{ t('subs.seconds') }}</span>
-              <span v-else>{{ t(sub.enabled ? 'subs.schedulerDisabled' : 'subs.paused') }}</span>
-              <span class="sub-sep">·</span>
-              <span>{{ t('subs.lastFetched') }}: <strong>{{ sub.last_fetched_at ? formatTime(sub.last_fetched_at) : t('subs.never') }}</strong></span>
+      <div v-else-if="!matching.length" class="empty-state">{{ locale === 'zh' ? '没有匹配的订阅' : 'No matching subscriptions' }}</div>
+      <div v-else class="subscription-grid">
+        <article v-for="sub in visible" :key="sub.id" class="card sub-card">
+          <div class="sub-main">
+            <div class="sub-info">
+              <h3 class="sub-name">
+                <span class="sub-icon"><Icon name="subs" :size="18"/></span>
+                <span class="truncate">{{ sub.name }}</span>
+                <span class="state" :class="{ ready:sub.enabled }">{{ sub.enabled ? (locale === 'zh' ? '已启用' : 'Enabled') : t('subs.paused') }}</span>
+              </h3>
+              <div class="sub-url text-xs font-mono text-muted truncate">{{ sourceOrigin(sub.url) }}</div>
+              <div class="sub-meta">
+                <span v-if="sub.enabled && sub.background_refresh_enabled !== false">{{ t('subs.refreshEvery') }} {{ Math.max(60, sub.refresh_interval) }}{{ t('subs.seconds') }}</span>
+                <span v-else>{{ t(sub.enabled ? 'subs.schedulerDisabled' : 'subs.paused') }}</span>
+                <span class="sub-sep">·</span>
+                <span>{{ t('subs.lastFetched') }}: <strong>{{ sub.last_fetched_at ? formatTime(sub.last_fetched_at) : t('subs.never') }}</strong></span>
+              </div>
+              <div class="sub-meta" v-if="sub.enabled && sub.background_refresh_enabled !== false">
+                {{ t('subs.nextRefresh') }}: {{ sub.next_refresh_at ? formatUnix(sub.next_refresh_at) : t('subs.pending') }}
+              </div>
+              <div class="sub-usage text-xs">
+                <progress v-if="sub.usage?.total && usageBytes(sub) !== undefined"
+                  :value="usageBytes(sub)" :max="sub.usage.total" :aria-label="t('subs.used')"></progress>
+                {{ t('subs.used') }}: {{ formatBytes(usageBytes(sub)) }} · {{ t('subs.total') }}: {{ formatBytes(sub.usage?.total) }}
+                · {{ t('subs.expires') }}: {{ sub.usage?.expire ? formatUnix(sub.usage.expire) : t('subs.unknown') }}
+              </div>
+              <div v-if="sub.last_error" class="text-xs sub-error" role="status">
+                {{ sub.last_error }} · {{ t('subs.failureCount') }}: {{ sub.failure_count }}
+                <span v-if="sub.last_attempt_at"> · {{ formatTime(sub.last_attempt_at) }}</span>
+              </div>
             </div>
-            <div class="sub-meta" v-if="sub.enabled && sub.background_refresh_enabled !== false">
-              {{ t('subs.nextRefresh') }}: {{ sub.next_refresh_at ? formatUnix(sub.next_refresh_at) : t('subs.pending') }}
-            </div>
-            <div class="sub-usage text-xs">
-              <progress v-if="sub.usage?.total && usageBytes(sub) !== undefined"
-                :value="usageBytes(sub)" :max="sub.usage.total" :aria-label="t('subs.used')"></progress>
-              {{ t('subs.used') }}: {{ formatBytes(usageBytes(sub)) }} · {{ t('subs.total') }}: {{ formatBytes(sub.usage?.total) }}
-              · {{ t('subs.expires') }}: {{ sub.usage?.expire ? formatUnix(sub.usage.expire) : t('subs.unknown') }}
-            </div>
-            <div v-if="sub.last_error" class="text-xs sub-error" role="status">
-              {{ sub.last_error }} · {{ t('subs.failureCount') }}: {{ sub.failure_count }}
-              <span v-if="sub.last_attempt_at"> · {{ formatTime(sub.last_attempt_at) }}</span>
+            <div class="sub-actions">
+              <button
+                class="btn-primary btn-sm"
+                @click="runFetch(sub.id)"
+                :disabled="fetchingId !== null"
+              >
+                <span v-if="fetchingId === sub.id" class="spinner" style="width:14px;height:14px;border-width:1.5px"></span>
+                <span v-else>{{ t('subs.fetchNow') }}</span>
+              </button>
+              <button class="btn-secondary btn-sm" @click="editSub(sub)">{{ t('subs.edit') }}</button>
+              <button class="btn-secondary btn-sm" @click="toggleEnabled(sub)" :disabled="saving">{{ t(sub.enabled ? 'subs.pause' : 'subs.resume') }}</button>
+              <button class="btn-danger btn-sm" @click="confirmDelete(sub)">{{ t('subs.delete') }}</button>
             </div>
           </div>
-          <div class="sub-actions">
-            <button
-              class="btn-primary btn-sm"
-              @click="runFetch(sub.id)"
-              :disabled="fetchingId !== null"
-            >
-              <span v-if="fetchingId === sub.id" class="spinner" style="width:14px;height:14px;border-width:1.5px"></span>
-              <span v-else>{{ t('subs.fetchNow') }}</span>
-            </button>
-            <button class="btn-secondary btn-sm" @click="editSub(sub)">{{ t('subs.edit') }}</button>
-            <button class="btn-secondary btn-sm" @click="toggleEnabled(sub)" :disabled="saving">{{ t(sub.enabled ? 'subs.pause' : 'subs.resume') }}</button>
-            <button class="btn-danger btn-sm" @click="confirmDelete(sub)">{{ t('subs.delete') }}</button>
-          </div>
-        </div>
 
-        <!-- Last result preview -->
-        <div v-if="sub.last_fetch_result" class="sub-result">
-          <div class="sub-result-title">{{ t('subs.lastImport') }}</div>
-          <div class="text-xs text-muted">{{ parseResult(sub.last_fetch_result) }}</div>
-          <details v-if="resultErrors(sub.last_fetch_result).length" class="text-xs result-errors">
-            <summary>{{ t('subs.compatibility') }} ({{ resultErrors(sub.last_fetch_result).length }})</summary>
-            <p v-for="(reason, index) in resultErrors(sub.last_fetch_result)" :key="index">{{ reason }}</p>
-          </details>
-        </div>
-      </article>
-    </div>
+          <!-- Last result preview -->
+          <div v-if="sub.last_fetch_result" class="sub-result">
+            <div class="sub-result-title">{{ t('subs.lastImport') }}</div>
+            <div class="text-xs text-muted">{{ parseResult(sub.last_fetch_result) }}</div>
+            <details v-if="resultErrors(sub.last_fetch_result).length" class="text-xs result-errors">
+              <summary>{{ t('subs.compatibility') }} ({{ resultErrors(sub.last_fetch_result).length }})</summary>
+              <p v-for="(reason, index) in resultErrors(sub.last_fetch_result)" :key="index">{{ reason }}</p>
+            </details>
+          </div>
+        </article>
+      </div>
+      <button v-if="!store.loading && visible.length < matching.length"
+        ref="moreButton" type="button" class="btn-secondary more-subs" @click="showMore">
+        {{ text('显示更多订阅', 'Show more subscriptions') }} · {{ visible.length }} / {{ matching.length }}
+      </button>
+    </NshList>
 
     <!-- Fetch Result / Error -->
     <div v-if="fetchResult || fetchError || fetchTimedOut" class="modal-overlay" @click.self="closeResult">
@@ -165,13 +171,15 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import Icon from '../components/Icon.vue'
+import NshList from '../components/NshList.vue'
+import { useVisibleRows } from '../composables/visibleRows'
 import { usePolling } from '../composables/polling'
 import { useRouter } from 'vue-router'
 import { useI18n } from '../composables/i18n'
 import { isSubscriptionFetchTimeout, useSubscriptionsStore } from '../stores/subscriptions'
 import type { Subscription, FetchResult } from '../types'
 
-const { t, locale } = useI18n()
+const { t, locale, text } = useI18n()
 const router = useRouter()
 const store = useSubscriptionsStore()
 
@@ -180,6 +188,22 @@ const matching = computed(() => {
   const query = filter.value.toLowerCase()
   return query ? store.subs.filter(s => s.name.toLowerCase().includes(query) || sourceOrigin(s.url).toLowerCase().includes(query)) : store.subs
 })
+const { visible, moreButton, showMore } = useVisibleRows(matching, [filter], 24)
+
+function subscriptionSnapshot() {
+  return {
+    title: t('page.subscriptions.title'), locale: locale.value, action: t('subs.edit'),
+    rows: store.subs.map(s => ({
+      id: s.id, name: s.name, group: s.enabled ? text('已启用', 'Enabled') : t('subs.paused'),
+      detail: t('subs.lastFetched') + ' · ' + (s.last_fetched_at ? formatTime(s.last_fetched_at) : t('subs.never')),
+    })),
+  }
+}
+function openSubscription(id: string) {
+  const sub = store.subs.find(s => s.id === id)
+  if (sub) editSub(sub)
+}
+
 const showAdd = ref(false)
 const editingId = ref<string | null>(null)
 const saving = ref(false)
@@ -330,6 +354,7 @@ async function doDelete() {
 </script>
 
 <style scoped>
+.more-subs { display:block; margin:1.5rem auto }
 .subscription-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,410px),1fr)); gap:16px }
 .sub-card { padding:20px; display:flex; flex-direction:column }
 .sub-main { display:flex; flex-direction:column; gap:16px; flex:1 }

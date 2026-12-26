@@ -14,7 +14,11 @@ TEST(quickjs_builds_json_route_rules) {
         "\nfunction buildRules(context) {\n  return [{\n    domain_suffix: [\".example.com\"],\n"
         "    outbound: context.outboundTags.includes(\"hk\") ? \"hk\" : \"direct\"\n  }];\n}\n",
         context, &err);
-    REQUIRE(rules != NULL);
+    if (!rules) {
+        sbj_free(context);
+        SB_FAIL_AT("building script rules failed: %s", err.msg);
+        return;
+    }
     CHECK_EQ_INT(sbj_arr_len(rules), 1);
     CHECK_STR(sbj_get_str(sbj_arr_at(rules, 0), "outbound", NULL), "hk");
     sbj_free(rules);

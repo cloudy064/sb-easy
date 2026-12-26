@@ -35,6 +35,12 @@ static char *make_ui_directory(void) {
     char *app = sb_path_join(assets, "app.js");
     const char *js = "document.documentElement.dataset.ui='external';";
     sb_write_file(app, js, strlen(js));
+    char *nsh = sb_path_join(path, "nsh");
+    sb_mkdirs(nsh, 0755);
+    char *frame = sb_path_join(nsh, "frame.html");
+    sb_write_file(frame, "directory", 9);
+    free(frame);
+    free(nsh);
     free(app);
     free(index);
     free(assets);
@@ -423,6 +429,18 @@ TEST(agent_ui_contract) {
     CHECK_STR(static_asset.content_type, "text/javascript; charset=utf-8");
     CHECK_STR(static_asset.cache_control, "public, max-age=31536000, immutable");
     ui_response_free(&static_asset);
+
+    ui_response frame = request(&c, "GET", "/nsh/frame.html", NULL);
+    CHECK_EQ_INT(frame.status, 200);
+    CHECK_STR(frame.body, "directory");
+    CHECK_STR(frame.cache_control, "no-cache");
+    CHECK_STR(frame.frame_options, "SAMEORIGIN");
+    CHECK_CONTAINS(frame.content_security_policy, "'wasm-unsafe-eval'");
+    CHECK_CONTAINS(frame.content_security_policy, "frame-ancestors 'self'");
+    ui_response_free(&frame);
+    frame = request(&c, "GET", "/nsh/missing.js", NULL);
+    CHECK_EQ_INT(frame.status, 404);
+    ui_response_free(&frame);
 
     /* Agent UI should reject invalid login credentials. */
     ui_response invalid_login = request(&c, "POST", "/api/login",

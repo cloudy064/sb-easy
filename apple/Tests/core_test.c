@@ -14,7 +14,32 @@ static size_t find_rule(const sbj *rules, const char *key) {
             return i;
     return SIZE_MAX;
 }
+static void check_import_names(void) {
+    char *error = NULL;
+    sb_buf body = {0};
+    for (unsigned i = 0; i < 257; ++i) {
+        const char *tag = i == 1 ? "region (2)" : i == 3 ? "region (4)" : "region";
+        sb_buf_printf(&body, "trojan://fixture@node-%u.example:443#%s\n", i, tag);
+    }
+    char *output = sba_import_subscription(body.p, body.len, &error);
+    assert(output && !error);
+    sbj *parsed = sbj_parse_cstr(output);
+    const sbj *nodes = sbj_get(parsed, "nodes");
+    assert(sbj_arr_len(nodes) == 256);
+    assert(sbj_get_int(sbj_get(parsed, "report"), "skipped", 0) == 1);
+    assert(sbj_string_is(sbj_get(sbj_arr_at(nodes, 0), "tag"), "region"));
+    for (unsigned i = 1; i < 256; ++i) {
+        char expected[32];
+        snprintf(expected, sizeof expected, "region (%u)", i + 1);
+        assert(sbj_string_is(sbj_get(sbj_arr_at(nodes, i), "tag"), expected));
+    }
+    sbj_free(parsed);
+    sba_free(output);
+    sb_buf_free(&body);
+}
+
 int main(int argc, char **argv) {
+    check_import_names();
     char *error = NULL;
     const char *uri = "trojan://fixture@proxy.example:443?security=tls#one\ntrojan://"
                       "other@proxy.example:443?security=tls#one";

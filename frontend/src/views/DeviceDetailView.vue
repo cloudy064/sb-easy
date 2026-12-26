@@ -108,38 +108,56 @@
         <div class="card domain-stat" :class="{ attention: mixedDomainCount > 0 }"><span>{{ t('device.domains.mixed') }}</span><strong>{{ mixedDomainCount }}</strong></div>
       </div>
       <DeviceTrafficBreakdown v-if="domainStats.length" :key="id" source="domains" :rows="domainStats" />
-      <div class="flex-between mb-3 domain-toolbar">
-        <input v-model.trim="domainSearch" class="domain-search" type="search" :placeholder="t('device.domains.search')" />
-        <span class="text-xs text-muted">{{ t('device.tel.updated') }} {{ ago(telAt) }}</span>
-      </div>
-      <div v-if="!domainStats.length" class="empty-state">
-        <span class="empty-icon">··</span><p>{{ t('device.domains.empty') }}</p>
-      </div>
-      <div v-else class="card domain-table-card">
-        <div class="domain-table-wrap">
-          <div class="domain-row domain-head">
-            <span>{{ t('device.domains.domain') }}</span><span>{{ t('device.domains.route') }}</span>
-            <span class="num">{{ t('device.domains.count') }}</span><span class="num">↓</span><span class="num">↑</span>
-            <span>{{ t('device.domains.rule') }}</span><span>{{ t('device.domains.last') }}</span>
-          </div>
-          <div v-for="(stat, index) in visibleDomainStats" :key="`${stat.domain}-${routeFingerprint(stat)}-${index}`" class="domain-row">
-            <span class="domain-name" :title="stat.domain">
-              <span class="truncate">{{ stat.domain }}</span>
-              <span v-if="domainRouteCount(stat.domain) > 1" class="badge badge-yellow">{{ t('device.domains.mixed.badge') }}</span>
-            </span>
-            <span class="route-path">
-              <span class="badge" :class="routeBadgeClass(stat)">{{ routeKind(stat) }}</span>
-              <span class="truncate text-xs" :title="routePath(stat)">{{ routePath(stat) }}</span>
-            </span>
-            <span class="num domain-count">{{ stat.connection_count }}</span>
-            <span class="num">{{ bytes(stat.downlink_total) }}</span>
-            <span class="num">{{ bytes(stat.uplink_total) }}</span>
-            <span class="truncate text-xs" :title="stat.rule || '—'">{{ stat.rule || '—' }}</span>
-            <span class="text-xs text-muted">{{ agoMillis(stat.last_seen) }}</span>
-          </div>
-          <p v-if="!visibleDomainStats.length" class="text-sm text-muted domain-no-match">{{ t('device.domains.nomatch') }}</p>
+      <NshList :snapshot="domainSnapshot" @choose="inspectDomain">
+        <div class="flex-between mb-3 domain-toolbar">
+          <input v-model.trim="domainSearch" class="domain-search" type="search" :placeholder="t('device.domains.search')" />
+          <span class="text-xs text-muted">{{ t('device.tel.updated') }} {{ ago(telAt) }}</span>
         </div>
-      </div>
+        <div v-if="!domainStats.length" class="empty-state">
+          <span class="empty-icon">··</span><p>{{ t('device.domains.empty') }}</p>
+        </div>
+        <div v-else class="card domain-table-card">
+          <div class="domain-table-wrap">
+            <div class="domain-row domain-head">
+              <span>{{ t('device.domains.domain') }}</span><span>{{ t('device.domains.route') }}</span>
+              <span class="num">{{ t('device.domains.count') }}</span><span class="num">↓</span><span class="num">↑</span>
+              <span>{{ t('device.domains.rule') }}</span><span>{{ t('device.domains.last') }}</span>
+            </div>
+            <div v-for="(stat, index) in visibleDomainStats" :key="`${stat.domain}-${routeFingerprint(stat)}-${index}`" class="domain-row">
+              <span class="domain-name" :title="stat.domain">
+                <span class="truncate">{{ stat.domain }}</span>
+                <span v-if="domainRouteCount(stat.domain) > 1" class="badge badge-yellow">{{ t('device.domains.mixed.badge') }}</span>
+              </span>
+              <span class="route-path">
+                <span class="badge" :class="routeBadgeClass(stat)">{{ routeKind(stat) }}</span>
+                <span class="truncate text-xs" :title="routePath(stat)">{{ routePath(stat) }}</span>
+              </span>
+              <span class="num domain-count">{{ stat.connection_count }}</span>
+              <span class="num">{{ bytes(stat.downlink_total) }}</span>
+              <span class="num">{{ bytes(stat.uplink_total) }}</span>
+              <span class="truncate text-xs" :title="stat.rule || '—'">{{ stat.rule || '—' }}</span>
+              <span class="text-xs text-muted">{{ agoMillis(stat.last_seen) }}</span>
+            </div>
+            <p v-if="!visibleDomainStats.length" class="text-sm text-muted domain-no-match">{{ t('device.domains.nomatch') }}</p>
+          </div>
+          <button v-if="visibleDomainStats.length < filteredDomains.length" ref="moreButton"
+            class="btn-secondary more-domains" type="button" @click="showMore">
+            {{ text('显示更多路由', 'Show more routes') }} · {{ visibleDomainStats.length }} / {{ filteredDomains.length }}
+          </button>
+        </div>
+      </NshList>
+      <dialog ref="routeDialog" class="modal route-dialog" aria-labelledby="route-domain" @close="selectedDomain = ''">
+        <h3 id="route-domain">{{ selectedDomain }}</h3>
+        <p v-if="!selectedRoutes.length">{{ t('device.domains.nomatch') }}</p>
+        <section v-for="(stat, i) in selectedRoutes" :key="i" class="mb-3">
+          <strong>{{ routeKind(stat) }} · {{ routePath(stat) }}</strong>
+          <p>{{ t('device.domains.rule') }} · {{ stat.rule || '—' }}</p>
+          <p>{{ t('device.domains.count') }} · {{ stat.connection_count }}
+            ↓ {{ bytes(stat.downlink_total) }} ↑ {{ bytes(stat.uplink_total) }}</p>
+          <p>{{ t('device.domains.last') }} · {{ agoMillis(stat.last_seen) }}</p>
+        </section>
+        <form method="dialog" class="modal-actions"><button class="btn-secondary">{{ t('action.close') }}</button></form>
+      </dialog>
     </div>
 
     <!-- LOGS -->
@@ -199,7 +217,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, shallowRef, computed, defineAsyncComponent, onMounted, watch } from 'vue'
+import NshList from '../components/NshList.vue'
+import { useVisibleRows } from '../composables/visibleRows'
 import { useRoute } from 'vue-router'
 import { isAxiosError } from 'axios'
 import { useI18n } from '../composables/i18n'
@@ -207,15 +227,16 @@ import DeviceReceipts from '../components/DeviceReceipts.vue'
 import { usePolling } from '../composables/polling'
 import { useAuthStore } from '../stores/auth'
 import { useHostsStore } from '../stores/hosts'
-import HostManageModal from '../components/HostManageModal.vue'
-import DeviceHistoryPanel from '../components/DeviceHistoryPanel.vue'
 import DeviceTrafficBreakdown from '../components/DeviceTrafficBreakdown.vue'
-import DeviceConfigPanel from '../components/DeviceConfigPanel.vue'
-import LiteStatus from '../components/LiteStatus.vue'
 import client from '../api/client'
 import { formatRate, formatBytes } from '../api/realtime'
 import { serverTimestampAgeMs } from '../api/time'
 import { hostOnline } from '../lib/hostStatus'
+
+const HostManageModal = defineAsyncComponent(() => import('../components/HostManageModal.vue'))
+const DeviceHistoryPanel = defineAsyncComponent(() => import('../components/DeviceHistoryPanel.vue'))
+const DeviceConfigPanel = defineAsyncComponent(() => import('../components/DeviceConfigPanel.vue'))
+const LiteStatus = defineAsyncComponent(() => import('../components/LiteStatus.vue'))
 
 const { t, locale, text } = useI18n()
 const route = useRoute()
@@ -238,7 +259,7 @@ const tabs = computed(() => [
 const host = computed(() => hostsStore.hosts.find(h => h.id === id.value))
 const isLite = computed(() => host.value?.capabilities?.platform === 'lite')
 const isSelf = computed(() => !!host.value?.capabilities?.is_self)
-const config = ref<any>(null)
+const config = shallowRef<any>(null)
 const litePreview = ref(false)
 const commandId = ref(''), expected = ref('')
 function showConfig(value: Record<string, unknown>, etag = '') {
@@ -252,30 +273,62 @@ const showManage = ref(false)
 const toast = ref('')
 
 // telemetry
-const tel = ref<any>({})
+const tel = shallowRef<any>({})
 const telAt = computed(() => tel.value?.at || '')
 const conns = computed<any[]>(() => Array.isArray(tel.value?.connections) ? tel.value.connections.filter((c: unknown) => !!c && typeof c === 'object' && !Array.isArray(c)) : [])
 const domainSearch = ref('')
 watch(id, () => { tel.value = {}; domainSearch.value = '' })
 const domainStats = computed<any[]>(() => Array.isArray(tel.value?.domain_stats) ? tel.value.domain_stats : [])
 const domainRoutes = computed(() => {
-  const routes = new Map<string, Set<string>>()
-  domainStats.value.forEach((stat) => {
+  const routes = new Map<string, { paths: Set<string>; connections: number; kind: string }>()
+  for (const stat of domainStats.value) {
     const domain = String(stat?.domain || '')
-    if (!routes.has(domain)) routes.set(domain, new Set())
-    routes.get(domain)?.add(routeFingerprint(stat))
-  })
+    const row = routes.get(domain) ?? { paths: new Set<string>(), connections: 0, kind: routeKind(stat) }
+    row.paths.add(routeFingerprint(stat))
+    row.connections += Number(stat?.connection_count || 0)
+    routes.set(domain, row)
+  }
   return routes
 })
 const uniqueDomainCount = computed(() => domainRoutes.value.size)
-const mixedDomainCount = computed(() => [...domainRoutes.value.values()].filter((routes) => routes.size > 1).length)
+const mixedDomainCount = computed(() => [...domainRoutes.value.values()].filter(row => row.paths.size > 1).length)
 const totalDomainConnections = computed(() => domainStats.value.reduce((total, stat) => total + Number(stat?.connection_count || 0), 0))
-const visibleDomainStats = computed(() => {
+// A new telemetry snapshot replaces all records. Sort it once, then keep
+// that order as the user types. Never mutate the rows used for totals.
+const rankedDomains = computed(() => domainStats.value.slice()
+  .sort((left, right) => Number(right.connection_count || 0) - Number(left.connection_count || 0) ||
+    Number(right.downlink_total || 0) + Number(right.uplink_total || 0) -
+    Number(left.downlink_total || 0) - Number(left.uplink_total || 0)))
+const filteredDomains = computed(() => {
   const query = domainSearch.value.toLocaleLowerCase()
-  return domainStats.value
-    .filter((stat) => !query || [stat.domain, stat.outbound, stat.rule, ...(stat.chain || [])].some((value) => String(value || '').toLocaleLowerCase().includes(query)))
-    .sort((left, right) => Number(right.connection_count || 0) - Number(left.connection_count || 0) || Number(right.downlink_total || 0) + Number(right.uplink_total || 0) - Number(left.downlink_total || 0) - Number(left.uplink_total || 0))
+  if (!query) return rankedDomains.value
+  return rankedDomains.value.filter(stat => [stat.domain, stat.outbound, stat.rule, ...(stat.chain || [])]
+    .some(value => String(value || '').toLocaleLowerCase().includes(query)))
 })
+const { visible: visibleDomainStats, moreButton, showMore } = useVisibleRows(filteredDomains, [id, domainSearch])
+
+// One stable key per domain, even when a poll changes route order. Rule and
+// chain details stay in the panel and are resolved against the latest report.
+function domainSnapshot() {
+  return {
+    title: t('device.domains.title'), locale: locale.value, action: text('详情', 'Details'),
+    rows: [...domainRoutes.value].sort((a,b) => b[1].connections - a[1].connections)
+      .map(([domain, row]) => ({
+        id: domain, name: domain, group: row.paths.size > 1 ? t('device.domains.mixed.badge') : row.kind,
+        detail: t('device.domains.count') + ' · ' + row.connections,
+      })),
+  }
+}
+const selectedDomain = ref('')
+const selectedRoutes = computed(() => selectedDomain.value
+  ? rankedDomains.value.filter(stat => stat.domain === selectedDomain.value) : [])
+const routeDialog = ref<HTMLDialogElement>()
+function inspectDomain(domain: string) {
+  if (!domainRoutes.value.has(domain)) return
+  selectedDomain.value = domain
+  routeDialog.value?.showModal()
+}
+
 const captures = ref<{digest: string; size: number; created_at: string}[]>([])
 const captureError = ref('')
 async function loadCaptures() {
@@ -332,7 +385,7 @@ async function loadDiagnostics() {
 function rate(bps: number) { return Number.isFinite(bps) && bps >= 0 ? formatRate(bps) : '—' }
 function bytes(b: number) { return Number.isSafeInteger(b) && b >= 0 ? formatBytes(b) : '—' }
 function routeFingerprint(stat: any) { return `${stat?.outbound || ''}\u0000${(stat?.chain || []).join('\u0000')}` }
-function domainRouteCount(domain: string) { return domainRoutes.value.get(domain)?.size || 0 }
+function domainRouteCount(domain: string) { return domainRoutes.value.get(domain)?.paths.size || 0 }
 function routePath(stat: any) {
   const chain = Array.isArray(stat?.chain) ? stat.chain.filter(Boolean) : []
   return chain.length ? chain.join(' → ') : (stat?.outbound || t('device.domains.unknown'))
@@ -389,6 +442,8 @@ function notify(m: string) { toast.value = m; setTimeout(() => (toast.value = ''
 </script>
 
 <style scoped>
+.route-dialog { margin:auto; border:0; color:var(--ink-primary); overflow-wrap:anywhere }
+.route-dialog::backdrop { background:rgba(12,25,52,.42) }
 .back-link { font-size: 0.78rem; color: var(--ink-muted); text-decoration: none; }
 .back-link:hover { color: var(--accent); }
 .online-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 0.4rem; vertical-align: middle; }
@@ -425,6 +480,7 @@ function notify(m: string) { toast.value = m; setTimeout(() => (toast.value = ''
 .domain-search { width: min(420px, 100%); }
 .domain-table-card { padding: 0.35rem 0.7rem 0.65rem; }
 .domain-table-wrap { overflow-x: auto; }
+.more-domains { display:block; margin:1rem auto; }
 .domain-row { min-width: 1000px; display: grid; grid-template-columns: 1.7fr 1.65fr 0.5fr 0.65fr 0.65fr 1.5fr 0.6fr; gap: 0.75rem; align-items: center; padding: 0.62rem 0.4rem; border-bottom: 1px solid var(--paper-border); font-size: 0.8rem; }
 .domain-head { color: var(--ink-muted); font-size: 0.65rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
 .domain-name, .route-path { min-width: 0; display: flex; align-items: center; gap: 0.4rem; }

@@ -1,6 +1,5 @@
 <template>
-  <details class="rollout card">
-    <summary>{{ text('分批应用设备设置', 'Stage device changes') }}</summary>
+  <div>
     <p class="text-sm text-muted">{{ text('先让一台设备试用，确认生效后再继续。只修改选中设备的差异，保留共享配置。可加密保存进度，离开后手动继续。', 'Try one device first. Continue after it confirms the change. Only selected devices receive overrides. Save progress with a passphrase to resume later.') }}</p>
     <div class="checkpoint" v-if="!plan.length && slot?.envelope">
       <p>{{ text('此账号有一项已加密的分批任务。恢复后会重新核对设备版本，需手动继续。', 'This account has a saved task. Resuming checks versions and waits for your next action.') }}</p>
@@ -72,7 +71,7 @@
     <p v-if="statusError" role="alert" class="problem">{{ text('无法确认运行状态，已暂停。', 'Paused. Unable to verify running state.') }}</p>
     <p v-if="error" role="alert" class="problem">{{ error }}</p>
     <p v-if="busy" role="status">{{ text('正在核对设备，请稍候…', 'Checking devices…') }}</p>
-  </details>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -282,7 +281,6 @@ async function rollback() {
 </script>
 
 <style scoped>
-.rollout {margin-bottom:1rem; padding:1rem 1.15rem}
 .checkpoint {padding:.75rem; margin-top:.75rem; background:var(--paper-bg); border-radius: .5rem}
 .checkpoint label {display:grid; max-width:26rem; gap:.4rem}
 .checkpoint button {margin-top:.5rem}

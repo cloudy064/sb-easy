@@ -26,6 +26,12 @@ async function check(browser, locale, width) {
       const urls = await card.locator('.download-button').evaluateAll(items => items.map(node => node.href))
       assert.deepEqual(urls, release?.artifacts.map(item => item.url) || [])
       if (!release) continue
+      if (release.nsh_packages) {
+        const labels = await card.locator('.download-button').allTextContents()
+        assert.equal(labels.filter(label => label.includes('NSH')).length, 4)
+        assert.equal(labels.filter(label => /兼容版|Compatibility/.test(label)).length, 2)
+        assert.match(await card.locator('.version-details').innerText(), /8\.0\+.*7\.0\+/s)
+      }
       assert.equal(await card.locator('.release-links a').last().getAttribute('href'), release.source_url)
       await card.locator('details').evaluate(el => { el.open = true })
       assert.deepEqual(await card.locator('details code').allTextContents(), release.artifacts.map(item => item.sha256))

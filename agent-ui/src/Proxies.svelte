@@ -1,13 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api, ApiError } from './lib/api'
-  import type { ClashProxy, ProxyPayload } from './lib/types'
+  import type { ProxyPayload } from './lib/types'
+  import { indexGroups, latestDelay, proxySnapshot } from './lib/proxyList'
+  import CompactNodes from './CompactNodes.svelte'
   import Icon from './Icon.svelte'
 
   export let onSessionExpired: () => void
   export let notify: (message: string) => void
 
-  type Group = ClashProxy & { all: string[] }
+  const available = import.meta.env.SB_EASY_NSH
+  const preference = 'sb-easy-compact-nodes'
+  function preferred() {
+    try { return available && localStorage.getItem(preference) === '1' }
+    catch { return false }
+  }
+  let compact = preferred()
+  $: if (available) {
+    try { localStorage.setItem(preference, compact ? '1' : '0') }
+    catch { /* Storage may be disabled. */ }
+  }
+  let failed = false
   let payload: ProxyPayload = {}
   let loading = false
   let error = ''
@@ -18,23 +31,21 @@
   const controller = new AbortController()
 
   $: proxies = payload.proxies ?? {}
-  $: groups = Object.entries(proxies).filter((entry): entry is [string, Group] => Array.isArray(entry[1]?.all))
-  $: query = search.trim().toLowerCase()
-  $: matches = groups.map(([name, group]) => {
-    const nodes = !query || (name + ' ' + group.type).toLowerCase().includes(query)
-      ? group.all
-      : group.all.filter(node => (node + ' ' + proxies[node]?.type).toLowerCase().includes(query))
-    return { name, group, nodes }
-  }).filter(item => !query || item.nodes.length)
+  $: filterGroups = indexGroups(proxies)
+  $: query = compact ? '' : search.trim().toLowerCase()
+  $: matches = filterGroups(query)
   $: active = matches.find(item => item.name === selected) ?? matches[0]
   $: manual = active?.group.type?.toLowerCase() === 'selector'
 
-  function latestDelay(proxy?: ClashProxy) {
-    const history = proxy?.history ?? []
-    const delay = Number(history[history.length - 1]?.delay)
-    return Number.isFinite(delay) && delay > 0 ? Math.round(delay) : null
+  function toggleCompact() {
+    if (active) selected = active.name
+    compact = !compact
+    failed = false
   }
-
+  function fallback() {
+    compact = false
+    failed = true
+  }
   function handleError(e: unknown) {
     if (e instanceof ApiError && e.status === 401) onSessionExpired()
     else if (!controller.signal.aborted) error = e instanceof Error ? e.message : '请求失败，请重试'
@@ -49,7 +60,8 @@
   }
 
   async function selectNode(group: string, name: string) {
-    if (loading || switching || !manual || payload.error) return
+    if (loading || switching || payload.error || !manual || controller.signal.aborted ||
+        group !== active?.name || !name || name === active.group.now || !active.group.all.includes(name)) return
     switching = name
     error = ''
     try {
@@ -75,15 +87,23 @@
 <section class="stack">
   <div class="row wrap proxy-heading">
     <div><h2>策略组与节点</h2><p>选择一个策略组，查看或切换它使用的节点。</p></div>
+    {#if available}
+      <button class="secondary" aria-pressed={compact} on:click={toggleCompact}>
+        {compact ? '返回标准列表' : 'NSH 紧凑视图'}
+      </button>
+    {/if}
     <button class="secondary" disabled={loading || !!switching} on:click={load}><Icon name="refresh" size={16}/>刷新</button>
   </div>
-  <label class="field">
-    <Icon name="search"/>
-    <input type="search" bind:value={search} on:input={() => limit = 48} aria-label="搜索策略组、节点或协议" placeholder="搜索策略组、节点或协议"/>
-  </label>
+  {#if failed}<p class="notice" role="status">紧凑视图加载失败，已恢复标准列表。</p>{/if}
+  {#if !compact}
+    <label class="field">
+      <Icon name="search"/>
+      <input type="search" bind:value={search} on:input={() => limit = 48} aria-label="搜索策略组、节点或协议" placeholder="搜索策略组、节点或协议"/>
+    </label>
+  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if payload.error}<p class="notice" role="status">无法获取实时状态，当前仅显示配置快照。{payload.error}</p>{/if}
-  {#if loading && !groups.length}
+  {#if loading && !matches.length && !query}
     <div class="loading"><div class="spinner"></div>正在读取代理策略…</div>
   {:else if active}
     <div class="groups">
@@ -103,26 +123,34 @@
           <span class="badge">{manual ? '手动选择' : '自动策略'} · {active.group.type ?? '未知类型'}</span>
         </div>
         <p>{payload.error ? '配置默认值' : '当前节点'} · {active.group.now || '尚未选择'}</p>
-        <div class="proxy-grid">
-          {#each active.nodes.slice(0, limit) as name}
-            {@const delay = latestDelay(proxies[name])}
-            {@const current = active.group.now === name}
-            <button class="node" class:current aria-pressed={current}
-              disabled={!manual || current || !!payload.error || !!switching || loading}
-              on:click={() => selectNode(active.name, name)}>
-              <span><b>{name}</b>
-                {#if switching === name}<span class="spinner"></span>
-                {:else if current}<span class="check"><Icon name="check" size={13}/></span>{/if}
-              </span>
-              <small>{proxies[name]?.type ?? '未知协议'}
-                <span class:good={delay !== null && delay < 200} class:medium={delay !== null && delay >= 200 && delay < 500} class:bad={delay !== null && delay >= 500}>{delay === null ? '—' : delay + ' ms'}</span>
-              </small>
-            </button>
-          {:else}
-            <p>该策略组中没有节点。</p>
-          {/each}
-        </div>
-        {#if active.nodes.length > limit}<button class="secondary more" on:click={() => limit += 48}>显示更多节点</button>{/if}
+        {#if compact}
+          {#key active.name}
+            {@const group = active.name}
+            <CompactNodes snapshot={proxySnapshot(group, active.group, proxies, !manual || !!payload.error || !!switching || loading)}
+              select={name => selectNode(group, name)} {fallback}/>
+          {/key}
+        {:else}
+          <div class="proxy-grid">
+            {#each active.nodes.slice(0, limit) as name}
+              {@const delay = latestDelay(proxies[name])}
+              {@const current = active.group.now === name}
+              <button class="node" class:current aria-pressed={current}
+                disabled={!manual || current || !!payload.error || !!switching || loading}
+                on:click={() => selectNode(active.name, name)}>
+                <span><b>{name}</b>
+                  {#if switching === name}<span class="spinner"></span>
+                  {:else if current}<span class="check"><Icon name="check" size={13}/></span>{/if}
+                </span>
+                <small>{proxies[name]?.type ?? '未知协议'}
+                  <span class:good={delay !== null && delay < 200} class:medium={delay !== null && delay >= 200 && delay < 500} class:bad={delay !== null && delay >= 500}>{delay === null ? '—' : delay + ' ms'}</span>
+                </small>
+              </button>
+            {:else}
+              <p>该策略组中没有节点。</p>
+            {/each}
+          </div>
+          {#if active.nodes.length > limit}<button class="secondary more" on:click={() => limit += 48}>显示更多节点</button>{/if}
+        {/if}
       </article>
     </div>
   {:else if !error}

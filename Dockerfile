@@ -4,6 +4,7 @@
 # override them.
 ARG C_IMAGE=debian:bookworm-slim
 ARG NODE_IMAGE=node:20-alpine
+ARG NSH_IMAGE=python:3.13-slim-trixie
 ARG DEBIAN_IMAGE=debian:bookworm-slim
 ARG GO_IMAGE=golang:1.26-bookworm
 
@@ -122,6 +123,14 @@ RUN --network=none --mount=type=cache,target=/src/build,id=sb-easy-c-panel-build
     ctest --test-dir build --output-on-failure --timeout 180 --parallel 2
 
 # ===== Stage 2: Build frontend =====
+FROM --platform=$BUILDPLATFORM ${NSH_IMAGE} AS nsh-builder
+WORKDIR /src
+COPY scripts/build-nsh.py scripts/
+COPY nsh-ui/ nsh-ui/
+RUN --mount=type=cache,target=/src/build/nsh,sharing=locked \
+    --mount=type=cache,target=/root/.cache/nsh,sharing=locked \
+    python3 scripts/build-nsh.py web test
+
 FROM ${NODE_IMAGE} AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json* frontend/pnpm-lock.yaml* ./
@@ -133,6 +142,7 @@ RUN if [ -f pnpm-lock.yaml ]; then \
         npm install; \
     fi
 COPY frontend/ .
+COPY --from=nsh-builder /src/frontend/public/nsh ./public/nsh
 COPY config/client-releases.json config/runtime-versions.json /app/config/
 RUN npm run build
 
@@ -142,6 +152,7 @@ WORKDIR /app/agent-ui
 COPY agent-ui/package.json agent-ui/package-lock.json ./
 RUN npm ci
 COPY agent-ui/ .
+COPY --from=nsh-builder /src/agent-ui/public/nsh ./public/nsh
 RUN npm run check && npm run build
 
 # ===== Stage 3: Runtime =====

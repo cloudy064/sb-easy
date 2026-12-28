@@ -92,7 +92,7 @@ static void remove_file(const wchar_t *root, const wchar_t *name) {
 int main(void) {
     WSADATA data;
     assert(!WSAStartup(MAKEWORD(2, 2), &data));
-    wchar_t nsh[MAX_PATH];
+    wchar_t nsh[MAX_PATH], nsh_assets[MAX_PATH], fonts[MAX_PATH];
     wchar_t temporary[MAX_PATH], root[MAX_PATH], assets[MAX_PATH], extension_dir[MAX_PATH], plugin[MAX_PATH];
     assert(GetTempPathW(MAX_PATH, temporary));
     assert(GetTempFileNameW(temporary, L"sbw", 0, root));
@@ -102,6 +102,11 @@ int main(void) {
     assert(CreateDirectoryW(assets, NULL));
     assert(swprintf(nsh, MAX_PATH, L"%ls\\nsh", root) > 0);
     assert(CreateDirectoryW(nsh, NULL));
+    assert(swprintf(nsh_assets, MAX_PATH, L"%ls\\assets", nsh) > 0);
+    assert(CreateDirectoryW(nsh_assets, NULL));
+    assert(swprintf(fonts, MAX_PATH, L"%ls\\fonts", nsh_assets) > 0);
+    assert(CreateDirectoryW(fonts, NULL));
+    write_file(fonts, L"sample.ttf", "test font");
     write_file(nsh, L"frame.html", "<!doctype html><title>NSH</title>");
     write_file(nsh, L"engine.wasm", "wasm");
     write_file(nsh, L"other.html", "must not be served");
@@ -167,6 +172,12 @@ int main(void) {
     free(response);
     snprintf(wire, sizeof(wire), "GET /nsh/engine.wasm HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: null\r\n\r\n", (unsigned)port);
     response = request(port, wire); status_is(response, 403); free(response);
+    snprintf(wire, sizeof(wire), "GET /nsh/assets/fonts/sample.ttf HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n", (unsigned)port);
+    response = request(port, wire);
+    status_is(response, 200);
+    assert(strstr(response, "Content-Type: font/ttf"));
+    assert(!strstr(response, "Access-Control-Allow-Origin"));
+    free(response);
     const char *bad_paths[] = {"/nsh/other.html", "/nsh/../assets/app.js", "/private.json", "/assets/app.js.map", "/../index.html", "/assets/../index.html",
         "/assets/%2e%2e/index.html", "/assets/..\\index.html", "/assets/app.js:secret", "/extensions/test-plugin/private.json"};
     for (size_t i = 0; i < sizeof(bad_paths) / sizeof(bad_paths[0]); ++i) {
@@ -248,6 +259,9 @@ int main(void) {
     remove_file(plugin, L"view.js");
     assert(RemoveDirectoryW(plugin));
     assert(RemoveDirectoryW(extension_dir));
+    remove_file(fonts, L"sample.ttf");
+    assert(RemoveDirectoryW(fonts));
+    assert(RemoveDirectoryW(nsh_assets));
     remove_file(nsh, L"frame.html");
     remove_file(nsh, L"engine.wasm");
     remove_file(nsh, L"other.html");

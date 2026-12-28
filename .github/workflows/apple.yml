@@ -34,8 +34,8 @@ jobs:
           go-version: '1.25.5'
           cache: false
       - run: brew install xcodegen
-      - name: Build pinned libbox for simulators and macOS
-        run: python3 apple/scripts/build-deps.py --platform iossimulator,tvossimulator,macos
+      - name: Build pinned libbox for devices, simulators and macOS
+        run: python3 apple/scripts/build-deps.py --platform ios,iossimulator,tvos,tvossimulator,macos
       - name: Generate native projects
         run: xcodegen generate --spec apple/project.yml
       - name: Shared Swift contracts
@@ -46,11 +46,40 @@ jobs:
         run: xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-tvOS -destination 'generic/platform=tvOS Simulator' -derivedDataPath apple/DerivedData build CODE_SIGNING_ALLOWED=NO
       - name: macOS App Store app and packet tunnel
         run: xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-macOS -destination 'platform=macOS' -derivedDataPath apple/DerivedData build CODE_SIGNING_ALLOWED=NO
-      - name: Verify the iOS Native Shell build on the simulator SDK
+      - name: Verify Native Shell on the iOS simulator and macOS
         run: |
-          python3 scripts/build-nsh.py ios
+          python3 scripts/build-nsh.py ios web test
+          python3 apple/Tests/check_workspace_fonts.py
           xcodegen generate --spec apple/project-nsh.yml
           xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-iOS -destination 'generic/platform=iOS Simulator' -derivedDataPath apple/DerivedDataNSH build CODE_SIGNING_ALLOWED=NO
+          xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-macOS -destination 'platform=macOS' -derivedDataPath apple/DerivedDataNSH build CODE_SIGNING_ALLOWED=NO
+      - name: Package unsigned device builds for preview verification
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "import json; print(json.load(open('config/client-releases.json'))['development']['apple']['version'])")
+          mkdir -p build/apple-preview
+          for platform in iOS tvOS macOS; do
+            case "$platform" in
+              iOS) sdk=iphoneos; folder=Release-iphoneos ;;
+              tvOS) sdk=appletvos; folder=Release-appletvos ;;
+              macOS) sdk=macosx; folder=Release ;;
+            esac
+            xcodebuild -project apple/SBEasy.xcodeproj -scheme "SBEasy-$platform" \
+              -configuration Release -sdk "$sdk" -destination "generic/platform=$platform" \
+              -derivedDataPath apple/DerivedDataPreview build CODE_SIGNING_ALLOWED=NO
+            app="apple/DerivedDataPreview/Build/Products/$folder/SBEasy-$platform.app"
+            test -d "$app"
+            ditto -c -k --keepParent --norsrc "$app" "build/apple-preview/sb-easy-$version-$platform-unsigned.zip"
+          done
+          cp apple/Vendor/libbox-corresponding-source.tar.gz apple/Vendor/runtime-build.json build/apple-preview/
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        with:
+          name: apple-unsigned-preview
+          path: build/apple-preview/*
+          if-no-files-found: error
+          compression-level: 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:

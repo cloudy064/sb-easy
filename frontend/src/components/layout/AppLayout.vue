@@ -1,5 +1,14 @@
 <template>
-  <div class="shell" :class="{ compact }">
+  <div>
+  <div v-if="workspace" class="workspace">
+    <div class="workspace-bar">
+      <strong>{{ text('管理中心', 'Control center') }}</strong>
+      <button class="btn-ghost btn-sm" @click="showSearch">{{ searchLabel }}</button>
+      <button class="btn-ghost btn-sm" @click="classic">{{ text('经典界面', 'Classic view') }}</button>
+    </div>
+    <div ref="frame" class="workspace-frame"></div>
+  </div>
+  <div v-show="!workspace" class="shell" :class="{ compact }">
     <aside id="navigation" class="sidebar" :class="{ open }" :aria-label="zh ? '主导航' : 'Main navigation'">
       <div class="brand">
         <img src="/sb-easy-mark.svg" alt="" width="35" height="35" />
@@ -31,6 +40,7 @@
         <span class="desktop-only crumb">{{ zh ? '管理中心' : 'Control center' }} <Icon name="next" :size="14" /></span>
         <strong class="truncate">{{ current?.label }}</strong>
         <div class="spacer"></div>
+        <button v-if="available" class="btn-ghost btn-sm" @click="workspace = true">{{ text('工作台', 'Workspace') }}</button>
         <button class="find" :aria-label="searchLabel" @click="showSearch">
           <Icon name="search" :size="17" /><span>{{ searchLabel }}</span><kbd>{{ shortcut }}</kbd>
         </button>
@@ -43,6 +53,7 @@
         <div class="page-body"><RouterView :key="route.path" /></div>
       </main>
     </div>
+  </div>
     <dialog ref="finder" class="finder" :aria-label="searchLabel" @click.self="finder?.close()">
       <div class="finder-inner">
         <label><Icon name="search" /><input ref="searchField" v-model="query" :placeholder="searchLabel"
@@ -60,7 +71,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { inject, ref, watch, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { provideWorkspace } from '../../composables/workspace'
+import { createWorkspace, mountWorkspace } from '../../../../shared/web/workspace'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../Icon.vue'
 import { useAlertNotifications } from '../../stores/alertNotifications'
@@ -150,9 +163,59 @@ async function logout() {
   try { await auth.logout(); router.push('/login') }
   catch { window.alert(zh.value ? '注销失败，请检查连接后重试。' : 'Sign out failed. Check the connection and retry.') }
 }
+
+const available = ref(!!import.meta.env.SB_EASY_NSH)
+const workspace = ref(available.value && !inject('classicAtStartup', false))
+const frame = ref<HTMLElement>()
+const more = ref(false)
+const registered = provideWorkspace(workspace)
+const render = createWorkspace()
+function classic() { workspace.value = false; more.value = false }
+watch(() => route.path, () => { more.value = false })
+watch(() => route.query.add, value => { if (value === '1') classic() }, { immediate: true })
+function navigate(path: string) {
+  more.value = false
+  void router.push(path)
+}
+const view = computed(() => render(more.value ? 'more' : route.path, ui => {
+  const shortcuts = auth.isAdmin ? ['/', '/devices', '/proxies', '/subscriptions', '/observability'] : ['/devices','/downloads','/security']
+  const labels = auth.isAdmin
+    ? [text('概览','Home'), text('设备','Devices'), text('节点','Nodes'), text('订阅','Sources'), text('告警','Alerts')]
+    : [text('设备','Devices'), text('下载','Downloads'), text('安全','Security')]
+  const tabs = shortcuts.map((path, n) => ui.action('tab:' + path, labels[n], () => navigate(path)))
+  const other = ui.action('more', text('更多','More'), () => { more.value = !more.value })
+  const selected = tabs[shortcuts.indexOf(current.value?.path || '')]
+  const page = current.value && registered.value?.path === route.path && !more.value
+    ? registered.value.render(ui, classic, text)
+    : {
+        screen: 'tools', title: text('管理中心','Control center'), subtitle: role.value,
+        sections: [
+          ...sections.value.map(group => ({ title: group.label, items: group.items.map(link =>
+            ui.item('page:' + link.path, link.label, () => navigate(link.path))) })),
+          { title: text('偏好设置','Preferences'), items: [
+            ui.item('locale', text('语言','Language'), toggleLocale, { value: text('简体中文','English') }),
+            ui.item('theme', text('深色模式','Dark mode'), toggle, { checked: theme.value === 'dark' }),
+            ui.item('logout', t('action.signout'), logout, { danger: true }),
+          ] },
+        ],
+      }
+  return { ...page, mode: 'workspace', title: page.title || current.value?.label || 'sb-easy',
+    locale: locale.value, rows: page.rows || [], tabs: [...tabs, other],
+    active: more.value || !selected ? other.id : selected.id }
+}))
+watch(frame, (element, _, cleanup) => {
+  if (!element) return
+  const host = mountWorkspace(element, () => view.value, () => { available.value = false; classic() }, { onFind: showSearch })
+  const stop = watch(view, host.update)
+  cleanup(() => { stop(); host.destroy() })
+}, { flush: 'post' })
 </script>
 
 <style scoped>
+.workspace { display:flex; flex-direction:column; height:100vh; height:100dvh }
+.workspace-bar { display:flex; align-items:center; gap:6px; padding:6px 14px; background:var(--paper-surface); border-bottom:1px solid var(--paper-border) }
+.workspace-bar strong { margin-right:auto }
+.workspace-frame { flex:1; min-height:0 }
 .shell { display:flex; height:100vh; height:100dvh; overflow:hidden }
 .sidebar,.work-area { display:flex; flex-direction:column; min-height:0; min-width:0 }
 .sidebar { flex:0 0 226px; background:var(--paper-surface); border-right:1px solid var(--paper-border) }

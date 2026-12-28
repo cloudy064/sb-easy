@@ -1,6 +1,10 @@
 # Linux 原生桌面端
 
-当前开发版 **0.2.0**，版本来自 [`config/client-releases.json`](../config/client-releases.json)。本目录提供 C11 / GTK 3 原生窗口，复用 C agent 客户端、订阅解析和内嵌 sing-box；无浏览器窗口或外部核心可执行文件。[1.5.0 开发预览](https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1) 已提供 Debian 12 amd64 未签名 DEB、对应源码、许可证和校验值；真实桌面授权/休眠/切网仍待验收。当前没有正式 APT 地址或发行签名密钥。
+当前开发版 **0.3.0**，版本来自 [`config/client-releases.json`](../config/client-releases.json)。本目录提供 C11 / GTK 3 原生窗口，复用 C agent 客户端、订阅解析和内嵌 sing-box；无浏览器窗口或外部核心可执行文件。[1.5.0 开发预览](https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1) 已提供 Debian 12 amd64 未签名 DEB、对应源码、许可证和校验值；真实桌面授权/休眠/切网仍待验收。当前没有正式 APT 地址或发行签名密钥。
+
+## 共享工作台
+
+默认使用[共享工作台](../docs/nsh-workspace.md)。资源随普通桌面程序打包，使用 WebKitGTK 离线运行，无需新建监听端口。主窗口支持连接、TUN 模式、策略与默认节点选择、测速、订阅、规则、流量、路由测试及设置。地址、凭据和规则内容在 GTK 弹窗内输入。选择「使用原生界面」可查看完整记录，「返回 NSH」回到工作台。共享组件启动或更新失败时自动显示原生界面。两种界面共用连接和本地仓库。
 
 ## 使用
 
@@ -28,12 +32,14 @@ sb-easy-desktop --recover-proxy
 
 ## 构建与测试
 
-推荐发布构建基线为 Debian 12（amd64 首批；CMake 也识别 arm64）。依赖 GTK 3.24+、GLib 2.66+、libsecret、Polkit、OpenSSL、libcurl 7.85+、SQLite、libyaml、CMake 3.24+、Python 3.11+、Ninja、Git、Go（最低版本见运行时清单）。本机测试另需 Xvfb、dbus-run-session、GNOME Keyring。
+推荐发布构建基线为 Debian 12（amd64 首批；CMake 也识别 arm64）。依赖 WebKitGTK 4.1 API（2.40+）、glib-compile-resources、GTK 3.24+、GLib 2.66+、libsecret、Polkit、OpenSSL、libcurl 7.85+、SQLite、libyaml、CMake 3.24+、Python 3.11+、Ninja、Git、Go（最低版本见运行时清单）。本机测试另需 Xvfb、dbus-run-session、GNOME Keyring。
 
 ```sh
 linux/scripts/build.sh
 ctest --test-dir build/linux-desktop -R '^linux_' --output-on-failure
 ```
+
+构建脚本会先生成共享资源。单独使用 CMake 时，先在仓库根目录执行 `python3 scripts/build-nsh.py web`。仅构建 GTK 兼容版时添加 `-DSBL_NSH=OFF`，可省去 WebKitGTK 和 NSH SDK。TUN 服务不链接界面运行时。
 
 `prepare-core.sh` 校验 `config/runtime-versions.json` 的 sing-box 精确 commit，复制本仓库完整 bridge、应用经 SHA-256 校验的依赖修复，再生成 c-archive。输出的 `provenance.json` 记录核心版本、commit、bridge 和依赖修复摘要。只在脚本自行创建的目录工作；可设置 `SBL_CORE_SOURCE` 指向本地上游源码镜像，仍校验精确 commit。CMake 引用完整 `sb_core`，不下载运行时可执行文件。
 

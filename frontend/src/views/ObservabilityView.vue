@@ -53,6 +53,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { useWorkspace, displayName } from '../composables/workspace'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import client from '../api/client'
 import { useI18n } from '../composables/i18n'
@@ -105,6 +106,30 @@ async function copyToken() { await navigator.clipboard.writeText(scrapeToken.val
 onMounted(() => run(async () => { const { data } = await client.get('/observability/settings'); settings.value = { retention_days: data.retention_days, offline_seconds: data.offline_seconds, drift_seconds: data.drift_seconds, node_latency_ms: data.node_latency_ms }; metricsConfigured.value = data.metrics_token_configured; await load() }))
 const timer = setInterval(() => { if (!document.hidden && !busy.value) void run(load) }, 30000)
 onBeforeUnmount(() => { clearInterval(timer); scrapeToken.value = '' })
+
+useWorkspace((ui, classic) => ({
+  screen: 'traffic',
+  subtitle: error.value ? text('更新失败','Update failed') : undefined,
+  stats: [
+    { label: text('设备','Devices'), value: String(hosts.value.length) },
+    { label: text('未恢复','Active'), value: String(alerts.value.filter(a => !a.resolved_at).length) },
+    { label: text('未确认','Unacknowledged'), value: String(alerts.value.filter(a => !a.resolved_at && !a.acknowledged_at).length) },
+  ],
+  actions: [
+    ui.action('refresh', text('刷新','Refresh'), () => run(load), { disabled: busy.value }),
+    ui.action('analytics', text('历史统计与通知','History & notifications'), classic),
+  ],
+  sections: [{ items: [ui.item('active', text('只看未恢复','Active only'), () => {
+    activeOnly.value = !activeOnly.value
+    void run(loadAlerts)
+  }, { checked: activeOnly.value, disabled: busy.value })] }],
+  action: text('确认','Acknowledge'), searchable: true,
+  rows: alerts.value.map(a => ui.row('alert:' + a.id, displayName(kind(a.kind)), () => run(() => acknowledge(a.id)), {
+    detail: displayName(hosts.value.find(h => h.host_id === a.resource_id)?.name) + ' · ' + when(a.opened_at),
+    group: a.resolved_at ? text('已结束','Ended') : a.acknowledged_at ? text('已确认','Acknowledged') : text('未确认','Unacknowledged'),
+    disabled: busy.value || !!a.resolved_at || !!a.acknowledged_at,
+  })),
+}))
 </script>
 <style scoped>
 .delivery { margin: 1rem 0; padding: 1rem; background: var(--paper-muted); border-radius: .75rem; overflow-wrap: anywhere; }

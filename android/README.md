@@ -2,7 +2,7 @@
 
 ## 本地开发版
 
-总览页显示 VPN 开关、默认代理、实时流量与配置同步状态。点默认代理可以搜索和选择节点，节点名称旁会显示本地订阅来源。代理页可逐个调整服务分组。订阅、诊断和设置有独立入口。窄屏使用底部导航，宽度达到 720 dp 时改用侧栏。
+当前开发版默认使用 NSH，手机顶部有「总览」「代理」「订阅」「诊断」「设置」五个标签，宽屏改用侧栏。总览可启动或停止 VPN、选择默认代理、同步配置和查看实时流量。代理页按服务分组选择节点，在订阅页管理本地来源。需要切回原生 Compose 界面时，打开「设置 → 使用原生界面」。
 
 当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.8.0 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1) 沿用 1.7.1 的测试证书，提供六种 APK、对应源码和校验值。Android 8.0 及以上可选 NSH 版。Android 7.0 请选 `legacy-universal`，32 位 x86 设备也可选专用的 `x86` 包。
 
@@ -460,6 +460,9 @@ Requirements:
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 export ANDROID_HOME=/path/to/android-sdk
 
+# From the repository root
+python3 scripts/build-nsh.py android
+cd android
 ./scripts/build-libbox.sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
@@ -469,27 +472,24 @@ is pinned to sing-box revision
 `7054cac5124465ffdb145870d7c01885566711b1`, gomobile 0.1.12, and NDK
 28.0.13004108.
 
-`assembleDebug` produces architecture-specific APKs for `arm64-v8a`,
-`armeabi-v7a`, `x86`, and `x86_64`, plus a larger universal APK. Most current
-physical phones should use the ARM64 build; use the universal build when the
-device architecture is unknown. Published builds keep these files separate so
-users do not need to download native libraries for unrelated architectures.
+<a id="nsh-节点与订阅列表"></a>
 
-### NSH 节点与订阅列表
+### NSH 主界面与兼容包
 
-完成上面的 libbox 构建后，在仓库根目录执行以下命令。共享列表由 NSH 0.11.0 编译，嵌入使用随 APK 打包的字节码。修改 `nsh-ui/` 后重新执行第一条命令。
+默认包支持 Android 8 及以上，架构为 `arm64-v8a`、`armeabi-v7a`、`x86_64`，另有合并这三种架构的通用包。Android 7 和 32 位 x86 使用 `-PsbNsh=false` 的兼容构建，包含原生 Compose 界面及四种架构，可省略 NSH 准备步骤。
+
+修改 `nsh-ui/` 后先从仓库根目录运行 `python3 scripts/build-nsh.py android`。NSH 0.11.0 的字节码与 Vibe42 Sans 字体随 APK 打包。字体覆盖拉丁字母与数字，中文等未覆盖字符由 Android 系统字体显示。`android/.nsh/` 是本地生成目录，Gradle clean 会保留它。准备好 libbox 后，在 `android/` 下执行以下命令。两个构建共用输出目录，如需同时保留，请在第二次构建前复制第一批 APK。
 
 ```sh
-python3 scripts/build-nsh.py android
-cd android
-./gradlew -PsbNsh=true :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+./gradlew -PsbNsh=false :app:assembleDebug :app:testDebugUnitTest
 ```
 
-NSH 版支持 Android 8 及以上，包含 arm64-v8a、armeabi-v7a、x86_64 及合并这三种架构的通用包。普通构建不需要 NSH SDK，继续支持 Android 7 和 x86。`android/.nsh/` 是本地生成目录，Gradle clean 后可继续使用。
+NSH 可直接操作分组与节点选择、测速、订阅刷新与重新解析，按应用和域名查看流量、主机与出口，在诊断中查看规则、日志分类和路由测试结果。注册、VPN 授权、订阅地址和测试网址输入、复杂规则编辑、采集、备份恢复与安装确认保留 Android 控件。日志原文、配置 JSON、设备令牌和订阅内容留在本机原生界面。界面只回传当前页面分配的选项编号，Android 再检查状态。删除、上传诊断和更改 HTTP 授权等操作需经过原生确认。
 
-在代理页选择节点时，可按协议搜索和按延迟排序。两个及以上订阅时，可在订阅页搜索后进入原生编辑器。NSH 只接收展示字段和条目标识。原生端会重新检查选项，保留原有提交、刷新和删除流程。点「使用原生列表」可回退，组件加载失败也会回退。
+组件加载失败、握手版本不符或 5 秒内未就绪时自动回到原生界面。修复后可在「设置 → 使用 NSH 界面」重新启用。兼容包仅使用原生界面。
 
-测试设备上的 `io.sbeasy.android.NshNodePickerTest` 使用模拟数据验证列表刷新、触屏选择与回退。导入速度可用以下 JVM 用例单独复测。每种输入含 512 个节点，先预热 50 次，再测 31 组，每组 3 次。
+`WorkspaceTest` 覆盖事件校验、连接操作、订阅隐私和流量明细。测试设备上的 `io.sbeasy.android.NshNodePickerTest` 使用模拟数据验证工作台握手、切换页面、触屏选择、列表刷新和回退。导入速度可用以下 JVM 用例单独复测。每种输入含 512 个节点，先预热 50 次，再测 31 组，每组 3 次。
 
 ```sh
 ./gradlew :core:testDebugUnitTest --tests '*SubscriptionBenchmark' --rerun

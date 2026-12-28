@@ -1,4 +1,8 @@
 #include "controller.h"
+#ifdef SBL_NSH
+#include "nsh.h"
+#include "workspace.h"
+#endif
 #include <fcntl.h>
 #include <gio/gdesktopappinfo.h>
 #include <glib-unix.h>
@@ -24,10 +28,15 @@ typedef struct {
     bool busy, closing, updating, dialog_open;
     sbl_action active;
     unsigned poll_timer, sync_timer;
+#ifdef SBL_NSH
+    GtkWidget *shell, *switcher, *web;
+    sbl_workspace workspace;
+    bool shared;
+#endif
 #ifdef SBL_UI_TEST
     int test_step, test_proxy, test_target;
     char* test_screenshot;
-    bool test_mode, test_failed;
+    bool test_mode, test_failed, test_nsh, test_fallback;
 #endif
 } app;
 typedef struct {
@@ -418,10 +427,11 @@ static void rule_dialog(GtkButton* widget, void* data) {
     pack(content, label("出口节点", "field-label"));
     GtkWidget* outbound = node_combo(a, true);
     pack(content, outbound);
-    pack(content, label(process ? "进程规则优先于普通业务规则。私网、已配置的 Tailscale 内网"
-                                  "与精确域名规则保留优先级。"
-                                : "域名不能互相覆盖。分组同时设置对应的 DNS 出口。",
-                        "muted"));
+    pack(content,
+         label(process ? "进程规则优先于普通业务规则。私网、已配置的 Tailscale 内网"
+                         "与精确域名规则保留优先级。"
+                       : "域名不能互相覆盖。分组同时设置对应的 DNS 出口。",
+               "muted"));
     gtk_widget_show_all(dialog);
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
         const char* target = gtk_combo_box_get_active_id(GTK_COMBO_BOX(outbound));
@@ -767,6 +777,10 @@ static void render(app* a) {
          *combined =
              sb_asprintf("%s/%s", sbj_get_str(a->view, "selected_id", ""), hash);
     free(hash);
+    bool native_lists = true;
+#ifdef SBL_NSH
+    native_lists = !a->shared;
+#endif
     if (!a->profiles_hash || strcmp(a->profiles_hash, combined)) {
         free(a->profiles_hash);
         a->profiles_hash = combined;
@@ -795,31 +809,37 @@ static void render(app* a) {
         }
         free(a->groups_hash);
         a->groups_hash = NULL;
-        render_subscriptions(a, p);
-        render_rules(a, p, "local_groups", a->domains);
-        render_rules(a, p, "process_rules", a->processes);
-        gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(a->offline_node));
-        for (size_t i = 0; i < sbj_arr_len(nodes); ++i) {
-            const sbj* node = sbj_arr_at(nodes, i);
-            if (!sbj_string_is(sbj_get(node, "type"), "direct"))
-                gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(a->offline_node),
-                                          sbj_get_str(node, "tag", ""),
-                                          sbj_get_str(node, "name", ""));
+        if (native_lists) {
+            render_subscriptions(a, p);
+            render_rules(a, p, "local_groups", a->domains);
+            render_rules(a, p, "process_rules", a->processes);
+            gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(a->offline_node));
+            for (size_t i = 0; i < sbj_arr_len(nodes); ++i) {
+                const sbj* node = sbj_arr_at(nodes, i);
+                if (!sbj_string_is(sbj_get(node, "type"), "direct"))
+                    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(a->offline_node),
+                                              sbj_get_str(node, "tag", ""),
+                                              sbj_get_str(node, "name", ""));
+            }
+            const char* choice = sbj_get_str(
+                sbj_get(sbj_get(p, "settings"), "selector_choices"), SBL_DEFAULT, "");
+            if (*choice)
+                gtk_combo_box_set_active_id(GTK_COMBO_BOX(a->offline_node), choice);
+            else
+                gtk_combo_box_set_active(GTK_COMBO_BOX(a->offline_node), 0);
+            gtk_widget_set_sensitive(a->offline_node,
+                                     sbj_string_is(sbj_get(p, "mode"), "independent"));
+            char interval[32];
+            snprintf(interval, sizeof interval, "%lld",
+                     (long long)sbj_get_int(p, "refresh_minutes", 360));
+            gtk_combo_box_set_active_id(GTK_COMBO_BOX(a->refresh_interval), interval);
         }
-        const char* choice = sbj_get_str(
-            sbj_get(sbj_get(p, "settings"), "selector_choices"), SBL_DEFAULT, "");
-        if (*choice)
-            gtk_combo_box_set_active_id(GTK_COMBO_BOX(a->offline_node), choice);
-        else
-            gtk_combo_box_set_active(GTK_COMBO_BOX(a->offline_node), 0);
-        gtk_widget_set_sensitive(a->offline_node,
-                                 sbj_string_is(sbj_get(p, "mode"), "independent"));
-        char interval[32];
-        snprintf(interval, sizeof interval, "%lld",
-                 (long long)sbj_get_int(p, "refresh_minutes", 360));
-        gtk_combo_box_set_active_id(GTK_COMBO_BOX(a->refresh_interval), interval);
     }
     free(combined);
+    if (!native_lists) {
+        a->updating = false;
+        return;
+    }
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(a->system_proxy),
                                  sbj_get_bool(a->view, "system_proxy", false));
     gtk_widget_set_sensitive(a->system_proxy,
@@ -871,6 +891,167 @@ static void software_clicked(GtkButton* widget, void* data) {
         g_object_unref(software);
     (void)widget;
 }
+#ifdef SBL_NSH
+static void present_workspace(app* a) {
+    if (!a->web || a->closing || !a->view || !a->shared)
+        return;
+    sbl_presentation state = {
+        .view = a->view,
+        .names = a->node_names,
+        .tun = running(a) ? sbj_get_bool(sbj_get(a->view, "runtime"), "tun", false)
+                          : gtk_combo_box_get_active(GTK_COMBO_BOX(a->mode)) == 1,
+        .connecting = a->busy && a->active == SBL_CONNECT,
+        .busy = a->busy && a->active != SBL_STATUS,
+        .up = gtk_label_get_text(GTK_LABEL(a->up)),
+        .down = gtk_label_get_text(GTK_LABEL(a->down)),
+        .total = gtk_label_get_text(GTK_LABEL(a->total)),
+    };
+    char* json = sbl_document(&a->workspace, &state);
+    sbl_nsh_update(a->web, json);
+    free(json);
+}
+static void toggle_shell(GtkButton* button_widget, void* data) {
+    app* a = data;
+    a->shared = !a->shared;
+    gtk_stack_set_visible_child_name(GTK_STACK(a->shell),
+                                     a->shared ? "workspace" : "classic");
+    gtk_widget_set_visible(a->profiles, !a->shared);
+    gtk_widget_set_visible(a->connect, !a->shared);
+    gtk_button_set_label(button_widget, a->shared ? "使用原生界面" : "返回 NSH");
+    if (a->shared)
+        present_workspace(a);
+    else if (a->view) {
+        /* Rebuild the GTK lists lazily from the same live controller state. */
+        g_clear_pointer(&a->profiles_hash, free);
+        render(a);
+    }
+}
+static void probe_dialog(app* a) {
+    GtkWidget* content;
+    GtkWidget* dialog = dialog_new(a, "路由测试", "测试", &content);
+    GtkWidget* entry = entry_field(content, "测试网址",
+                                   gtk_entry_get_text(GTK_ENTRY(a->probe_url)), false);
+    gtk_widget_show_all(dialog);
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        gtk_entry_set_text(GTK_ENTRY(a->probe_url),
+                           gtk_entry_get_text(GTK_ENTRY(entry)));
+        probe_clicked(NULL, a);
+    }
+    gtk_widget_destroy(dialog);
+    a->dialog_open = false;
+}
+static void workspace_command(app* a, binding* b, int number) {
+    switch (b->action) {
+    case SBL_CONNECT:
+    case SBL_DISCONNECT:
+        if ((b->action == SBL_DISCONNECT) ==
+            (running(a) || (a->busy && a->active == SBL_CONNECT)))
+            connection_clicked(NULL, a);
+        break;
+    case SBL_IMPORT:
+    case SBL_EDIT_SUBSCRIPTION:
+    case SBL_ADD_URL:
+        subscription_dialog(NULL, b);
+        break;
+    case SBL_SELECT_PROFILE:
+    case SBL_NEW_PROFILE:
+    case SBL_RENAME_PROFILE:
+        if (b->action != SBL_RENAME_PROFILE && running(a) &&
+            !confirm(a, "切换连接配置？", "切换时会断开当前连接。"))
+            break;
+        if (b->action == SBL_SELECT_PROFILE)
+            action_button(NULL, b);
+        else
+            profile_name_dialog(NULL, b);
+        break;
+    case SBL_ENROLL:
+        enroll_dialog(a, "", "");
+        break;
+    case SBL_PROBE:
+        probe_dialog(a);
+        break;
+    case SBL_PROXY_SETTING:
+    case SBL_REFRESH_INTERVAL:
+        submit(a, b->action, NULL, NULL, NULL, number);
+        break;
+    case SBL_SYNC_USE_SERVER:
+    case SBL_SYNC_KEEP_LOCAL:
+        if (confirm(a, "确认解决配置冲突？",
+                    b->action == SBL_SYNC_USE_SERVER ? "使用服务器配置覆盖本机修改。"
+                                                     : "保留本机修改并同步到服务器。"))
+            action_button(NULL, b);
+        break;
+    default:
+        action_button(NULL, b);
+    }
+}
+static void workspace_select(const char* id, void* data) {
+    app* a = data;
+    if (a->closing)
+        return;
+    if (!id) {
+        if (a->shared)
+            toggle_shell(GTK_BUTTON(a->switcher), a);
+        gtk_widget_hide(a->switcher);
+        show_message(a, "共享界面不可用，已返回原生界面。", true);
+#ifdef SBL_UI_TEST
+        if (a->test_fallback && a->test_step == 3 && running(a)) {
+            /* Resume the same live connection through the native controls. */
+            a->test_nsh = false;
+            gtk_button_clicked(GTK_BUTTON(a->connect));
+        } else if (a->test_nsh) {
+            a->test_failed = true;
+            shutdown_app(a);
+        }
+#endif
+        return;
+    }
+    if (!a->shared || a->dialog_open || !a->workspace.choices)
+        return;
+    const sbl_choice* c = g_hash_table_lookup(a->workspace.choices, id);
+    if (!c || (a->busy && c->action != SBL_DISCONNECT))
+        return;
+    /* The GTK dialogs run a nested event loop. A new snapshot may replace
+     * all the original choices while a dialog is open. */
+    binding* b = bind_new(a, c->action, c->x, c->y, c->number);
+    int number = c->number;
+    switch (c->op) {
+    case PAGE:
+        g_clear_pointer(&a->workspace.group, g_free);
+        a->workspace.page = (sbl_page)number;
+        break;
+    case GROUP:
+        g_free(a->workspace.group);
+        a->workspace.group = g_strdup(b->id);
+        break;
+    case MODE:
+        gtk_combo_box_set_active(GTK_COMBO_BOX(a->mode), number);
+        break;
+    case FILE_PICKER:
+        import_file(NULL, a);
+        break;
+    case ADD_RULE:
+        rule_dialog(NULL, b);
+        break;
+    case REMOVE_RULE:
+        if (confirm(a, "移除这条本地规则？", "保存后将重新应用路由设置。"))
+            remove_rule(NULL, b);
+        break;
+    case SOFTWARE:
+        software_clicked(NULL, a);
+        break;
+    case DETAILS:
+        gtk_stack_set_visible_child_name(GTK_STACK(a->stack), b->id);
+        toggle_shell(GTK_BUTTON(a->switcher), a);
+        break;
+    case COMMAND:
+        workspace_command(a, b, number);
+        break;
+    }
+    bind_free(b, NULL);
+    present_workspace(a);
+}
+#endif
 static gboolean close_window(GtkWidget* widget, GdkEvent* event, void* data) {
     shutdown_app(data);
     (void)widget;
@@ -929,16 +1110,35 @@ static void build_window(app* a) {
     GtkWidget* right = box(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_pack_start(GTK_BOX(root), right, TRUE, TRUE, 0);
     a->message = label("正在打开加密仓库…", "banner");
-    pack(right, a->message);
+    GtkWidget* outer = box(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(a->window), outer);
+    pack(outer, a->message);
     a->retry = button("解锁钥匙串后重试");
     g_signal_connect(a->retry, "clicked", G_CALLBACK(retry_clicked), a);
-    pack(right, a->retry);
+    pack(outer, a->retry);
     a->stack = gtk_stack_new();
     gtk_stack_set_transition_type(GTK_STACK(a->stack),
                                   GTK_STACK_TRANSITION_TYPE_CROSSFADE);
     a->content = a->stack;
     gtk_box_pack_start(GTK_BOX(right), a->stack, TRUE, TRUE, 0);
-    gtk_container_add(GTK_CONTAINER(a->window), root);
+#ifdef SBL_NSH
+    a->shell = gtk_stack_new();
+    gtk_stack_set_homogeneous(GTK_STACK(a->shell), FALSE);
+    gtk_stack_add_named(GTK_STACK(a->shell), root, "classic");
+    gtk_box_pack_start(GTK_BOX(outer), a->shell, TRUE, TRUE, 0);
+    a->switcher = button("返回 NSH");
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(header), a->switcher);
+    g_signal_connect(a->switcher, "clicked", G_CALLBACK(toggle_shell), a);
+#ifdef SBL_UI_TEST
+    if (!a->test_mode || a->test_nsh)
+#endif
+    {
+        a->web = sbl_nsh_new(workspace_select, a);
+        gtk_stack_add_named(GTK_STACK(a->shell), a->web, "workspace");
+    }
+#else
+    gtk_box_pack_start(GTK_BOX(outer), root, TRUE, TRUE, 0);
+#endif
     GtkWidget *content =
                   page(a, "connection", "你的网络连接",
                        "在独立模式导入订阅即可连接，也可以加入管理中心接收托管配置。"),
@@ -1113,6 +1313,12 @@ static void build_window(app* a) {
     gtk_stack_set_visible_child_name(GTK_STACK(a->stack), "connection");
     gtk_widget_show_all(a->window);
     gtk_widget_hide(a->retry);
+#ifdef SBL_NSH
+    if (a->web)
+        toggle_shell(GTK_BUTTON(a->switcher), a);
+    else
+        gtk_widget_hide(a->switcher);
+#endif
 }
 static void result_text(app* a, sbl_event* event) {
     if (event->action == SBL_CONNECT && sbj_get_bool(event->result, "fallback", false))
@@ -1184,6 +1390,22 @@ static void event_received(sbl_event* event, void* data) {
                          : "",
                      false);
     result_text(a, event);
+#ifdef SBL_NSH
+    if (event->action == SBL_PROBE) {
+        g_free(a->workspace.probe);
+        a->workspace.probe = g_strdup_printf(
+            "%s · HTTP %lld · %lld ms",
+            sbj_get_bool(event->result, "success", false) ? "请求成功" : "请求未成功",
+            (long long)sbj_get_int(event->result, "http_status", 0),
+            (long long)sbj_get_int(event->result, "elapsed_ms", 0));
+    }
+    if (event->action == SBL_DELAY || event->action == SBL_DISCONNECT) {
+        g_clear_pointer(&a->workspace.delays, sbj_free);
+        if (event->action == SBL_DELAY && event->result)
+            a->workspace.delays = sbj_clone(event->result);
+    }
+    present_workspace(a);
+#endif
 #ifdef SBL_UI_TEST
     if (a->test_mode) {
         if (!event->success ||
@@ -1330,6 +1552,21 @@ static gboolean test_continue(void* data) {
     app* a = data;
     if (a->closing || a->busy)
         return G_SOURCE_REMOVE;
+#ifdef SBL_NSH
+    if (a->test_nsh && !sbl_nsh_ready(a->web))
+        return G_SOURCE_CONTINUE;
+    if (a->test_fallback && a->test_step == 2) {
+        /* An invalid update must restore GTK while the controlled proxy is active. */
+        a->test_step++;
+        sbl_nsh_update(a->web, "{");
+        return G_SOURCE_REMOVE;
+    }
+    if (a->test_fallback && a->test_step == 3) {
+        if (a->shared || running(a) || !gtk_widget_get_visible(a->connect))
+            a->test_failed = true;
+        a->test_step = 5;
+    }
+#endif
     switch (a->test_step++) {
     case 0: {
         char* body =
@@ -1341,7 +1578,12 @@ static gboolean test_continue(void* data) {
         break;
     }
     case 1:
-        gtk_button_clicked(GTK_BUTTON(a->connect));
+#ifdef SBL_NSH
+        if (a->test_nsh)
+            sbl_nsh_press_connection(a->web);
+        else
+#endif
+            gtk_button_clicked(GTK_BUTTON(a->connect));
         break;
     case 2: {
         char* url = sb_asprintf("http://127.0.0.1:%d/slow", a->test_target);
@@ -1364,7 +1606,12 @@ static gboolean test_continue(void* data) {
             a->test_failed = true;
         if (image)
             g_object_unref(image);
-        gtk_button_clicked(GTK_BUTTON(a->connect));
+#ifdef SBL_NSH
+        if (a->test_nsh)
+            sbl_nsh_press_connection(a->web);
+        else
+#endif
+            gtk_button_clicked(GTK_BUTTON(a->connect));
         break;
     }
     default:
@@ -1385,7 +1632,11 @@ int main(int argc, char** argv) {
     app a = {0};
     const char* runtime = g_getenv("XDG_RUNTIME_DIR");
 #ifdef SBL_UI_TEST
-    if (argc == 6 && !strcmp(argv[1], "--self-test")) {
+#ifdef SBL_NSH
+    a.test_fallback = argc == 6 && !strcmp(argv[1], "--self-test-fallback");
+    a.test_nsh = a.test_fallback || (argc == 6 && !strcmp(argv[1], "--self-test-nsh"));
+#endif
+    if (argc == 6 && (!strcmp(argv[1], "--self-test") || a.test_nsh)) {
         a.test_mode = true;
         a.data_dir = sb_asprintf("%s/data", argv[2]);
         a.runtime_dir = sb_asprintf("%s/runtime", argv[2]);
@@ -1454,6 +1705,9 @@ int main(int argc, char** argv) {
         g_object_unref(a.connections);
     g_object_unref(a.application);
     sbj_free(a.view);
+#ifdef SBL_NSH
+    sbl_workspace_free(&a.workspace);
+#endif
     g_clear_pointer(&a.node_names, g_hash_table_unref);
     free(a.profiles_hash);
     free(a.groups_hash);

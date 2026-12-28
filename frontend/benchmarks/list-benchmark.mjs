@@ -76,7 +76,7 @@ async function open(dist, {url, ready}, fail = false, blockStorage = false) {
     assets.add(local)
     return process.env.SB_EASY_BENCH_ORIGIN ? route.continue() : route.fulfill({path: local})
   })
-  await page.goto(origin+url)
+  await page.goto(origin+url+'?classic=1')
   await page.waitForSelector(ready)
   if (url.includes('device0')) {
     await page.getByRole('button',{name:'Domain routes', exact:true}).click()

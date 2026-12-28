@@ -58,3 +58,12 @@ License 2.0:
 
 - ZXing: <https://github.com/zxing/zxing>
 - ZXing Android Embedded: <https://github.com/journeyapps/zxing-android-embedded>
+
+## NSH interface and typeface
+
+The default Android 8+ builds embed [Native Shell 0.11.0](https://github.com/longbridge/nsh/tree/v0.11.0).
+Copyright 2026 Longbridge. The Apache License 2.0 is packaged at `assets/nsh/LICENSE-APACHE.txt`.
+
+These builds also bundle [Vibe42 Sans](https://github.com/vibe42-ai/vibe42-fonts),
+copyright 2026 The Vibe42 Fonts Project Authors, under the SIL Open Font License 1.1.
+See `assets/nsh/OFL.txt` and `assets/nsh/RESERVED-FONT-NAMES.txt` in the APK.

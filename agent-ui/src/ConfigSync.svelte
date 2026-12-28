@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useWorkspace } from './workspace'
+  const { publish, classic } = useWorkspace()
   import { onMount } from 'svelte'
   import { api, ApiError, parseObject } from './lib/api'
   import Icon from './Icon.svelte'
@@ -90,6 +92,26 @@
     changed = false
   }
   onMount(() => { void load() })
+
+  $: publish(ui => ({
+    screen: 'routing', subtitle: changed ? '有尚未保存的修改' : '运行配置',
+    hero: {
+      title: error ? '请求失败' : latest ? '有新的配置需要核对' : state?.conflict ? '存在冲突' :
+        state?.pending ? '待同步' : state?.base_version ? '已同步' : '等待同步',
+      tone: error || state?.conflict ? 'bad' : busy || state?.pending ? 'busy' : state?.base_version ? 'good' : 'neutral',
+      detail: state?.last_error || error ? '请在经典界面查看详情' : undefined,
+      action: ui.action('check', '检查更新', load, { disabled: busy }),
+    },
+    stats: state ? [
+      { label: '基础版本', value: String(state.base_version) },
+      { label: '设备版本', value: String(state.patch_version) },
+      { label: '本地版本', value: String(state.local_version) },
+    ] : [],
+    actions: [
+      ui.action('edit', '配置编辑与冲突处理', classic, { disabled: busy }),
+      ui.action('runtime', '读取运行配置', () => { classic(); void loadRuntime() }, { disabled: loadingRuntime }),
+    ],
+  }))
 </script>
 
 <section class="stack config">

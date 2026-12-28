@@ -133,8 +133,8 @@ The destination keeps its existing settings. See the
 
 The application version comes from `development.windows.version` in
 [`config/client-releases.json`](../config/client-releases.json). The source builds
-**0.12.0** with sing-box **1.14.3**. Unsigned development binaries report
-`0.12.0-dev`. The local page uses the version reported by its service.
+**0.13.0** with sing-box **1.14.3**. Unsigned development binaries report
+`0.13.0-dev`. The local page uses the version reported by its service.
 
 The [Windows 0.12.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1)
 provides unsigned MSI and portable ZIP packages. Exit the tray before upgrading
@@ -219,7 +219,7 @@ From PowerShell with Visual Studio C tools, Python 3.10+, OpenSSL and Node.js:
 ```
 
 WiX 5.0.2 and its `WixToolset.UI.wixext/5.0.2` extension are required to package
-the service installer. The result is `build/sb-easy-0.12.0-windows-x64.msi`, plus
+the service installer. The result is `build/sb-easy-0.13.0-windows-x64.msi`, plus
 a portable ZIP. `windows/ui` is now browser UI source, also shared by optional
 plugin bundles; it is not a WebView2 desktop client. The native HTTP tests cover
 authorization, foreign-origin rejection, file boundaries and RPC transport.
@@ -379,6 +379,15 @@ LocalSystem with global route/DNS takeover disabled for diagnosis. The original
 three-second readiness deadline reproduced `TUN_FORCE_STOPPED`; the revised
 startup reached `RUNNING`. Full global route/DNS takeover remains a separate test.
 
+## Shared workspace
+
+The default local UI uses the [shared NSH workspace](../docs/nsh-workspace.md).
+The browser loads the player and Vibe42 Sans from the packaged application.
+The Windows service retains control over connections, profiles, RPC authorization
+and credentials. Use 经典界面 to reach the complete native workflows, including
+plugins and detailed editors. Use 工作台 to return. Missing or incompatible
+resources automatically reopen the classic UI.
+
 ## Build
 
 Install Visual Studio 2022 Build Tools with these components:
@@ -407,7 +416,8 @@ From a normal PowerShell at the repository root:
 ./windows/scripts/smoke.ps1
 ```
 
-The build script initializes the x64 developer environment, restores locked
+The build script initializes the x64 developer environment, builds and tests
+the shared NSH resources with Python, restores locked
 frontend dependencies, tests and builds the UI, then uses CMake/Ninja to build
 and test the native targets. Files are written to `build/windows-release/`.
 `-Configuration Debug` selects a separate debug build. Use `-SkipUi` only after

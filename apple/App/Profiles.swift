@@ -6,9 +6,6 @@ struct Profiles: View {
     let add: () -> Void
     @State private var editing: Profile?
     @State private var removing: Profile?
-    #if os(iOS) && SB_NSH
-    @State private var choosing = false
-    #endif
 
     var body: some View {
         HStack {
@@ -25,8 +22,8 @@ struct Profiles: View {
             profileList
         }
         if let profile = model.selected {
-            if profile.mode == .managed { syncPanel(profile) }
-            Text("订阅 · \(profile.subscriptions.count)").font(.headline)
+            if profile.mode == .managed { SyncPanel(model: model, profile: profile) }
+            Text("订阅 · \(profile.subscriptions.count)").font(WorkspaceFont.headline)
             if profile.subscriptions.isEmpty {
                 Text("暂无订阅。添加配置时可选择将订阅加入当前配置。").foregroundStyle(.secondary)
             }
@@ -47,15 +44,6 @@ struct Profiles: View {
 
     private var profileList: some View {
         VStack(alignment: .leading, spacing: 12) {
-            #if os(iOS) && SB_NSH
-            if model.state.profiles.count > 1 {
-                Button("搜索并切换配置") { choosing = true }
-                    .disabled(model.active || model.busy)
-                    .sheet(isPresented: $choosing) {
-                        DirectorySheet(model: model, source: .profiles) { choosing = false }
-                    }
-            }
-            #endif
             ForEach(model.state.profiles) { profile in
                 let current = profile.id == model.state.selectedID
                 ChoiceRow(title: profile.name, detail: profile.modeTitle, selected: current,
@@ -70,25 +58,32 @@ struct Profiles: View {
                 }.disabled(model.active || model.busy)
             }
             if model.active {
-                Text("断开 VPN 后可以切换、编辑或删除配置。").font(.caption).foregroundStyle(.secondary)
+                Text("断开 VPN 后可以切换、编辑或删除配置。").font(WorkspaceFont.caption).foregroundStyle(.secondary)
             }
         }
         .panel()
         .sheet(item: $editing) { profile in PreferencesView(model: model, profile: profile) }
     }
 
-    private func syncPanel(_ profile: Profile) -> some View {
+}
+
+@MainActor
+struct SyncPanel: View {
+    @ObservedObject var model: VPNController
+    let profile: Profile
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("配置同步", systemImage: "arrow.triangle.2.circlepath").font(.headline)
+            Label("配置同步", systemImage: "arrow.triangle.2.circlepath").font(WorkspaceFont.headline)
             if let error = profile.configSyncError { Text(error).foregroundStyle(.orange) }
             if let sync = profile.configSync, sync.conflict {
                 Text("服务器和本机修改冲突，待提交的修改已保留。").foregroundStyle(.orange)
-                Expandable("核对服务器版本") { Text(sync.remote ?? "").font(.caption) }
+                Expandable("核对服务器版本") { Text(sync.remote ?? "").font(WorkspaceFont.caption) }
                 Button("保留本机修改并重试") { resolve(profile, keepLocal: true) }
                 Button("采用服务器版本") { resolve(profile, keepLocal: false) }
             } else {
                 Text(profile.configSync?.pendingPolicy != nil ? "修改待同步到服务器" : "配置由服务器保存，未修改的字段继承默认配置。")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(WorkspaceFont.subheadline).foregroundStyle(.secondary)
             }
         }
         .disabled(model.busy)
@@ -111,16 +106,16 @@ private struct SubscriptionPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(subscription.name).font(.headline)
+            Text(subscription.name).font(WorkspaceFont.headline)
             Text("\(subscription.report.imported) 个节点 · 跳过 \(subscription.report.skipped) 项")
-                .font(.subheadline)
+                .font(WorkspaceFont.subheadline)
             if let warnings = subscription.report.warnings, !warnings.isEmpty {
                 Expandable("未导入条目") {
-                    ForEach(Array(warnings.enumerated()), id: \.offset) { entry in Text(entry.element).font(.caption) }
+                    ForEach(Array(warnings.enumerated()), id: \.offset) { entry in Text(entry.element).font(WorkspaceFont.caption) }
                 }
             }
             if let success = subscription.lastSuccess {
-                Text("更新于 \(success.formatted())").font(.caption).foregroundStyle(.secondary)
+                Text("更新于 \(success.formatted())").font(WorkspaceFont.caption).foregroundStyle(.secondary)
             }
             if let error = subscription.lastError { Text(error).foregroundStyle(.orange) }
             if subscription.remote {
@@ -132,7 +127,7 @@ private struct SubscriptionPanel: View {
                 }.disabled(model.busy)
             }
             Divider()
-            quota.font(.caption)
+            quota.font(WorkspaceFont.caption)
             Button("移除此订阅", role: .destructive) { removing = true }
                 .disabled(model.active || model.busy)
                 .confirmationDialog("移除“\(subscription.name)”？", isPresented: $removing, titleVisibility: .visible) {

@@ -37,3 +37,5 @@ agent-ui/public/nsh/
 windows/ui/public/nsh/
 android/.nsh/
 apple/Vendor/nsh/
+linux/.nsh/
+apple/.build/

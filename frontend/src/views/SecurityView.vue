@@ -49,6 +49,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { useWorkspace } from '../composables/workspace'
 import PreferencesSyncPanel from '../components/PreferencesSyncPanel.vue'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -97,6 +98,21 @@ function revoke(session: Session) { return run(async () => {
 }) }
 function revokeAll() { return run(async () => { await client.delete('/auth/sessions'); auth.clear(); await router.replace('/login') }) }
 onMounted(() => run(load))
+
+useWorkspace((ui, classic) => ({
+  screen: 'security',
+  hero: {
+    title: error.value ? text('账户信息加载失败','Account details unavailable') :
+      mfa.value.enabled ? text('双重验证已开启','Two-factor authentication enabled') : text('双重验证未开启','Two-factor authentication off'),
+    tone: error.value ? 'bad' : busy.value ? 'busy' : mfa.value.enabled ? 'good' : 'neutral',
+    action: ui.action('refresh', text('刷新','Refresh'), () => run(load), { disabled: busy.value }),
+  },
+  stats: [
+    { label: text('会话','Sessions'), value: String(sessions.value.length) },
+    { label: text('剩余恢复码','Recovery codes left'), value: String(mfa.value.recovery_codes_remaining) },
+  ],
+  actions: [ui.action('manage', text('密码、验证与会话管理','Passwords, MFA & sessions'), classic)],
+}))
 </script>
 <style scoped>
 .security-page { max-width: 900px; }

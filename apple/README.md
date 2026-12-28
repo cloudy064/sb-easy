@@ -1,41 +1,38 @@
 # sb-easy native Apple clients
 
-This directory contains a C11 configuration/import core, a native SwiftUI app,
-and a `NEPacketTunnelProvider` for **iOS 16+, macOS 13+ and tvOS 17+**. The tunnel
+This directory contains a C11 configuration/import core, an NSH workspace with
+a SwiftUI fallback, and a `NEPacketTunnelProvider` for **iOS 16+, macOS 13+ and tvOS 17+**. The tunnel
 uses the same sing-box revision as the other clients, from
 [`config/runtime-versions.json`](../config/runtime-versions.json). It does not
 launch an external process or expose a local HTTP/Clash control listener.
 
-The current development version is **0.2.0 (build 2)**, read from
+The current development version is **0.3.0 (build 3)**, read from
 [`config/client-releases.json`](../config/client-releases.json). There is no
 published Apple release or download entry. Release metadata is added only after
 the native build, device acceptance and distribution signing are complete.
 
-The SwiftUI app has three tabs. 首页 controls the VPN and shows live traffic.
-节点 searches policy groups and nodes while connected. 配置 manages profiles,
-subscriptions and sync conflicts. Opening a registration link fills the import
-form. Disconnect the VPN before confirming an import, as a new profile can
-become selected. The app pauses its status polling in the background while the
-tunnel extension continues its own refresh schedule.
-
-**Current verification boundary:** the portable C contracts, ASan/UBSan checks,
-real libbox daemon/selector IPC tests, generated Darwin Objective-C bindings,
-Swift syntax parsing and shared model type checking have run on Linux. A Linux
-check cannot verify Apple framework availability, code signing, NetworkExtension
-entitlements or a device tunnel. The macOS CI workflow is provided; its native
-build/test jobs and the device acceptance below must pass before a binary is
-labelled ready for distribution. No Apple binary has been signed or published by
-this change.
+The workspace has six tabs. 总览 controls the VPN and shows current status.
+代理 opens the live groups, node search, latency sort and switching. 订阅 manages
+profiles, quotas and individual refresh schedules. 路由 selects default and
+per-group exits. 流量 displays the tunnel's actual counters when available.
+设置 opens diagnostics, the in-memory activity log and the standard interface.
+Enrollment links, subscription bodies, credentials, detailed errors, routing
+forms and sync conflict review stay in native views. Disconnect before confirming
+an import or a profile change. Status polling pauses when the app leaves the
+foreground. The tunnel keeps its independent refresh schedule.
 
 ## Build on a Mac
 
-Install Xcode with the iOS and tvOS SDKs, XcodeGen, Python 3 and Go at or above the
-manifest's `go_minimum`. Select the full Xcode developer directory. From the
-repository root:
+Use Xcode 27 with the Swift 6.4 compiler for the pinned iOS framework. Install
+the iOS and tvOS SDKs, XcodeGen, Python 3 and Go at or above the manifest's
+`go_minimum`. Select the full Xcode developer directory. Run these commands
+from the repository root to build the shared interface.
 
 ```sh
 python3 apple/scripts/build-deps.py
-xcodegen generate --spec apple/project.yml
+python3 scripts/build-nsh.py ios web test
+python3 apple/Tests/check_workspace_fonts.py
+xcodegen generate --spec apple/project-nsh.yml
 xcodebuild -project apple/SBEasy.xcodeproj -scheme SharedTests \
   -destination 'platform=macOS' test CODE_SIGNING_ALLOWED=NO
 xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-iOS \
@@ -71,28 +68,37 @@ and [packet tunnel provider documentation](https://developer.apple.com/documenta
 Supply the intended App Store icon artwork and product metadata before store
 submission. The unsigned CI schemes are compilation checks, not store packages.
 
-### Optional NSH lists on iOS
+### Shared NSH workspace
 
-After preparing the normal Apple dependencies, run the commands below from the
-repository root with NSH 0.11.0 available. Repeat the first command after editing
-`nsh-ui/`. Only the iOS UI target links the static SDK. The tunnel, tvOS and
-macOS targets keep their existing dependencies.
+Rerun the NSH packaging and XcodeGen steps after changing `nsh-ui/`. The
+packager verifies Native Shell 0.11.0 and writes generated files under
+`apple/Vendor/nsh/`. The two NSH adapters have the same page and event contract.
 
-```sh
-python3 scripts/build-nsh.py ios
-xcodegen generate --spec apple/project-nsh.yml
-xcodebuild -project apple/SBEasy.xcodeproj -scheme SBEasy-iOS \
-  -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
-```
+- iOS links the static SDK in the app process. Use an Apple silicon simulator
+  or arm64 device. The bridge grants only the ready and selection events.
+- macOS loads the offline NSH web player through a private WebKit scheme with
+  a nonpersistent data store. The host permits the packaged main frame and
+  serves local JS and WebAssembly resources without opening a listening port.
+- tvOS uses focusable SwiftUI controls driven by the same display document,
+  actions and state checks. The pinned SDK has no tvOS slice. Neither NSH
+  runtime is linked into the VPN extension.
 
-Use an Apple silicon simulator or an arm64 iOS device. Test opening a selectable
-group while connected, filtering by type, sorting by latency, and selecting a
-member. With two or more profiles, disconnect before searching and switching
-profiles. Check that the active profile cannot be selected again. The app checks
-current membership and connection state before applying a selection. The list
-only receives identifiers and display fields. Choosing “使用原生列表” or a failed
-bundle load returns to SwiftUI. To build without the SDK, regenerate with
-`apple/project.yml`.
+The three app targets bundle [Vibe42 Sans](https://fonts.vibe42.ai/en/) from
+`nsh-ui/fonts`. The iOS workspace imports the font through NSH. WebKit reads
+the hashed TrueType file from the packaged assets. SwiftUI uses relative text
+styles with the original variable font and system fallback for Chinese glyphs.
+Check the larger accessibility sizes and mixed Chinese/Latin labels on devices.
+
+On startup failure, the apps show the SwiftUI version of the same workspace
+with a retry button. Choose 设置 → 切换到标准界面 to use the three-tab interface.
+Switch back with 返回统一界面. Neither switch restarts the VPN. To build the
+SwiftUI adapter without the SDK, omit the NSH packaging step and generate with
+`apple/project.yml`. Test both project specs before shipping.
+
+Only display fields and per-screen choice IDs reach NSH. Swift validates each
+incoming selection against current membership, connection state and edit locks.
+Deletion requires a separate native confirmation. The activity log retains up
+to 50 fixed event labels and timestamps in memory and can be cleared in 设置.
 
 ## Behavior and boundaries
 
@@ -152,6 +158,17 @@ cmake --build build/apple-contract -j2
 ctest --test-dir build/apple-contract --output-on-failure
 ```
 
+With a Linux Swift toolchain, the same workspace tests used by the native
+`SharedTests` scheme run against the library above.
+
+```sh
+swiftc -swift-version 5 -I apple/Core apple/Shared/Models.swift \
+  apple/Shared/ManagedConfigSync.swift apple/App/WorkspaceModel.swift \
+  apple/Tests/WorkspaceTests.swift build/apple-contract/libsbeasy_apple_core.a \
+  -lyaml -lcrypto -o build/apple-contract/workspace-tests
+build/apple-contract/workspace-tests
+```
+
 `apple/Tests/core_test.c` exercises the Apple base64 branch, import reports,
 independent/managed config generation, route ordering, invalid preferences and
 quota parsing. Passing a filename to `apple_core_test` exports a fixture runtime
@@ -198,3 +215,9 @@ stack endpoint; do not infer network correctness from a successful compilation.
    Delete/switch profiles only when stopped and verify Keychain/profile isolation.
 6. Run `SharedTests` and all three native build schemes in `.github/workflows/apple.yml`.
    Keep signing/install/network evidence separate from unsigned simulator logs.
+7. Verify the iOS bundle and macOS offline player in light and dark mode.
+   Switch between tabs during refresh, search groups, sort latency and select
+   a node. Confirm that invalidated taps and disabled actions have no effect.
+   Test the SwiftUI fallback with a missing bundle and check that switching
+   interfaces preserves the current VPN. On Apple TV verify remote focus,
+   Back, search, confirmations and scrolling with a long list.

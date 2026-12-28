@@ -64,8 +64,6 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: windows/ui/package-lock.json
-      - name: Build Native Shell assets
-        run: python scripts/build-nsh.py web
       - name: Build web assets, native service and tray; run tests
         shell: pwsh
         run: ./windows/scripts/build.ps1
@@ -177,6 +175,17 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Exercise shared workspace, native fallback and browser controls
+        working-directory: .
+        run: |
+          (cd agent-ui && npm ci && npm run check && node --experimental-strip-types --test tests/*.test.mjs && npm run build)
+          (cd windows/ui && npm ci && npm test && npm run build)
+          npm install --prefix "$RUNNER_TEMP/workspace-tests" playwright@1.55.0
+          "$RUNNER_TEMP/workspace-tests/node_modules/.bin/playwright" install --with-deps chromium
+          export NODE_PATH="$RUNNER_TEMP/workspace-tests/node_modules"
+          node scripts/test-nsh-workspace.cjs
+          node scripts/check-desktop-ui.cjs
+
   docker:
     name: Docker image build
     runs-on: ubuntu-latest
@@ -200,4 +209,15 @@ jobs:
         with:
           context: .
           push: false
-          tags: sb-easy:ci
+          tags: sb-easy:preview-${{ github.sha }}
+          outputs: type=docker,dest=${{ runner.temp }}/sb-easy-image.tar
+      - name: Archive the server and Agent image without starting it
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: gzip -1 "$RUNNER_TEMP/sb-easy-image.tar"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        with:
+          name: linux-amd64-server-agent-image
+          path: ${{ runner.temp }}/sb-easy-image.tar.gz
+          if-no-files-found: error
+          compression-level: 0

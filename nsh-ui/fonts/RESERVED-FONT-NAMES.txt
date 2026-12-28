@@ -1,0 +1,18 @@
+Use of the Reserved Font Names
+
+The Vibe42 fonts are licensed under the SIL Open Font License, Version 1.1
+(see OFL.txt), with the Reserved Font Names "Vibe42", "Vibe42 Sans" and
+"Vibe42 Mono". Under that license, a Modified Version may not use a Reserved
+Font Name without permission from the copyright holders.
+
+The Vibe42 Fonts Project Authors give everyone permission to keep using the
+Reserved Font Names for versions of the fonts that have only been
+
+  - subset, by leaving out characters, glyphs or OpenType features, or
+  - converted to another font format, or compressed,
+
+provided that the outlines, metrics and spacing of the glyphs that remain are
+unchanged, and that the copyright notice and the license are kept.
+
+Every other Modified Version must use a different name. All other terms of the
+SIL Open Font License continue to apply.

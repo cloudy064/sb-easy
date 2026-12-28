@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useWorkspace } from './workspace'
+  const { publish, classic } = useWorkspace()
   import { onDestroy } from 'svelte'
   import SiteComparison from './SiteComparison.svelte'
   import { targetUrl } from './lib/siteComparison'
@@ -50,6 +52,26 @@
       else error = e instanceof TypeError ? '请检查网址和本地服务连接。' : e instanceof Error ? e.message : '诊断失败'
     } finally { busy = false }
   }
+
+  $: publish(ui => ({
+    screen: 'tools', subtitle: '检查本机路由与网站可达性',
+    hero: {
+      title: busy ? '检查中…' : error ? '诊断失败' : status?.running === false ? '代理服务已停止' :
+        result ? '路由 · ' + kinds[result.kind] : '网络诊断',
+      detail: result ? diagnosis(result.site) : url === 'https://www.example.com/' ? 'www.example.com' : '自定义目标，详情请在经典界面核对',
+      tone: busy ? 'busy' : error || result?.site?.error ? 'bad' : result?.site?.status ? 'good' : 'neutral',
+      action: ui.action('test', '一键诊断', test, { primary: true, disabled: busy || switching || !url.trim() }),
+    },
+    stats: result?.site ? [
+      { label: 'HTTP 状态', value: String(result.site.status || '—') },
+      { label: '耗时', value: result.site.elapsed_ms + ' ms' },
+    ] : [],
+    actions: [
+      ui.action('url', '更改网址与对比测试', classic),
+      ui.action('proxies', '查看代理策略', () => navigate('proxies')),
+      ...(status?.config_sync?.conflict ? [ui.action('config', '核对配置', () => navigate('config'))] : []),
+    ],
+  }))
 </script>
 
 <section class="stack route">

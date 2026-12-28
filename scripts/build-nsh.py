@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the shared directory with Native Shell v0.11.0. No publisher or device access."""
+"""Build the shared client UI with Native Shell v0.11.0. No publisher or device access."""
 import argparse
 import hashlib
 import os
@@ -75,6 +75,11 @@ def compiler(targets):
     return exe
 
 
+def font_notices(dest):
+    for notice in ("OFL.txt", "RESERVED-FONT-NAMES.txt"):
+        shutil.copy2(APP / "fonts" / notice, dest / notice)
+
+
 def web(exe, out):
     # The release linker strips unused runtime modules. Keep its content hashes
     # and metadata, but let the host pass rows before the app's first render.
@@ -87,7 +92,8 @@ def web(exe, out):
     embedded = out / "embedded"
     shutil.copytree(APP / "web", embedded)
     shutil.copy2(APP / "LICENSE-APACHE.txt", embedded / "LICENSE")
-    for pattern in ("app.*.js", "nsh.*.js", "nsh.*.wasm", "browser.*", "facades"):
+    font_notices(embedded)
+    for pattern in ("assets", "app.*.js", "nsh.*.js", "nsh.*.wasm", "browser.*", "facades"):
         for path in site.glob(pattern):
             if path.is_dir():
                 shutil.copytree(path, embedded / path.name, ignore=shutil.ignore_patterns("*.br", "*.gz"))
@@ -103,8 +109,9 @@ def web(exe, out):
         '<div id="app"></div>' + metadata[0] + '<script type="module" src="./frame.js"></script>',
         encoding="utf-8",
     )
-    for project in ("frontend", "agent-ui", "windows/ui"):
-        dest = ROOT / project / "public/nsh"
+    for relative in ("frontend/public/nsh", "agent-ui/public/nsh", "windows/ui/public/nsh",
+                     "apple/Vendor/nsh/web", "linux/.nsh/web"):
+        dest = ROOT / relative
         if dest.is_dir():
             if not (dest / "host.js").exists():
                 raise SystemExit(f"Unexpected files in {dest}")
@@ -133,6 +140,7 @@ def mobile(exe, target, out):
     assets = base / "assets/nsh"
     shutil.copytree(bundle, assets, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.map"))
     shutil.copy2(APP / "LICENSE-APACHE.txt", assets)
+    font_notices(assets)
 
 
 def main():

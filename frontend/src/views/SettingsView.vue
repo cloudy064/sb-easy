@@ -68,6 +68,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace } from '../composables/workspace'
 import { useI18n } from '../composables/i18n'
 import DatabaseBackupPanel from '../components/DatabaseBackupPanel.vue'
 const { t, text } = useI18n()
@@ -139,6 +140,17 @@ async function applyBackup() {
   finally { backupBusy.value = false }
 }
 
+
+useWorkspace((ui, classic) => ({
+  screen: 'settings',
+  sections: [{ items: [
+    ui.item('links', text('一次性链接有效期','One-time link expiry'), classic, { value: general.value.one_time_link_expiry_minutes + ' min' }),
+    ui.item('backup', text('加密导出 JSON','Encrypted JSON export'), classic,
+      { value: encryptedBackup.value ? text('开启','On') : text('关闭','Off'), disabled: backupBusy.value }),
+    ui.item('manage', text('备份与恢复','Backup & restore'), classic),
+    ui.item('api', text('管理接口','Management API'), classic),
+  ] }],
+}))
 </script>
 
 <style scoped>

@@ -1,10 +1,10 @@
 name: Linux native desktop
 on:
   pull_request:
-    paths: ['linux/**', 'apple/Core/**', 'c/**', 'singbox-bridge/**', 'config/**', 'scripts/runtime-manifest.py', 'assets/branding/**', '.github/workflows/linux.yml']
+    paths: ['linux/**', 'nsh-ui/**', 'scripts/build-nsh.py', 'apple/Core/**', 'c/**', 'singbox-bridge/**', 'config/**', 'scripts/runtime-manifest.py', 'assets/branding/**', '.github/workflows/linux.yml']
   push:
     branches: [master]
-    paths: ['linux/**', 'apple/Core/**', 'c/**', 'singbox-bridge/**', 'config/**', 'scripts/runtime-manifest.py', 'assets/branding/**', '.github/workflows/linux.yml']
+    paths: ['linux/**', 'nsh-ui/**', 'scripts/build-nsh.py', 'apple/Core/**', 'c/**', 'singbox-bridge/**', 'config/**', 'scripts/runtime-manifest.py', 'assets/branding/**', '.github/workflows/linux.yml']
   workflow_dispatch:
 permissions:
   contents: read

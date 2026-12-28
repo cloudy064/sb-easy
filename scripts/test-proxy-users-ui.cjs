@@ -41,7 +41,7 @@ async function main() {
     const context = await browser.newContext({ viewport: { width: 1365, height: 1000 }, locale: 'en-US' })
     const page = await context.newPage(), errors = []
     page.on('pageerror', error => errors.push(error.message))
-    await page.goto(`${origin}/login`)
+    await page.goto(`${origin}/login?classic=1`)
     await page.locator('input[type=password]').fill(password)
     await page.locator('button[type=submit]').click()
     await page.waitForURL(`${origin}/`)

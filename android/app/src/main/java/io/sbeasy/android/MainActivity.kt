@@ -58,6 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -360,17 +362,30 @@ private fun SbEasyApp(
             }
 
             val navigate: (Destination) -> Unit = { selectedTab = it }
-            AppShell(selectedTab, navigate, control, vpn.phase) {
-                when (selectedTab) {
-                    Destination.Home -> ConnectionHome(control, vpn, navigate, onConnect, onDisconnect)
-                    Destination.Proxies -> {
-                        val groups by RuntimeObservability.groups.collectAsStateWithLifecycle()
-                        val routing by CoreGraph.repository.routing.collectAsStateWithLifecycle()
-                        ProxiesScreen(groups, routing, vpn.phase, control.mode)
+            val preferences = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("sb_easy_local", 0)
+            var nativeUi by remember { mutableStateOf(preferences.getBoolean("native_ui", false)) }
+            fun useNative(value: Boolean) {
+                nativeUi = value
+                preferences.edit { putBoolean("native_ui", value) }
+            }
+            val workspace = embeddedWorkspace
+            if (workspace != null && !nativeUi) {
+                workspace(control, vpn, selectedTab, navigate, onConnect, onDisconnect) { useNative(true) }
+                return@Surface
+            }
+            CompositionLocalProvider(LocalNativeUi provides nativeUi) {
+                AppShell(selectedTab, navigate, control, vpn.phase) {
+                    when (selectedTab) {
+                        Destination.Home -> ConnectionHome(control, vpn, navigate, onConnect, onDisconnect)
+                        Destination.Proxies -> {
+                            val groups by RuntimeObservability.groups.collectAsStateWithLifecycle()
+                            val routing by CoreGraph.repository.routing.collectAsStateWithLifecycle()
+                            ProxiesScreen(groups, routing, vpn.phase, control.mode)
+                        }
+                        Destination.Feeds -> SubscriptionsScreen(control.mode, vpn.phase)
+                        Destination.Tools -> ToolsScreen(control.config, vpn.phase, vpn.coreVersion)
+                        Destination.Settings -> SettingsScreen(control, vpn.coreVersion, vpn.phase, onDisconnect) { useNative(false) }
                     }
-                    Destination.Feeds -> SubscriptionsScreen(control.mode, vpn.phase)
-                    Destination.Tools -> ToolsScreen(control.config, vpn.phase, vpn.coreVersion)
-                    Destination.Settings -> SettingsScreen(control, vpn.coreVersion, vpn.phase, onDisconnect)
                 }
             }
         }
@@ -479,13 +494,35 @@ private fun EnrollmentScreen(
     }
 }
 
+// Both interfaces share policy updates, native editors and destructive confirmations.
+// Never let an embedded view supply a tag, a URL, or an edited policy.
+internal class ProxyControls(
+    val editable: Boolean,
+    val testing: Boolean,
+    val health: io.sbeasy.android.core.HealthSnapshot,
+    val latencyGroup: String?,
+    val failure: String?,
+    val message: String?,
+    val editing: Boolean,
+    val test: (String, String) -> Unit,
+    val select: (String, String, String, LocalRoutingGroup?) -> Unit,
+    val compare: (String) -> Unit,
+    val pool: (String?) -> Unit,
+    val network: () -> Unit,
+    val healthSettings: () -> Unit,
+    val probe: () -> Unit,
+    val edit: (LocalRoutingGroup?) -> Unit,
+    val delete: (LocalRoutingGroup) -> Unit,
+)
+
 @Composable
-private fun ProxiesScreen(
+internal fun ProxiesScreen(
     groups: List<ProxyGroupSnapshot>,
     routing: LocalRoutingSnapshot,
     phase: VpnPhase,
     mode: ClientMode,
-) {
+    renderNative: Boolean = true,
+): ProxyControls? {
     val nodeLabel = rememberNodeLabels(mode == ClientMode.STANDALONE)
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -502,8 +539,8 @@ private fun ProxiesScreen(
     var message by remember { mutableStateOf<String?>(null) }
     val policy = routing.policy
     if (policy == null) {
-        EmptyPanel("先同步配置或导入本机订阅，即可设置默认代理和服务分组")
-        return
+        if (renderNative) EmptyPanel("先同步配置或导入本机订阅，即可设置默认代理和服务分组")
+        return null
     }
     val changingVpn = phase == VpnPhase.STARTING || phase == VpnPhase.STOPPING
     val canEdit = !busy && !changingVpn
@@ -519,11 +556,34 @@ private fun ProxiesScreen(
             testing = false
         }
     }
+    fun select(tag: String, name: String, node: String, group: LocalRoutingGroup?) {
+        if (!canEdit || busy || routing.availableNodes.none { it.tag == node }) return
+        error = null
+        if (node == LocalRouting.AUTOMATIC) {
+            editingPool = group?.id ?: "default"
+            expandedTag = null
+        } else scope.launch {
+            busy = true
+            message = null
+            runCatching { CoreGraph.repository.selectOutbound(tag, node) }
+                .onSuccess { message = "$name 已使用 ${nodeLabel(node)}"; expandedTag = null }
+                .onFailure { error = it.message }
+            busy = false
+        }
+    }
+    fun editGroup(group: LocalRoutingGroup?) {
+        error = null
+        editor = group ?: LocalRoutingGroup(java.util.UUID.randomUUID().toString(), "", emptyList(),
+            routing.selections[routing.defaultTag] ?: policy.defaultOutbound)
+    }
+    fun probe() {
+        scope.launch { runCatching { CoreGraph.repository.runHealthCycle(force = true) }.onFailure { error = it.message } }
+    }
     val runtimeGroups = remember(groups) { groups.associateBy { it.tag } }
     val rows = listOf(Triple(routing.defaultTag, "默认代理", null)) + policy.groups.map {
         Triple(routing.groupTags.getValue(it.id), it.name, it)
     }
-    LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    if (renderNative) LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             AppCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -535,11 +595,7 @@ private fun ProxiesScreen(
                 Text("每组可固定节点或设置自动候选池。选择会保存在本机。", color = Muted,
                     fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                    Button(onClick = {
-                        error = null
-                        editor = LocalRoutingGroup(java.util.UUID.randomUUID().toString(), "", emptyList(),
-                            routing.selections[routing.defaultTag] ?: policy.defaultOutbound)
-                    }, modifier = Modifier.weight(1f), enabled = canEdit && policy.groups.size < 32) { Text("创建分组") }
+                    Button(onClick = { editGroup(null) }, modifier = Modifier.weight(1f), enabled = canEdit && policy.groups.size < 32) { Text("创建分组") }
                     OutlinedButton(onClick = {
                         latencyGroup?.let { testNodes(it.tag, "默认测速") }
                     }, modifier = Modifier.weight(1f), enabled = canEdit && !testing && !health.checking && phase == VpnPhase.CONNECTED && latencyGroup != null) {
@@ -634,7 +690,7 @@ private fun ProxiesScreen(
                     Text(group.domains.take(3).joinToString(" · ") + if (group.domains.size > 3) " …" else "",
                         color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                     Row {
-                        TextButton(onClick = { editor = group; error = null }, enabled = canEdit) { Text("编辑规则") }
+                        TextButton(onClick = { editGroup(group) }, enabled = canEdit) { Text("编辑规则") }
                         TextButton(onClick = { deleting = group }, enabled = canEdit) { Text("删除分组", color = Danger) }
                     }
                 }
@@ -644,18 +700,7 @@ private fun ProxiesScreen(
                 val globalResults = if (group?.probeUrl == null) health.byGroup[latencyGroup?.tag].orEmpty() else emptyList()
                 NodePicker(name, routing.availableNodes, choice, nodeLabel, globalResults + health.byGroup[tag].orEmpty(),
                     canEdit, error, onDismiss = { expandedTag = null }) { node ->
-                    error = null
-                    if (node == LocalRouting.AUTOMATIC) {
-                        editingPool = group?.id ?: "default"
-                        expandedTag = null
-                    } else scope.launch {
-                        busy = true
-                        message = null
-                        runCatching { CoreGraph.repository.selectOutbound(tag, node) }
-                            .onSuccess { message = "$name 已使用 ${nodeLabel(node)}"; expandedTag = null }
-                            .onFailure { error = it.message }
-                        busy = false
-                    }
+                    select(tag, name, node, group)
                 }
             }
         }
@@ -672,7 +717,7 @@ private fun ProxiesScreen(
                 TextButton(onClick = { showHealth = true; error = null }, enabled = canEdit) { Text("健康探测与自动切换设置") }
                 SwitchHistory(health.switches, nodeLabel)
                 health.warnings.forEach { Text(it, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
-                TextButton(onClick = { scope.launch { runCatching { CoreGraph.repository.runHealthCycle(force = true) }.onFailure { error = it.message } } },
+                TextButton(onClick = ::probe,
                     enabled = phase == VpnPhase.CONNECTED && !health.checking && canEdit) { Text("立即检测已用节点 / 候选池") }
             }
         }
@@ -776,6 +821,14 @@ private fun ProxiesScreen(
                 }, enabled = !busy) { Text("删除", color = Danger) }
             })
     }
+    if (renderNative) return null
+    return ProxyControls(
+        canEdit, testing, health, latencyGroup?.tag, error, message,
+        editor != null || deleting != null || comparingTag != null || editingPool != null || editingNetwork || showHealth,
+        ::testNodes, ::select, { comparingTag = it; error = null },
+        { editingPool = it ?: "default"; error = null }, { editingNetwork = true; error = null },
+        { showHealth = true; error = null }, ::probe, ::editGroup, { deleting = it },
+    )
 }
 
 @Composable
@@ -870,7 +923,7 @@ private fun ToolsScreen(
 }
 
 @Composable
-private fun AppTrafficScreen() {
+internal fun AppTrafficScreen() {
     val state by AppTrafficStore.state.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     val packages = state.apps.flatMap { it.packages }.distinct().sorted()
@@ -1153,7 +1206,7 @@ private fun TrafficBytes(up: Long, down: Long) {
     }
 }
 
-private fun trafficAppTitle(stat: AppTrafficStat, labels: Map<String, String>): String = when {
+internal fun trafficAppTitle(stat: AppTrafficStat, labels: Map<String, String>): String = when {
     stat.uid?.rem(100_000) == 1000 -> "Android 系统"
     stat.packages.size > 1 -> "共享应用（${stat.packages.size} 个）"
     stat.packages.size == 1 -> labels[stat.packages.single()] ?: stat.packages.single()
@@ -1161,20 +1214,20 @@ private fun trafficAppTitle(stat: AppTrafficStat, labels: Map<String, String>): 
     else -> "系统 / 未识别应用"
 }
 
-private fun trafficDomainTitle(domain: String): String = when (domain) {
+internal fun trafficDomainTitle(domain: String): String = when (domain) {
     AppTrafficLedger.UNKNOWN_DOMAIN -> "未知域名"
     AppTrafficLedger.IP_DOMAIN -> "IP 连接"
     AppTrafficLedger.OTHER_DOMAINS -> "其他域名（超出保存上限）"
     else -> domain
 }
 
-private fun trafficHostTitle(host: String): String = when (host) {
+internal fun trafficHostTitle(host: String): String = when (host) {
     AppTrafficLedger.UNKNOWN_HOST -> "未知 host"
     AppTrafficLedger.OTHER_HOST -> "未保留的 host 明细"
     else -> host
 }
 
-private fun trafficExitTitle(exit: TrafficExit): String = when {
+internal fun trafficExitTitle(exit: TrafficExit): String = when {
     exit.legacy -> "历史流量 · 出口未记录"
     exit.route == TrafficRoute.DIRECT -> "直连" + if (exit.outbound.isNotBlank() && exit.outbound != "direct") " · ${exit.outbound}" else ""
     exit.route == TrafficRoute.PROXY -> "代理 · ${exit.outbound.ifBlank { "节点未知" }}"
@@ -1216,7 +1269,7 @@ private fun TrafficUsageRow(title: String, subtitle: String, up: Long, down: Lon
 }
 
 @Composable
-private fun DomainRouteStatsScreen(stats: List<DomainRouteStat>) {
+internal fun DomainRouteStatsScreen(stats: List<DomainRouteStat>) {
     var query by remember { mutableStateOf("") }
     val routeCounts = remember(stats) {
         stats.groupBy { it.domain }.mapValues { (_, values) ->
@@ -1405,13 +1458,13 @@ private fun RouteResultCard(result: RouteTestResult) {
 }
 
 @Composable
-private fun ConfigurationScreen(config: ManagedConfig?) {
+internal fun ConfigurationScreen(config: ManagedConfig?, initialTab: Int = 0) {
     if (config == null) {
         EmptyPanel("尚未同步运行配置")
         return
     }
     val summary = remember(config.content) { runCatching { ConfigInspector.inspect(config.content) }.getOrNull() }
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(initialTab) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             SourceBadge(config.ruleSource)
@@ -1451,7 +1504,7 @@ private fun ConfigurationScreen(config: ManagedConfig?) {
 }
 
 @Composable
-private fun LogsScreen(logs: List<RuntimeLog>, diagnosticLogs: List<RuntimeLog>, coreVersion: String?) {
+internal fun LogsScreen(logs: List<RuntimeLog>, diagnosticLogs: List<RuntimeLog>, coreVersion: String?) {
     val scope = rememberCoroutineScope()
     val control by CoreGraph.repository.state.collectAsStateWithLifecycle()
     var uploading by remember { mutableStateOf(false) }
@@ -1501,7 +1554,7 @@ private fun LogsScreen(logs: List<RuntimeLog>, diagnosticLogs: List<RuntimeLog>,
 }
 
 @Composable
-private fun SettingsScreen(control: ControlPlaneSnapshot, coreVersion: String?, phase: VpnPhase, onDisconnect: () -> Unit) {
+private fun SettingsScreen(control: ControlPlaneSnapshot, coreVersion: String?, phase: VpnPhase, onDisconnect: () -> Unit, onWorkspace: () -> Unit) {
     var updates by remember { mutableStateOf(false) }
     if (updates) { AppUpdatesScreen(control.enrollment?.server, onBack = { updates = false }, onDisconnect = onDisconnect); return }
     var preferences by remember { mutableStateOf(false) }
@@ -1543,6 +1596,10 @@ private fun SettingsScreen(control: ControlPlaneSnapshot, coreVersion: String?, 
         }
         item {
             AppCard {
+                if (embeddedWorkspace != null) {
+                    OutlinedButton(onClick = onWorkspace, modifier = Modifier.fillMaxWidth()) { Text("使用 NSH 界面") }
+                    Spacer(Modifier.height(12.dp))
+                }
                 Text("配置与恢复", color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 OutlinedButton(onClick = { updates = true }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("检查更新与旧版恢复") }
                 OutlinedButton(onClick = { preferences = true }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("加密偏好备份与中心漫游") }

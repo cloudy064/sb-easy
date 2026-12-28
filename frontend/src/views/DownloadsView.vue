@@ -73,6 +73,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace } from '../composables/workspace'
 import { computed, ref } from 'vue'
 import releases from '../../../config/client-releases.json'
 import runtime from '../../../config/runtime-versions.json'
@@ -119,6 +120,26 @@ const platforms = computed(() => (Object.keys(names) as Array<keyof typeof names
   release: catalogs[channel.value][id], other: catalogs[otherChannel.value][id],
   docs: `${releases.repository}/blob/master/${id}/README.md`,
 })))
+
+useWorkspace((ui, classic) => ({
+  screen: 'downloads',
+  subtitle: channel.value === 'previews' ? text('预览版仅供测试，请核验签名与校验值。','For testing only. Check signatures and checksums.') :
+    text('安装前请核验签名与校验值。','Check signatures and checksums before installation.'),
+  actions: [
+    ...channels.map(c => ui.action('channel:' + c, label(c), () => selectChannel(c), { primary: channel.value === c })),
+    ui.action('details', text('校验值与说明','Verification & notes'), classic),
+  ],
+  sections: platforms.value.map(platform => {
+    const release = platform.release
+    return { title: platform.name + ' · ' + (release?.version || '—'),
+      items: release ? [
+        { label: t('downloads.notice.' + platform.id), detail: t('downloads.trust.' + release.channel) },
+        ...release.artifacts.map(a => ui.item('file:' + platform.id + ':' + a.name,
+          packageLabel(a.architecture, release) + ' · ' + a.format.toUpperCase(),
+          () => window.open(a.url, '_blank', 'noopener,noreferrer'), { value: Math.ceil(a.size / 1048576) + ' MiB' })),
+      ] : [{ label: t('downloads.noPackage') }] }
+  }),
+}))
 </script>
 
 <style scoped>

@@ -6,13 +6,14 @@
     <span v-if="compact && loading" role="status">{{ text('正在加载紧凑视图…', 'Loading compact view…') }}</span>
     <span v-else-if="failed" role="status">{{ text('紧凑视图加载失败，已恢复标准列表。', 'Compact view unavailable. Showing the standard list.') }}</span>
   </div>
-  <div v-if="compact" class="nsh-list" ref="container" :aria-busy="loading"></div>
-  <slot v-else />
+  <div v-if="compact && !workspace" class="nsh-list" ref="container" :aria-busy="loading"></div>
+  <slot v-else-if="!workspace" />
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../composables/i18n'
+import { useWorkspaceVisible } from '../composables/workspace'
 import { useAuthStore } from '../stores/auth'
 
 interface Snapshot {
@@ -30,6 +31,7 @@ const emit = defineEmits<{ choose: [id: string] }>()
 const { text } = useI18n()
 const available = import.meta.env.SB_EASY_NSH
 const preference = 'sb-easy-compact-list:' + useAuthStore().username
+const workspace = useWorkspaceVisible()
 const compact = ref(false)
 try {
   compact.value = available && localStorage.getItem(preference) === 'yes'
@@ -43,7 +45,7 @@ watch(compact, value => {
 const loading = ref(false)
 const failed = ref(false)
 const container = ref<HTMLElement>()
-const snapshot = computed(() => compact.value ? props.snapshot() : null)
+const snapshot = computed(() => compact.value && !workspace?.value ? props.snapshot() : null)
 let app: ListApp | undefined
 function fallback() {
   failed.value = true

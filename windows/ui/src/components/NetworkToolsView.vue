@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import type { NativeBridge } from '../lib/bridge'
+import type { Controls, Page } from '../../../../shared/web/workspace'
 import type { ConfigInspection, RuntimeSnapshot } from '../lib/protocol'
 import { bytes, ruleAction, shortVersion } from '../lib/dashboard'
 import LogsView from './LogsView.vue'
 import AppIcon from './AppIcon.vue'
-const props = defineProps<{ bridge: NativeBridge; initialTab?: 'connections' | 'rules'; standalone?: boolean }>()
+const props = defineProps<{ workspace?: boolean; bridge: NativeBridge; initialTab?: 'connections' | 'rules'; standalone?: boolean }>()
 const tab = ref<'connections' | 'rules' | 'logs'>(props.initialTab ?? 'connections'), source = ref<'active' | 'candidate'>('active')
 const runtime = ref<RuntimeSnapshot | null>(null), config = ref<ConfigInspection | null>(null)
 const query = ref(''), protocol = ref('all'), busy = ref(false), error = ref('')
@@ -26,11 +27,46 @@ async function refresh() {
 async function poll(){if(document.visibilityState === 'visible')await refresh();if(!disposed)timer=setTimeout(poll,3000)}
 watch(tab,()=>{query.value='';error.value='';void refresh()})
 onMounted(poll);onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
+
+function workspacePage(ui: Controls, classic: () => void): Page {
+  const inspect = ui.action('details', '查看完整明细', classic)
+  const reload = ui.action('refresh', '刷新', refresh, { disabled: busy.value })
+  const subtitle = error.value ? '无法读取排查信息' : '每 3 秒刷新'
+  if (tab.value === 'rules') {
+    const counts = new Map<string, number>()
+    for (const r of catalog.value?.rules ?? []) {
+      const name = ruleAction(r.action)
+      counts.set(name, (counts.get(name) || 0) + 1)
+    }
+    return {
+      screen: 'rules', title: '规则详情', subtitle,
+      actions: [
+        ...(['active','candidate'] as const).map(key => ui.action('source:' + key, key === 'active' ? '当前运行' : '已下载',
+          () => { source.value = key }, { primary: source.value === key })),
+        reload, inspect,
+      ],
+      sections: [{ title: '按规则动作统计', items: [...counts].map(([label, total]) => ({ label, value: String(total) })) }],
+    }
+  }
+  const sample = runtime.value
+  const stats = [
+    { label: '连接数', value: String(sample?.connection_count ?? '—') },
+    { label: '累计上传', value: bytes(sample?.upload_total) },
+    { label: '累计下载', value: bytes(sample?.download_total) },
+  ]
+  return {
+    screen: 'traffic', title: '活动连接', subtitle, stats, actions: [reload, inspect],
+    sections: [{ title: '连接采样', items: ['tcp', 'udp'].map(network => ({
+      label: network.toUpperCase(), value: String(sample?.connections.filter(c => c.network.toLowerCase() === network).length ?? '—'),
+    })) }],
+  }
+}
+defineExpose({ workspacePage })
 </script>
 <template>
   <section v-if="!standalone" class="panel tools-intro"><h2>网络排查</h2><p>查看当前连接、有效规则和脱敏日志。服务出口仍在“连接”页面修改。</p><div class="segments" aria-label="排查工具"><button v-for="item in [{id:'connections',name:'活动连接'},{id:'rules',name:'规则详情'},{id:'logs',name:'运行日志'}] as const" :key="item.id" :class="{active:tab===item.id}" @click="tab=item.id">{{ item.name }}</button></div></section>
   <LogsView v-if="tab==='logs'" :bridge="bridge" />
-  <template v-else>
+  <template v-else-if="!workspace">
     <div class="content-toolbar"><label class="search-box"><AppIcon name="search"/><input v-model="query" :aria-label="tab==='rules'?'搜索规则':'搜索连接'" :placeholder="tab==='rules'?'搜索域名、规则或出口':'搜索应用、域名或出口'"/></label><button class="secondary-button" :disabled="busy" @click="refresh">{{ busy?'读取中…':'刷新' }}</button></div>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <template v-if="tab==='connections'">

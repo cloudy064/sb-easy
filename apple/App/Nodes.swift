@@ -5,10 +5,6 @@ import SwiftUI
 struct Nodes: View {
     @ObservedObject var model: VPNController
     @State private var search = ""
-    #if os(iOS) && SB_NSH
-    @State private var picker: LiveGroup?
-    @State private var useNativeList = false
-    #endif
 
     private var groups: [LiveGroup] {
         let groups = model.live?.groups ?? []
@@ -56,34 +52,20 @@ struct Nodes: View {
                 ForEach(matches) { group in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(group.tag).font(.headline)
+                            Text(group.tag).font(WorkspaceFont.headline)
                             Spacer()
                             Button { model.probe(group.tag) } label: {
                                 Label("测速", systemImage: "speedometer")
                             }.disabled(model.busy)
                         }
                         Text(group.selectable ? "当前节点 · \(group.selected)" : "自动选择 · \(group.selected)")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                            .font(WorkspaceFont.subheadline).foregroundStyle(.secondary)
                     }
-                    #if os(iOS) && SB_NSH
-                    if group.selectable && !useNativeList && search.isEmpty {
-                        Button("选择节点（\(group.items.count)）") { picker = group }
-                            .disabled(model.busy)
-                    } else {
-                        nativeChoices(group)
-                    }
-                    #else
                     nativeChoices(group)
-                    #endif
                 }
-                #if os(iOS) && SB_NSH
-                .sheet(item: $picker) { group in
-                    DirectorySheet(model: model, source: .nodes(group.id)) { useNativeList = true }
-                }
-                #endif
             }
         } else {
-            Label(model.status == .connected ? "正在读取节点状态…" : "请在首页连接 VPN，再选择节点或测量延迟。", systemImage: "network")
+            Label(model.status == .connected ? "正在读取节点状态…" : "请在总览连接 VPN，再选择节点或测量延迟。", systemImage: "network")
                 .panel()
         }
     }

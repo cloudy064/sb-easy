@@ -69,3 +69,4 @@ cutover-backup-*/
 /windows/ui/public/nsh/
 /apple/Vendor/nsh/
 /android/.nsh/
+/linux/.nsh/

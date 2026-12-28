@@ -7,6 +7,10 @@ version and archive hashes are installed as `core-provenance.json`.
 - sing-box: GPL-3.0-or-later, SagerNet; exact source commit and upstream source URL
   are recorded in `config/runtime-versions.json`. The bridge and dependency overlay
   sources are in `singbox-bridge/`.
+- The desktop workspace embeds Native Shell 0.11.0 (Apache-2.0, see
+  `NSH-LICENSE` and `NSH-THIRD-PARTY`) and Vibe42 Sans 1.105 (SIL OFL 1.1,
+  see `OFL.txt` and `RESERVED-FONT-NAMES.txt`). WebKitGTK is dynamically
+  linked from the system package.
 - GTK 3, GLib/GIO and libsecret: LGPL-2.1-or-later, dynamically linked through system
   packages. Polkit: LGPL-2.0-or-later, dynamically linked.
 - OpenSSL: Apache-2.0; libcurl: curl license; SQLite: public domain; libyaml: MIT.

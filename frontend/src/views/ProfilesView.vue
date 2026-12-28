@@ -159,6 +159,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace, displayName } from '../composables/workspace'
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from '../composables/i18n'
 import { useHostsStore } from '../stores/hosts'
@@ -471,6 +472,14 @@ async function doDelete() {
   await store.deleteProfile(deleteTarget.value.id)
   deleteTarget.value = null
 }
+
+useWorkspace((ui, classic, text) => ({
+  screen: 'routing', action: t('profiles.edit'), searchable: true,
+  subtitle: text('Default 是共享配置，个性化修改请前往设备详情。','Default is shared. Edit device overrides in device details.'),
+  actions: [ui.action('create', text('新建配置','New profile'), () => { classic(); openCreate() }, { primary: true })],
+  rows: profileSnapshot().rows.map(p => ui.row('profile:' + p.id, displayName(p.name), () => { classic(); openProfile(p.id) },
+    { detail: p.detail, group: displayName(p.group) })),
+}))
 </script>
 
 <style scoped>

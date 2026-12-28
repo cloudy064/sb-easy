@@ -22,6 +22,19 @@ import androidx.compose.ui.unit.sp
 import io.sbeasy.android.core.ClientMode
 import io.sbeasy.android.core.ControlPlaneSnapshot
 import io.sbeasy.android.core.VpnPhase
+import io.sbeasy.android.core.VpnSnapshot
+
+internal val LocalNativeUi = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+internal typealias WorkspaceRenderer = @Composable (
+    control: ControlPlaneSnapshot,
+    vpn: VpnSnapshot,
+    selected: Destination,
+    navigate: (Destination) -> Unit,
+    connect: () -> Unit,
+    disconnect: () -> Unit,
+    fallback: () -> Unit,
+) -> Unit
 
 internal enum class Destination(val label: String, val icon: Glyph) {
     Home("总览", Glyph.Home),

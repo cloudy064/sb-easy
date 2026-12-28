@@ -21,6 +21,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace } from '../composables/workspace'
 import { ref, nextTick } from 'vue'
 import { useI18n } from '../composables/i18n'
 import { usePolling } from '../composables/polling'
@@ -40,6 +41,17 @@ usePolling(3000, async (_, signal) => {
     }
   } catch { /* keep last */ }
 })
+
+useWorkspace((ui, classic, text) => ({
+  screen: 'logs',
+  stats: [
+    { label: text('日志行数','Lines'), value: String(lines.value.length) },
+    { label: text('警告','Warnings'), value: String(lines.value.filter(line => /\bwarn(ing)?\b/i.test(line)).length) },
+    { label: text('错误','Errors'), value: String(lines.value.filter(line => /\b(error|fatal)\b/i.test(line)).length) },
+  ],
+  sections: [{ items: [ui.item('auto', text('自动滚动','Auto-scroll'), () => { autoscroll.value = !autoscroll.value }, { checked: autoscroll.value })] }],
+  actions: [ui.action('details', text('查看完整日志','View full logs'), classic)],
+}))
 </script>
 
 <style scoped>

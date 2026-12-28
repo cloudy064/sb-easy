@@ -228,7 +228,7 @@ actor Repository {
         try queuePolicy(&profile, credentials: credentials)
         try await store.update(profile, expectedRevision: profile.revision, credentials: credentials)
     }
-    func refresh(_ id: String, dueOnly: Bool = false) async throws {
+    func refresh(_ id: String, dueOnly: Bool = false, onlySubscriptionID: String? = nil) async throws {
         guard refreshing.insert(id).inserted else { throw ClientError.invalid("正在刷新此配置，请稍后重试") }
         defer { refreshing.remove(id) }
         let syncLock = try await store.acquireConfigSyncLock(id)
@@ -236,11 +236,15 @@ actor Repository {
         var (profile, credentials) = try await store.profile(id)
         let revision = profile.revision
         var failed = false
-        if profile.mode == .managed { try await fetchConfig(&profile, credentials: &credentials) }
+        if let onlySubscriptionID {
+            guard profile.subscriptions.contains(where: { $0.id == onlySubscriptionID && $0.remote }),
+                  credentials.subscriptionURLs[onlySubscriptionID] != nil else { throw ClientError.stale }
+        } else if profile.mode == .managed { try await fetchConfig(&profile, credentials: &credentials) }
         let beforeRefresh = try policy(profile, credentials: credentials)
         for index in profile.subscriptions.indices {
             let old = profile.subscriptions[index]
-            guard old.remote, let url = credentials.subscriptionURLs[old.id],
+            guard onlySubscriptionID == nil || onlySubscriptionID == old.id,
+                  old.remote, let url = credentials.subscriptionURLs[old.id],
                   !dueOnly || (old.refreshMinutes > 0 && (old.nextRefresh ?? .distantPast) <= Date()) else { continue }
             do {
                 var next = try await imported(name: old.name, content: url, remote: true)
@@ -280,9 +284,15 @@ actor Repository {
         try queuePolicy(&profile, credentials: credentials)
         try await store.update(profile, expectedRevision: profile.revision, credentials: credentials)
     }
-    func preferences(_ value: Preferences, profileID: String) async throws {
+    func outboundTags(profileID: String, expectedRevision: Int) async throws -> [String] {
+        let (profile, credentials) = try await store.profile(profileID)
+        guard profile.revision == expectedRevision else { throw ClientError.stale }
+        return try Core.outboundTags(Core.runtime(profile, credentials: credentials))
+    }
+    func preferences(_ value: Preferences, profileID: String, expectedRevision: Int? = nil) async throws {
         try Core.validate(value)
         var (profile, credentials) = try await store.profile(profileID)
+        if let expectedRevision, expectedRevision != profile.revision { throw ClientError.stale }
         profile.preferences = value
         _ = try Core.runtime(profile, credentials: credentials)
         try queuePolicy(&profile, credentials: credentials)

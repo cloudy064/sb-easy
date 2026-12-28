@@ -9,6 +9,21 @@ import Combine
     @Published var error: String?
     @Published private(set) var busy = true
     @Published var rollback = false
+    @Published private(set) var events = [WorkspaceEvent(kind: .started)]
+    var workspaceStatus: WorkspaceStatus {
+        switch status {
+        case .connected: return .online
+        case .connecting: return .starting
+        case .reasserting: return .recovering
+        case .disconnecting: return .stopping
+        default: return .offline
+        }
+    }
+    private func record(_ event: WorkspaceEvent.Kind) {
+        events.append(WorkspaceEvent(kind: event))
+        if events.count > 50 { events.removeFirst(events.count - 50) }
+    }
+    func clearEvents() { events = [] }
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
     private var poller: Task<Void, Never>?
@@ -59,7 +74,13 @@ import Combine
 
     private func readStatus() {
         let current = manager?.connection.status ?? .invalid
-        if current != status { status = current }
+        if current != status {
+            let wasActive = active
+            status = current
+            if current == .connected { record(.connected) }
+            else if current == .reasserting { record(.recovering) }
+            else if wasActive && !active { record(.disconnected) }
+        }
         if current != .connected {
             if live != nil { live = nil }
             if rollback { rollback = false }
@@ -80,7 +101,7 @@ import Combine
             readStatus()
         } catch { self.error = "无法加载 VPN 与安全配置" }
     }
-    func run(_ operation: @escaping @MainActor () async throws -> Void) {
+    func run(success: WorkspaceEvent.Kind? = .saved, _ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true; error = nil
         Task {
@@ -88,16 +109,20 @@ import Combine
                 busy = false
                 startPollingIfNeeded()
             }
-            do { try await operation() }
-            catch let error as ClientError { self.error = error.localizedDescription }
-            catch { self.error = "操作失败，请检查配置与系统权限" }
+            do {
+                try await operation()
+                if let success { record(success) }
+            } catch {
+                self.error = (error as? ClientError)?.localizedDescription ?? "操作失败，请检查配置与系统权限"
+                record(.failed)
+            }
             if let updated = try? await SecureStore.shared.state() { state = updated }
         }
     }
     func selectProfile(_ id: String) { guard !active else { return }; run { try await SecureStore.shared.select(id) } }
     func connect() {
         guard let profile = selected, !active else { return }
-        run {
+        run(success: nil) {
             let (current, credentials) = try await SecureStore.shared.profile(profile.id)
             _ = try Core.runtime(current, credentials: credentials)
             let manager = self.manager ?? NETunnelProviderManager()
@@ -116,10 +141,11 @@ import Combine
         }
     }
     func disconnect() { manager?.connection.stopVPNTunnel() }
-    func refresh() {
+    func refresh() { refreshSubscription(nil) }
+    func refreshSubscription(_ subscriptionID: String?) {
         guard let id = selected?.id else { return }
-        run {
-            try await Repository.shared.refresh(id)
+        run(success: .refreshed) {
+            try await Repository.shared.refresh(id, onlySubscriptionID: subscriptionID)
             if self.status == .connected { _ = try await self.message(ProviderRequest(action: "reload")) }
         }
     }
@@ -160,18 +186,21 @@ import Combine
         live = reply?.snapshot
         if let reply {
             let rolledBack = reply.rollback ?? false
-            if rollback != rolledBack { rollback = rolledBack }
+            if rollback != rolledBack {
+                rollback = rolledBack
+                if rolledBack { record(.rollback) }
+            }
         }
     }
     func select(group: String, target: String) {
-        run {
+        run(success: .selected) {
             guard let id = self.selected?.id else { throw ClientError.stale }
             try await Repository.shared.selectChoice(profileID: id, group: group, target: target)
             _ = try await self.message(ProviderRequest(action: "select", group: group, target: target))
             await self.poll()
         }
     }
-    func probe(_ group: String) { run { _ = try await self.message(ProviderRequest(action: "probe", target: group)); await self.poll() } }
+    func probe(_ group: String) { run(success: .probed) { _ = try await self.message(ProviderRequest(action: "probe", target: group)); await self.poll() } }
 }
 
 private final class ReplyOnce {

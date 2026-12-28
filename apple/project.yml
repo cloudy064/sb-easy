@@ -24,8 +24,8 @@
       "CLANG_ENABLE_MODULES": "YES",
       "CLANG_ENABLE_OBJC_ARC": "YES",
       "GCC_C_LANGUAGE_STANDARD": "c11",
-      "MARKETING_VERSION": "0.2.0",
-      "CURRENT_PROJECT_VERSION": "2",
+      "MARKETING_VERSION": "0.3.0",
+      "CURRENT_PROJECT_VERSION": "3",
       "CODE_SIGN_STYLE": "Automatic",
       "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
       "SWIFT_STRICT_CONCURRENCY": "minimal",
@@ -89,7 +89,12 @@
       "platform": "iOS",
       "sources": [
         "App",
-        "Shared"
+        "Shared",
+        {
+          "path": "../nsh-ui/fonts",
+          "type": "folder",
+          "buildPhase": "resources"
+        }
       ],
       "dependencies": [
         {
@@ -199,7 +204,12 @@
       "platform": "macOS",
       "sources": [
         "App",
-        "Shared"
+        "Shared",
+        {
+          "path": "../nsh-ui/fonts",
+          "type": "folder",
+          "buildPhase": "resources"
+        }
       ],
       "dependencies": [
         {
@@ -324,7 +334,12 @@
       "platform": "tvOS",
       "sources": [
         "App",
-        "Shared"
+        "Shared",
+        {
+          "path": "../nsh-ui/fonts",
+          "type": "folder",
+          "buildPhase": "resources"
+        }
       ],
       "dependencies": [
         {
@@ -408,6 +423,8 @@
       "platform": "macOS",
       "sources": [
         "Shared",
+        "App/WorkspaceModel.swift",
+        "Tests/WorkspaceTests.swift",
         "Tests/SharedTests.swift"
       ],
       "dependencies": [

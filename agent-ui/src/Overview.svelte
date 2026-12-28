@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { useWorkspace } from './workspace'
+  import { tick } from 'svelte'
+  const { publish, classic } = useWorkspace()
   import { onMount } from 'svelte'
   import Icon from './Icon.svelte'
   import Relay from './Relay.svelte'
@@ -94,6 +97,29 @@
       document.removeEventListener('visibilitychange', whenVisible)
     }
   })
+
+  $: publish(ui => ({
+    screen: 'home', subtitle: mode,
+    hero: {
+      title: refreshError || status.running == null ? '代理状态待确认' : status.running ? '代理服务运行中' : '代理服务已停止',
+      detail: actionError || status.last_error ? '操作未完成，请在经典界面查看详情' : syncLabel + ' · ' + formatDate(status.last_cycle),
+      tone: refreshError || actionError || status.last_error ? 'bad' : refreshing ? 'busy' : status.running ? 'good' : 'neutral',
+      action: ui.action('status', '刷新状态', refresh, { disabled: refreshing }),
+    },
+    stats: metrics.map(m => ({ label: m.label, value: m.value.join(' ').trim() })),
+    actions: [
+      ui.action('proxies', '选择代理', () => navigate('proxies'), { primary: true }),
+      ui.action('diagnose', '网络诊断', () => navigate('test')),
+    ],
+    sections: [{ title: '服务操作', items: actions.map(action =>
+      ui.item(action.id, action.name, async () => {
+        if (action.id === 'restart') {
+          classic()
+          await tick()
+          restartDialog.showModal()
+        } else await runAction(action)
+      }, { detail: action.note, disabled: !!actionBusy || status.pending?.[action.id], danger: action.id === 'restart' })) }],
+  }))
 </script>
 
 <section class="hero" class:offline={status.running !== true || refreshError}>

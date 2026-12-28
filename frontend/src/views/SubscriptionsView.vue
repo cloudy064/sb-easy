@@ -170,6 +170,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace, displayName } from '../composables/workspace'
 import { ref, computed } from 'vue'
 import Icon from '../components/Icon.vue'
 import NshList from '../components/NshList.vue'
@@ -357,6 +358,44 @@ async function doDelete() {
   }
   deleteTarget.value = null
 }
+
+const inspected = ref('')
+useWorkspace((ui, classic) => {
+  const sub = store.subs.find(row => row.id === inspected.value)
+  if (sub) {
+    const failed = fetchTimedOut.value || !!fetchError.value
+    const result = fetchResult.value
+    return {
+      screen: 'subscription-detail', title: displayName(sub.name),
+      back: ui.action('back', t('page.subscriptions.title'), () => { inspected.value = ''; closeResult() }),
+      hero: {
+        title: failed ? text('更新失败','Update failed') : fetchingId.value ? text('更新中…','Updating…') :
+          result ? foundCount(result) + ' ' + t('subs.sum.found') : (sub.last_fetched_at ? formatTime(sub.last_fetched_at) : t('subs.never')),
+        detail: result ? nodeDnsSummary(result.node_dns_count || 0) : t('subs.lastFetched'),
+        tone: failed ? 'bad' : fetchingId.value ? 'busy' : result ? 'good' : 'neutral',
+        action: ui.action('refresh:' + sub.id, t('subs.fetchNow'), () => runFetch(sub.id), { primary: true, disabled: !!fetchingId.value }),
+      },
+      actions: [
+        ui.action('edit:' + sub.id, t('subs.edit'), () => { closeResult(); classic(); editSub(sub) }),
+        ...(result || failed ? [ui.action('result', text('查看结果','View result'), classic)] : []),
+        ui.action('nodes', text('查看节点','View nodes'), viewNodes),
+      ],
+      sections: [{ items: [
+        ui.item('auto:' + sub.id, text('自动更新','Automatic updates'), () => { closeResult(); void toggleEnabled(sub) },
+          { checked: sub.enabled, disabled: saving.value || !!fetchingId.value }),
+        { label: text('已用流量','Usage'), value: formatBytes(usageBytes(sub)) },
+        { label: text('更新间隔','Refresh interval'), value: sub.refresh_interval + ' s' },
+      ] }],
+    }
+  }
+  return {
+    screen: 'subscriptions', searchable: true, action: text('详情','Details'),
+    actions: [ui.action('create', text('添加订阅','Add subscription'), () => { closeResult(); classic(); startAdd() }, { primary: true })],
+    rows: subscriptionSnapshot().rows.map(s => ui.row('source:' + s.id, displayName(s.name), () => {
+      closeResult(); inspected.value = s.id
+    }, { detail: s.detail, group: s.group, disabled: !!fetchingId.value })),
+  }
+})
 </script>
 
 <style scoped>

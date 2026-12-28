@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { provideWorkspace } from './workspace'
+  import { createWorkspace, mountWorkspace } from '../../shared/web/workspace'
   import { onDestroy } from 'svelte'
   import { api, ApiError } from './lib/api'
   import type { AgentStatus } from './lib/types'
@@ -41,6 +43,7 @@
     if (next === page || !confirmLeave()) return
     changed = false
     firstVisit = false
+    $render = undefined
     page = next
     error = ''
     toast = ''
@@ -63,10 +66,49 @@
       onSessionExpired()
     } catch (e) { handleError(e) } finally { leaving = false }
   }
+
+  const { visible, classic, render } = provideWorkspace()
+  let available = !!import.meta.env.SB_EASY_NSH
+  const workspacePages = [
+    { id: 'overview', label: '总览' }, { id: 'proxies', label: '代理' },
+    { id: 'config', label: '路由' }, { id: 'test', label: '诊断' }, { id: 'settings', label: '设置' },
+  ] as const
+  const build = createWorkspace()
+  $: view = $visible ? build(page, ui => {
+    const tabs = workspacePages.map(item => ui.action('page:' + item.id, item.label, () => navigate(item.id)))
+    const content = $render?.(ui) ?? { screen: page, subtitle: '正在加载…' }
+    return {
+      mode: 'workspace', title: title || '本地控制台', locale: 'zh', rows: [],
+      tabs, active: tabs[workspacePages.findIndex(item => item.id === page)].id,
+      ...content,
+    }
+  }) : undefined
+
+  function attach(node: HTMLElement, data: NonNullable<typeof view>) {
+    let current = data
+    const host = mountWorkspace(node, () => current, () => { available = false; classic() })
+    return {
+      update(next: typeof data) { current = next; host.update() },
+      destroy: host.destroy,
+    }
+  }
 </script>
 
 <svelte:window on:beforeunload={beforeUnload} />
 
+{#if view}
+  <section class="nsh-console">
+    <div class="nsh-bar">
+      <strong>本地控制台</strong>
+      <button class="quiet" on:click={classic}>经典界面</button>
+      <button class="quiet" disabled={leaving} on:click={logout}>退出</button>
+    </div>
+    {#if error}<p role="alert" class="error">操作未完成，请在经典界面查看详情。</p>{/if}
+    <div class="nsh-frame" use:attach={view}></div>
+  </section>
+{/if}
+
+<div hidden={$visible}>
 <aside class="sidebar">
   <Brand/>
   <nav aria-label="本地控制台">
@@ -87,6 +129,7 @@
   <header class="topbar">
     <div class="breadcrumb"><span>本地控制台</span><Icon name="next" size={14}/><h1>{title}</h1></div>
     <div class="mobile-brand"><Brand/></div>
+    {#if available}<button class="quiet" on:click={() => visible.set(true)}>工作台</button>{/if}
     <button class="quiet logout" disabled={leaving} on:click={logout}><Icon name="logout" size={17}/>退出登录</button>
   </header>
 
@@ -129,5 +172,14 @@
     {/if}
   </div>
 </main>
+</div>
 
 {#if toast}<div class="toast" role="status"><Icon name="check"/>{toast}</div>{/if}
+
+<style>
+  .nsh-console { height:100vh; height:100dvh; display:flex; flex-direction:column }
+  .nsh-bar { display:flex; align-items:center; padding:4px 14px; background:white; border-bottom:1px solid var(--line) }
+  .nsh-bar strong { margin-right:auto }
+  .nsh-bar button { padding:6px 8px }
+  .nsh-frame { flex:1; min-height:0 }
+</style>

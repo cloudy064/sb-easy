@@ -246,6 +246,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace, displayName } from '../composables/workspace'
 import { ref, computed, defineAsyncComponent } from 'vue'
 import { useVisibleRows } from '../composables/visibleRows'
 import NshList from '../components/NshList.vue'
@@ -490,6 +491,20 @@ async function doDelete() {
 }
 
 function enrollmentExpiry(value: string) { return new Date(value.replace(' ', 'T') + 'Z').toLocaleString() }
+
+useWorkspace((ui, classic) => ({
+  screen: 'devices', action: text('详情','Details'), searchable: true,
+  actions: [
+    ...(['all','online','offline'] as const).map((filter, index) =>
+      ui.action('show:' + filter, [text('全部','All'), text('在线','Online'), text('离线','Offline')][index] +
+        ' ' + statusCounts.value[filter], () => { statusFilter.value = filter }, { primary: statusFilter.value === filter })),
+    ...(auth.isAdmin ? [ui.action('enroll', t('devices.add.device'), () => { classic(); openEnrollment() })] : []),
+  ],
+  rows: byStatus(allDevices.value).map(d => ui.row('device:' + d.id, displayName(d.name), () => openDevice(d.id), {
+    group: displayName(d.capabilities.platform), detail: hostStatus(d) + (d.enabled ? '' : text(' · 已停用',' · Disabled')),
+  })),
+  empty: loading.value ? text('加载中…','Loading…') : text('暂无设备','No devices'),
+}))
 </script>
 
 <style scoped>

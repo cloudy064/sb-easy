@@ -11,16 +11,24 @@ val clientManifest = JsonSlurper().parseText(providers.fileContents(
     rootProject.layout.projectDirectory.file("../config/client-releases.json")
 ).asText.get()) as Map<*, *>
 val androidVersion = (clientManifest["development"] as Map<*, *>)["android"] as Map<*, *>
-// The release AAR only supports Android 8+ and three ABIs. Keep the existing
-// Android 7 and x86 builds available without requiring the optional SDK.
-val withNsh = providers.gradleProperty("sbNsh").orNull?.toBooleanStrict() ?: false
+// Android 7 and 32-bit x86 use the Compose-only compatibility package.
+val withNsh = providers.gradleProperty("sbNsh").orNull?.toBooleanStrict() ?: true
 val nshDir = rootProject.file(".nsh")
 if (withNsh) {
-    require(listOf("nsh.aar", "assets/nsh/bundle.nshc", "assets/nsh/capabilities.json").all {
-        nshDir.resolve(it).length() > 0
-    }) {
-        "Run python3 scripts/build-nsh.py android from the repository root before building with -PsbNsh=true"
+    // Defer validation until this app is built. Core-only JVM tests need no NSH SDK.
+    val verifyWorkspace by tasks.registering {
+        doLast {
+            val capabilities = nshDir.resolve("assets/nsh/capabilities.json")
+            val required = listOf("nsh.aar", "assets/nsh/bundle.nshc", "assets/nsh/capabilities.json",
+                "assets/nsh/assets/fonts/Vibe42Sans-Variable.ttf", "assets/nsh/OFL.txt", "assets/nsh/RESERVED-FONT-NAMES.txt")
+            require(required.all { nshDir.resolve(it).length() > 0 } && (JsonSlurper().parse(capabilities) as? Map<*, *>)?.get("host")?.let {
+                it is List<*> && it.toSet() == setOf("ready", "select")
+            } == true) {
+                "Run python3 scripts/build-nsh.py android from the repository root, or use -PsbNsh=false for the legacy build"
+            }
+        }
     }
+    tasks.named("preBuild").configure { dependsOn(verifyWorkspace) }
 }
 
 android {
@@ -54,6 +62,7 @@ android {
     sourceSets.getByName("main").java.srcDir(if (withNsh) "src/nsh/java" else "src/compose/java")
     if (withNsh) {
         sourceSets.getByName("main").assets.srcDir(nshDir.resolve("assets"))
+        sourceSets.getByName("test").java.srcDir("src/nshTest/java")
         sourceSets.getByName("androidTest").java.srcDir("src/nshAndroidTest/java")
     }
 

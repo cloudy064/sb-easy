@@ -44,6 +44,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace, displayName } from '../composables/workspace'
 import { onMounted, onUnmounted, ref } from 'vue'
 import client from '../api/client'
 import { useI18n } from '../composables/i18n'
@@ -83,6 +84,25 @@ async function removeUser(user: User) { if (!window.confirm(tr(`删除 ${user.na
 async function copySecret() { await perform(async () => { await navigator.clipboard.writeText(secret.value); copied.value = true }) }
 onMounted(() => { clock = setInterval(() => { now.value = Math.floor(Date.now() / 1000); monotonicNow.value = performance.now() }, 1000); void perform(load) })
 onUnmounted(() => clearInterval(clock))
+
+useWorkspace((ui, classic) => ({
+  screen: 'proxy-users', subtitle: error.value ? tr('更新失败','Update failed') : undefined,
+  stats: [
+    { label: tr('用户','Users'), value: String(users.value.length) },
+    { label: tr('设备','Devices'), value: String(users.value.reduce((n, u) => n + u.devices.filter(activeDevice).length, 0)) },
+    { label: tr('节点','Nodes'), value: String(nodes.value.length) },
+  ],
+  actions: [
+    ui.action('create', tr('添加用户','Add user'), () => { classic(); editUser() }, { disabled: busy.value }),
+    ui.action('node', tr('添加节点','Add node'), () => { classic(); editNode() }, { disabled: busy.value }),
+    ui.action('refresh', tr('刷新','Refresh'), () => perform(load), { disabled: busy.value }),
+  ],
+  searchable: true, action: tr('编辑','Edit'),
+  rows: users.value.map(u => ui.row('user:' + u.id, displayName(u.name), () => { classic(); editUser(u) }, {
+    detail: bytes(u.reported_bytes) + ' · ' + date(u.expires_at), disabled: busy.value,
+    group: u.enabled ? tr('启用','Enabled') : tr('停用','Disabled'),
+  })),
+}))
 </script>
 
 <style scoped>

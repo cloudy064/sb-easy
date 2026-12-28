@@ -25,7 +25,7 @@
     <div class="tabs">
       <button v-for="tb in tabs" :key="tb.key" :class="['tab', { active: tab === tb.key }]" @click="tab = tb.key">{{ tb.label }}</button>
     </div>
-    <DeviceHistoryPanel v-if="tab === 'history'" :host-id="id" />
+    <DeviceHistoryPanel v-if="!workspace && tab === 'history'" :host-id="id" />
 
     <div v-if="tab === 'captures'" class="card">
       <div class="flex-between mb-3"><h3>PCAP 流量采集</h3><button class="btn-secondary btn-sm" @click="loadCaptures">刷新</button></div>
@@ -40,7 +40,7 @@
     </div>
 
     <!-- CONFIG -->
-    <div v-if="tab === 'config'">
+    <div v-if="showEditor && tab === 'config'">
       <DeviceConfigPanel v-if="auth.isAdmin" :host-id="id" :lite="isLite" :runtime-settings="!isSelf" :key="id" @updated="showConfig" />
       <button v-if="isLite" class="btn-secondary btn-sm mb-3" :aria-expanded="litePreview" @click="litePreview = !litePreview">
         {{ litePreview ? text('收起配置预览', 'Hide configuration') : text('预览中心下发的配置', 'Preview server configuration') }}
@@ -58,7 +58,7 @@
     </div>
 
     <!-- MONITOR -->
-    <div v-else-if="tab === 'monitor'">
+    <div v-else-if="!workspace && tab === 'monitor'">
       <div v-if="!telAt" class="empty-state"><span class="empty-icon">··</span><p>{{ t('device.tel.waiting') }}</p></div>
       <template v-else>
         <div class="grid-2 mb-4">
@@ -94,7 +94,7 @@
     </div>
 
     <!-- DOMAIN ROUTING (READ ONLY) -->
-    <div v-else-if="tab === 'domains'">
+    <div v-else-if="!workspace && tab === 'domains'">
       <div class="domain-note mb-3">
         <div>
           <strong>{{ t('device.domains.title') }}</strong>
@@ -161,7 +161,7 @@
     </div>
 
     <!-- LOGS -->
-    <div v-else-if="tab === 'logs'">
+    <div v-else-if="!workspace && tab === 'logs'">
       <div v-if="!telAt" class="empty-state"><span class="empty-icon">··</span><p>{{ t('device.tel.waiting') }}</p></div>
       <template v-else>
         <div class="flex-between mb-3"><span class="text-xs text-muted">{{ tel.logs?.length || 0 }} lines · {{ t('device.tel.updated') }} {{ ago(telAt) }}</span></div>
@@ -173,7 +173,7 @@
     </div>
 
     <!-- DIAGNOSTIC REPORTS -->
-    <div v-else-if="tab === 'diagnostics'">
+    <div v-else-if="!workspace && tab === 'diagnostics'">
       <div class="flex-between mb-3">
         <span class="text-xs text-muted">{{ t('device.diag.hint') }}</span>
         <button class="btn-secondary btn-sm" @click="loadDiagnostics">{{ t('action.refresh') }}</button>
@@ -217,10 +217,11 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace, displayName, useWorkspaceVisible } from '../composables/workspace'
 import { ref, shallowRef, computed, defineAsyncComponent, onMounted, watch } from 'vue'
 import NshList from '../components/NshList.vue'
 import { useVisibleRows } from '../composables/visibleRows'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { isAxiosError } from 'axios'
 import { useI18n } from '../composables/i18n'
 import DeviceReceipts from '../components/DeviceReceipts.vue'
@@ -240,6 +241,11 @@ const LiteStatus = defineAsyncComponent(() => import('../components/LiteStatus.v
 
 const { t, locale, text } = useI18n()
 const route = useRoute()
+const workspace = useWorkspaceVisible()
+// Load full configuration only when the editor is requested. Once open,
+// retain its unsaved draft when returning to the workspace.
+const showEditor = ref(!workspace?.value)
+if (workspace) watch(workspace, visible => { if (!visible) showEditor.value = true })
 const hostsStore = useHostsStore()
 const auth = useAuthStore()
 
@@ -370,7 +376,7 @@ usePolling(3000, async (_, signal) => {
     const { data } = await client.get(`/hosts/${encodeURIComponent(hostId)}/telemetry`, { signal })
     if (!signal.aborted && hostId === id.value) tel.value = data || {}
   } catch { /* keep last */ }
-}, () => isLite.value || ['monitor', 'domains', 'logs'].includes(tab.value))
+}, () => !!workspace?.value || isLite.value || ['monitor', 'domains', 'logs'].includes(tab.value))
 
 async function loadDiagnostics() {
   try {
@@ -439,6 +445,32 @@ async function cmd(command: 'reload' | 'restart') {
 }
 async function onManageSaved() { showManage.value = false; await hostsStore.fetchHosts() }
 function notify(m: string) { toast.value = m; setTimeout(() => (toast.value = ''), 2200) }
+
+const router = useRouter()
+useWorkspace((ui, classic) => {
+  const device = host.value
+  const operate = device && !isSelf.value && (auth.isAdmin || device.access?.operate)
+  return {
+    screen: 'traffic', title: displayName(device?.name, t('nav.devices')),
+    back: ui.action('back', t('nav.devices'), () => router.push('/devices')),
+    hero: { title: statusText.value, detail: toast.value || (commandId.value ? text('已提交命令，查看回执了解进度','Command submitted. Check receipts for progress.') : ''),
+      tone: online.value ? 'good' : 'neutral' },
+    stats: [
+      { label: t('device.mon.down'), value: rate(tel.value.down) },
+      { label: t('device.mon.up'), value: rate(tel.value.up) },
+      { label: t('device.mon.conns'), value: String(tel.value.conn_count ?? '—') },
+    ],
+    actions: [
+      ...(operate ? (['reload', 'restart'] as const).map(command => ui.action(command, t('hosts.' + command), () => {
+        if (window.confirm(t('hosts.' + command) + ' · ' + device.name + '?')) void cmd(command)
+      }, { disabled: sending.value })) : []),
+      ...(device && auth.isAdmin ? [ui.action('edit', t('hosts.edit'), () => { classic(); showManage.value = true })] : []),
+      ui.action('receipts', text('命令回执','Receipts'), classic),
+    ],
+    sections: [{ title: text('设备详情','Device details'), items: tabs.value.map(item =>
+      ui.item('detail:' + item.key, item.label, () => { classic(); tab.value = item.key })) }],
+  }
+})
 </script>
 
 <style scoped>

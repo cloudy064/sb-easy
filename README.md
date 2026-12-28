@@ -11,9 +11,11 @@ versions and conflict checks. See [the product model](docs/concepts.md) and
 
 - **Backend**: C11 (CivetWeb + SQLite + QuickJS), serving the Vue frontend.
 - **Data plane**: sing-box (supervised in-process by sb-easy when managed).
-- **Frontend**: Vue 3 + TS + Pinia. The panel, local Agent UI, Windows,
-  Android and iOS can share the [Native Shell directory](docs/nsh-performance.md)
-  with search, filters and selection. The host retains all edit and VPN operations.
+- The [shared Native Shell workspace](docs/nsh-workspace.md) renders navigation,
+  connection status, settings, lists and actions on Android, iOS, Linux,
+  macOS, Windows, the Vue panel and the Svelte Agent console. tvOS uses the
+  same Apple page model with SwiftUI remote controls. Devices keep their
+  platform VPN, permission, key storage and editing workflows.
 
 [sb-easy Lite](docs/lite.md) is the small, separately packaged gateway for
 Android hotspots such as the F50 and x86-64 Linux. The same center controls
@@ -26,8 +28,8 @@ diagnostics, see [local runtime notes](docs/local-runtime.md).
 The server, Linux agent and Windows native application use C11. The retired
 Rust and C++ implementations remain available in Git history.
 
-The development versions are C server and Agent **1.5.0**, Android **1.8.0 (36)**,
-Windows **0.12.0**, Linux Desktop **0.2.0**, and macOS/iOS/tvOS **0.2.0 (2)**,
+The development versions are C server and Agent **1.6.0**, Android **1.9.0 (38)**,
+Windows **0.13.0**, Linux Desktop **0.3.0**, and macOS/iOS/tvOS **0.3.0 (3)**,
 using sing-box **1.14.3**. See the [device guide](docs/device-tools.md)
 and [configuration rollout and recovery guide](docs/config-sync.md).
 
@@ -193,11 +195,13 @@ recover shared defaults, device settings and accounts. See the
 ## Development
 
 Run `python3 scripts/build-nsh.py web test` before building the web apps to
-include the optional NSH view. Both container builds do this automatically.
+make the shared workspace the default. Container and Windows builds run
+this automatically. Use `?classic=1` for the classic web UI. For Android,
+generate the mobile bundle with `python3 scripts/build-nsh.py android` first.
 The script checks the pinned 0.11.0 toolchain and caches downloaded components
 under `build/nsh/`. See [benchmarks and build instructions](docs/nsh-performance.md),
 [Android](android/README.md#nsh-节点与订阅列表) and
-[iOS](apple/README.md#optional-nsh-lists-on-ios) for mobile builds and compatibility.
+[iOS](apple/README.md#shared-nsh-workspace) for mobile builds and compatibility.
 
 ```sh
 cmake -S c -B build/c -DCMAKE_BUILD_TYPE=Release -DSB_EASY_WARNINGS_AS_ERRORS=ON

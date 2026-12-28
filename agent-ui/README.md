@@ -5,6 +5,10 @@ does not compile HTML, CSS, or JavaScript into its executable; it only exposes
 the authenticated `/api/*` contract and serves the static directory selected by
 `AGENT_UI_PATH`.
 
+The [shared NSH workspace](../docs/nsh-workspace.md) opens by default when
+the local assets are packaged. Choose 经典界面 to reach all original controls
+and 工作台 to return. Loading a URL with `?classic=1` starts the classic UI.
+
 The overview starts with one `/api/status` read. Open 代理策略 to change the
 active node or 路由测试 to check how a URL is routed. 设备设置 manages this
 device's settings. 运行配置 shows pending changes and conflicts. Use 查看配置
@@ -15,6 +19,7 @@ Build [the C agent](../c/README.md) first. For a new device, set `SB_EASY_SERVER
 and `AGENT_ENROLLMENT_CODE` before starting the agent.
 
 ```sh
+python3 ../scripts/build-nsh.py web test
 npm ci
 npm run check
 npm run build

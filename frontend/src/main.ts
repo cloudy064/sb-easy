@@ -10,6 +10,8 @@ initTheme()
 initLocale()
 
 const app = createApp(App)
+// Read before auth redirects can replace the original query.
+app.provide('classicAtStartup', new URLSearchParams(location.search).has('classic'))
 app.use(createPinia())
 app.use(router)
 app.mount('#app')

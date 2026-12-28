@@ -125,7 +125,7 @@ internal fun NodePicker(
     onChoose: (String) -> Unit,
 ) {
     var fallback by remember { mutableStateOf(false) }
-    if (embeddedPicker != null && !fallback) {
+    if (embeddedPicker != null && !LocalNativeUi.current && !fallback) {
         val snapshot = remember(title, nodes, selectedTag, label, measurements, enabled) {
             pickerSnapshot(title, nodes, selectedTag, label, measurements, enabled)
         }

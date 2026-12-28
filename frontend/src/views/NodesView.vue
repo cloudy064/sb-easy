@@ -271,6 +271,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace, displayName } from '../composables/workspace'
 import { useI18n } from '../composables/i18n'
 import Icon from '../components/Icon.vue'
 import NshList from '../components/NshList.vue'
@@ -597,6 +598,40 @@ async function doDelete() {
 async function toggleNode(node: ProxyNode) {
   await store.updateNode(node.id, { enabled: !node.enabled })
 }
+
+const inspected = ref('')
+useWorkspace((ui, classic, text) => {
+  const n = store.nodes.find(row => row.id === inspected.value)
+  if (n) return {
+    screen: 'proxy-detail', title: displayName(n.tag),
+    back: ui.action('back', t('page.nodes.title'), () => { inspected.value = '' }),
+    hero: {
+      title: n.latency != null && n.latency > 0 ? n.latency + ' ms' : t('proxies.tier.' + tierOf(n)),
+      detail: dnsHint(n.id) || toast.value || displayName(sourceLabel(n)),
+      tone: testing.has(n.id) ? 'busy' : dnsHint(n.id) ? 'bad' : 'neutral',
+      action: ui.action('probe:' + n.id, t('proxies.test.one'), () => testOne(n), {
+        disabled: !!batchTotal.value || testing.has(n.id), primary: true,
+      }),
+    },
+    actions: [ui.action('edit:' + n.id, t('hosts.edit'), () => { classic(); openNode(n.id) })],
+    sections: [{ items: [
+      { label: text('协议','Protocol'), value: protocolLabel(n.node_type) },
+      ui.item('enable:' + n.id, text('启用节点','Enable node'), () => toggleNode(n).catch(() => notify(text('更新失败','Update failed'))),
+        { checked: n.enabled }),
+    ] }],
+  }
+  const batch = !!batchTotal.value
+  return {
+    screen: 'proxies', searchable: true, action: text('详情','Details'), subtitle: batch ? t('proxies.test.running') : toast.value,
+    actions: [
+      ui.action('test', t('proxies.test.all'), testAllNodes, { disabled: anyTesting.value || !store.nodes.some(n => n.enabled), primary: true }),
+      ui.action('import', text('导入','Import'), () => { classic(); void openImport() }),
+      ui.action('create', text('添加节点','Add node'), () => { classic(); showCreate.value = true }),
+    ],
+    rows: nodeSnapshot().rows.map(n => ui.row('proxy:' + n.id, displayName(n.name), () => { inspected.value = n.id },
+      { group: displayName(n.group), latency: n.latency, detail: displayName(n.detail) })),
+  }
+})
 </script>
 
 <style scoped>

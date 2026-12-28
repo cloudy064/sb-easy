@@ -1,8 +1,10 @@
 # sb-easy 跨端重构与性能对比
 
+当前默认界面和验证步骤见[共享工作台](nsh-workspace.md)。下文保留旧版列表的历史数据。
+
 2026-12-26 在 Linux x86-64 上以 `47c2742` 为旧版，与本次工作区的构建交错测试。使用合成数据和本地服务，不读取真实设备、订阅或流量。各表里的时间越短越好。结果只说明列出的操作，不能推算代理网速、电池续航或所有页面的启动速度。
 
-## 实际改动
+## 当时的列表改动
 
 [Native Shell 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0) 的同一份 [TSX 界面](../nsh-ui/App.tsx) 负责查找、分组、按延迟排序和按需显示行。各端传入展示字段和条目标识。点选后，宿主按当前列表重新校验标识，并继续使用各端的权限、编辑和提交流程。共享组件不接收登录令牌、订阅链接和完整节点配置。可参阅[官方嵌入说明](https://nsh.dev/zh-CN/docs/embedding/)。
 
@@ -85,7 +87,7 @@ python3 scripts/build-nsh.py android ios
 xcodegen generate --spec apple/project-nsh.yml
 ```
 
-移动端需要先按 [Android 构建说明](../android/README.md#nsh-节点与订阅列表)和 [Apple 构建说明](../apple/README.md#optional-nsh-lists-on-ios)准备依赖。Android 使用 NDK 28.0.13004108，iOS 需 macOS 与 Xcode。原生构建可省略 `-PsbNsh=true` 或使用 `apple/project.yml`。未生成 `public/nsh` 的 Web 构建只显示标准模式。
+移动端需要先按 [Android 构建说明](../android/README.md#nsh-节点与订阅列表)和 [Apple 构建说明](../apple/README.md#shared-nsh-workspace)准备依赖。Android 使用 NDK 28.0.13004108，iOS 需 macOS 与 Xcode。Android 默认使用 NSH。兼容构建可传 `-PsbNsh=false` 或使用 `apple/project.yml`。未生成 `public/nsh` 的 Web 构建只显示标准模式。
 
 以下命令把旧版导到临时目录，使用同一份基准程序。C 侧需要 GCC、libyaml、OpenSSL 和 libcurl 开发包。可将 12 换成本机可用的固定 CPU。管理台浏览器基准将 API 拦截到合成数据，最后一条命令另起隔离的 C 静态服务，需要先按主 README 构建 C。
 
@@ -104,4 +106,4 @@ node frontend/benchmarks/latency-benchmark.mjs "$base/frontend" frontend
 python3 frontend/benchmarks/serve-benchmark.py build/c/sb-easy-c-server
 ```
 
-本轮验证覆盖 33 项 C 回归、9 项内存和未定义行为检查、共享组件的 3 项测试、管理台 24 项、Agent UI 6 项、Windows UI 87 项、Android 199 项及 Android 13 模拟器 2 项触屏测试。测试包含管理台更新与回滚、模式切换和启动中途取消。Linux 验证了 7 项测试与 GTK 界面，Apple 验证了 C 核心和 Swift 语法。iOS 尚需 Xcode 编译与设备验证，Windows 尚需原生系统验收。未发布到现有服务。
+2026-12-26 的验证覆盖 33 项 C 回归、9 项内存和未定义行为检查、共享组件的 3 项测试、管理台 24 项、Agent UI 6 项、Windows UI 87 项、Android 199 项及 Android 13 模拟器 2 项触屏测试。测试包含管理台更新与回滚、模式切换和启动中途取消。Linux 验证了 7 项测试与 GTK 界面，Apple 验证了 C 核心和 Swift 语法。iOS 尚需 Xcode 编译与设备验证，Windows 尚需原生系统验收。未发布到现有服务。

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useWorkspace } from './workspace'
+  const { publish, classic } = useWorkspace()
   import { onMount } from 'svelte'
   import { api, ApiError, parseObject } from './lib/api'
   import type { AgentSettings } from './lib/types'
@@ -48,6 +50,24 @@
     } finally { busy = false }
   }
   onMount(() => { void update(false) })
+
+  $: publish(ui => ({
+    screen: 'settings', subtitle: changed ? '有尚未保存的修改' : '设备设置',
+    hero: {
+      title: error ? '请求失败，请在经典界面核对' : busy ? '正在同步…' : settings ? '本机出口设置' : '正在加载…',
+      tone: error ? 'bad' : busy ? 'busy' : 'neutral',
+      action: ui.action('read', '重新读取', () => update(false), { disabled: busy }),
+    },
+    sections: settings ? [{ items: [
+      ui.item('egress', '使用本机代理出口', () => { localEgress = !localEgress; changed = true },
+        { checked: localEgress, detail: '移除代理节点上的管理隧道 detour', disabled: busy }),
+      ui.item('edit', '默认出站与覆盖设置', classic, { disabled: busy }),
+    ] }] : [],
+    actions: [
+      ui.action('save', '保存并同步', () => update(true), { primary: true, disabled: busy || !settings || !changed }),
+      ui.action('restore', '撤销修改', restore, { disabled: busy || !settings || !changed }),
+    ],
+  }))
 </script>
 
 <section class="settings-layout">

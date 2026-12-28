@@ -100,6 +100,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace, displayName } from '../composables/workspace'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
@@ -188,6 +189,24 @@ const ring = computed(() => {
 })
 const scale = computed(() => Math.max(100, ...summary.value?.fastest_nodes.map(node => node.latency) ?? []))
 function latencyColor(ms:number) { return ms < 200 ? 'var(--ok)' : ms < 500 ? 'var(--warn)' : 'var(--bad)' }
+
+useWorkspace((ui, _, text) => ({
+  screen: 'home',
+  hero: {
+    title: failed.value ? text('概览加载失败','Overview unavailable') : text('网络状态','Network status'),
+    detail: updated.value, tone: failed.value ? 'bad' : busy.value ? 'busy' : 'good',
+    action: ui.action('refresh', text('刷新','Refresh'), load, { disabled: busy.value }),
+  },
+  stats: metrics.value.map(m => ({ label: m.label, value: fmt(m.value) })),
+  sections: [
+    { items: metrics.value.map(m => ui.item('metric:' + m.path, m.label, () => router.push(m.path), { value: m.description })) },
+    { title: text('最近上报','Recent devices'), items: (summary.value?.recent_devices || []).map(d =>
+      ui.item('host:' + d.id, displayName(d.name), () => router.push('/devices/' + encodeURIComponent(d.id)),
+        { detail: lastSeen(d), value: d.online ? text('在线','Online') : text('离线','Offline') })) },
+    { title: text('低延迟节点','Fastest nodes'), items: (summary.value?.fastest_nodes || []).map(n =>
+      ({ label: displayName(n.tag), detail: displayName(n.node_type), value: n.latency + ' ms' })) },
+  ],
+}))
 </script>
 
 <style scoped>

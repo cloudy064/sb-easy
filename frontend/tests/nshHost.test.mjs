@@ -16,7 +16,7 @@ function fixture(t) {
   const controller = new AbortController()
   const choose = t.mock.fn()
   const snapshot = {title:'Test', rows:[{id:'a'}, {id:'b',disabled:true}]}
-  const mount = () => mountList(container, snapshot, choose, controller.signal)
+  const mount = onFind => mountList(container, snapshot, choose, controller.signal, onFind)
   return {frame, timer, disconnect, controller, choose, mount}
 }
 
@@ -61,4 +61,31 @@ test('the list only forwards current enabled IDs and releases its frame once', a
   assert.equal(player.stop.mock.callCount(), 1)
   assert.equal(disconnect.mock.callCount(), 1)
   assert.equal(frame.isConnected, false)
+})
+
+test('only the opted-in panel finder shortcut leaves the iframe', async t => {
+  const { frame, mount } = fixture(t)
+  const find = t.mock.fn()
+  const remove = t.mock.fn()
+  let press
+  frame.contentWindow = {
+    startDirectory: async () => ({ stop() {} }),
+    addEventListener: (event, listener) => { assert.equal(event, 'keydown'); press = listener },
+    removeEventListener: remove,
+  }
+  const pending = mount(find)
+  await frame.onload()
+  const app = await pending
+  const event = { key: 'k', stopPropagation: t.mock.fn(), preventDefault: t.mock.fn() }
+  press(event)
+  press({ ...event, ctrlKey: true, key: 'v' })
+  press({ ...event, ctrlKey: true, shiftKey: true })
+  press({ ...event, metaKey: true, isComposing: true })
+  press({ ...event, ctrlKey: true })
+  press({ ...event, metaKey: true })
+  app.destroy()
+  press({ ...event, ctrlKey: true })
+  assert.equal(remove.mock.callCount(), 1)
+  assert.equal(event.preventDefault.mock.callCount(), 2)
+  assert.deepEqual(find.mock.calls.map(call => call.arguments), [[], []])
 })

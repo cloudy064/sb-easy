@@ -7,7 +7,8 @@ import SwiftUI
 
     var body: some Scene {
         WindowGroup {
-            Dashboard(model: model)
+            Workspace(model: model)
+                .font(WorkspaceFont.body)
                 .tint(Brand.blue)
                 .onAppear { model.setForeground(phase == .active) }
                 .onChange(of: phase) { model.setForeground($0 == .active) }
@@ -46,19 +47,18 @@ struct Dashboard: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .tabItem { Label("首页", systemImage: "house") }.tag(Page.home)
+            .tabItem { Label("总览", systemImage: "house") }.tag(Page.home)
 
-            Screen(model: model, title: "节点", symbol: "network") {
+            Screen(model: model, title: "代理", symbol: "network") {
                 Nodes(model: model)
             }
-            .tabItem { Label("节点", systemImage: "network") }.tag(Page.nodes)
+            .tabItem { Label("代理", systemImage: "network") }.tag(Page.nodes)
 
             Screen(model: model, title: "配置", symbol: "slider.horizontal.3") {
                 Profiles(model: model, add: add)
             }
             .tabItem { Label("配置", systemImage: "slider.horizontal.3") }.tag(Page.profiles)
         }
-        .onOpenURL { url in request = ImportRequest(link: url.absoluteString) }
         .sheet(item: $request) { input in ImportView(model: model, enrollment: input.link) }
     }
 
@@ -67,10 +67,10 @@ struct Dashboard: View {
     private func shortcuts(_ profile: Profile) -> some View {
         VStack(spacing: 12) {
             HStack {
-                Text("常用操作").font(.headline)
+                Text("常用操作").font(WorkspaceFont.headline)
                 Spacer()
                 Button(action: model.refresh) {
-                    Label("刷新配置", systemImage: "arrow.clockwise").font(.subheadline)
+                    Label("刷新配置", systemImage: "arrow.clockwise").font(WorkspaceFont.subheadline)
                 }.disabled(model.busy)
             }
             Button { page = .nodes } label: {
@@ -101,7 +101,7 @@ private struct Screen<Content: View>: View {
                     if let symbol {
                         Image(systemName: symbol).foregroundStyle(Brand.blue).font(.title2)
                     } else { BrandMark() }
-                    Text(title).font(.title.bold()).foregroundStyle(scheme == .dark ? Color.white : Brand.ink)
+                    Text(title).font(WorkspaceFont.title.bold()).foregroundStyle(scheme == .dark ? Color.white : Brand.ink)
                     Spacer()
                     if model.busy { ProgressView().accessibilityLabel("操作中") }
                 }
@@ -136,13 +136,13 @@ private struct ConnectionCard: View {
                     .padding(4).background(Color.white.opacity(0.85), in: Circle())
                     .accessibilityHidden(true)
                 Text(model.selected == nil ? "添加首个配置" : model.statusText)
-                    .font(.title.bold())
+                    .font(WorkspaceFont.title.bold())
             }
             Label(model.selected?.name ?? "还没有可用的 VPN 配置", systemImage: "shield")
-                .font(.subheadline).lineLimit(2)
+                .font(WorkspaceFont.subheadline).lineLimit(2)
             Button(action: toggle) {
                 Label(buttonTitle, systemImage: model.selected == nil ? "plus" : "power")
-                    .font(.headline)
+                    .font(WorkspaceFont.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                     .foregroundStyle(Brand.blue)
@@ -187,8 +187,8 @@ private struct TrafficPanel: View {
 
     private func metric(_ title: String, _ icon: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.headline).monospacedDigit()
+            Label(title, systemImage: icon).font(WorkspaceFont.caption).foregroundStyle(.secondary)
+            Text(value).font(WorkspaceFont.headline).monospacedDigit()
         }
         .accessibilityElement(children: .combine)
     }
@@ -205,8 +205,8 @@ private struct Shortcut: View {
                 .font(.title3).foregroundStyle(Brand.blue)
                 .padding(10).background(Brand.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                Text(title).font(WorkspaceFont.headline)
+                Text(detail).font(WorkspaceFont.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
             Image(systemName: "chevron.right").foregroundStyle(.secondary)

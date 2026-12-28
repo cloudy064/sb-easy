@@ -1,4 +1,4 @@
-# Optional iOS build. The static SDK belongs only to the UI process.
+# Shared workspace build. Both NSH runtimes belong only to the UI process.
 include:
   - project.yml
 targets:
@@ -13,5 +13,15 @@ targets:
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SB_NSH"
-        # The optional NativeShell SDK ships only an arm64 simulator slice.
+        # The NativeShell SDK ships only an arm64 simulator slice.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "$(inherited) x86_64"
+  SBEasy-macOS:
+    sources:
+      - path: Vendor/nsh/web
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - sdk: WebKit.framework
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SB_NSH"

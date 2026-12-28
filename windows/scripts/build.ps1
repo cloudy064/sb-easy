@@ -33,6 +33,8 @@ $ctest = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMak
 $ninja = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'
 $buildDir = Join-Path $repoRoot "build\windows-$($Configuration.ToLowerInvariant())"
 if (-not $SkipUi) {
+    & $pythonExecutable (Join-Path $repoRoot 'scripts\build-nsh.py') web test
+    if ($LASTEXITCODE -ne 0) { throw 'Native Shell build or tests failed' }
     Push-Location (Join-Path $repoRoot 'windows\ui')
     try {
         & npm.cmd ci --no-audit --no-fund

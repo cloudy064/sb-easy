@@ -1,5 +1,27 @@
 import SwiftUI
 
+// Use the original variable font's PostScript name. Relative text styles
+// retain Dynamic Type scaling, and Core Text supplies missing CJK glyphs.
+enum WorkspaceFont {
+    static let body = face(.body, phone: 17, mac: 13, tv: 29)
+    static let headline = face(.headline, phone: 17, mac: 13, tv: 29).weight(.semibold)
+    static let subheadline = face(.subheadline, phone: 15, mac: 11, tv: 23)
+    static let caption = face(.caption, phone: 12, mac: 10, tv: 23)
+    static let title = face(.title, phone: 28, mac: 22, tv: 57)
+    static let title2 = face(.title2, phone: 22, mac: 17, tv: 46)
+
+    private static func face(_ role: Font.TextStyle, phone: CGFloat, mac: CGFloat, tv: CGFloat) -> Font {
+        #if os(tvOS)
+        let size = tv
+        #elseif os(macOS)
+        let size = mac
+        #else
+        let size = phone
+        #endif
+        return .custom("Vibe42Sans-Regular", size: size, relativeTo: role)
+    }
+}
+
 enum Brand {
     static let blue = Color(red: 54/255, green: 92/255, blue: 245/255)
     static let green = Color(red: 7/255, green: 150/255, blue: 109/255)
@@ -72,7 +94,7 @@ struct ChoiceRow: View {
                 .accessibilityHidden(true)
             Text(title).multilineTextAlignment(.leading)
             Spacer()
-            if let detail { Text(detail).font(.subheadline).monospacedDigit().foregroundStyle(.secondary) }
+            if let detail { Text(detail).font(WorkspaceFont.subheadline).monospacedDigit().foregroundStyle(.secondary) }
         }
         .padding(10)
         .frame(minHeight: 44)

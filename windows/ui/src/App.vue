@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { createWorkspace, displayName, mountWorkspace, type Page as WorkspacePage, type Controls } from '../../../shared/web/workspace'
+import { choiceKey, nodeChoices } from './lib/nodeChoices'
+import { bytes } from './lib/dashboard'
 import AppIcon from './components/AppIcon.vue'
 import ServiceRouting from './components/ServiceRouting.vue'
 import NshDirectory from './components/NshDirectory.vue'
@@ -149,7 +152,6 @@ const proxyEndpoint = computed(() => runningCatalog.value?.inbounds.find(item =>
 const sourceLabel = computed(() => catalogSource.value === 'active' ? '当前运行配置' : '已下载候选配置')
 function selectPage(value: Page): void {
   if (page.value !== value && !operation.value && !actionFailed.value) actionNotice.value = ''
-  if (value === 'settings') hasOpenedSettings.value = true
   page.value = value
   menuOpen.value = false
   if (['profiles', 'rules', 'activity'].includes(value)) toolsOpen.value = true
@@ -656,10 +658,330 @@ onBeforeUnmount(() => {
   colorScheme.removeEventListener('change', updateSystemTheme)
   bridge.dispose()
 })
+
+const workspaceAvailable = ref(!!import.meta.env.SB_EASY_NSH)
+const workspace = ref(workspaceAvailable.value && !new URLSearchParams(location.search).has('classic'))
+// Do not mount classic tables, pollers or large option sets for the hidden
+// shell. Once an editor opens, retain its draft until its page is left.
+const editorMounted = ref(!workspace.value)
+watch([page, workspace], ([current, active], [previous]) => {
+  if (!active || current !== previous) editorMounted.value = !active
+  if (!active && current === 'settings') hasOpenedSettings.value = true
+})
+const frame = ref<HTMLElement>()
+type WorkspaceTab = 'home' | 'routing' | 'proxies' | 'subscriptions' | 'traffic' | 'tools' | 'settings'
+const workspaceTabs = [
+  ['home','总览','overview'], ['proxies','代理','proxies'], ['subscriptions','订阅','proxies'],
+  ['routing','路由','overview'], ['traffic','流量','connections'], ['tools','诊断','activity'], ['settings','设置','settings'],
+] as const
+const activeTab = ref<WorkspaceTab>('home')
+const chosenService = ref('')
+const chosenSource = ref('')
+const toolsPage = ref(false)
+const tool = shallowRef<{ workspacePage: (ui: Controls, classic: () => void) => WorkspacePage }>()
+const build = createWorkspace()
+function classic() { workspace.value = false }
+function openClassic(name: Page) {
+  classic()
+  selectPage(name)
+}
+function openTab(id: WorkspaceTab) {
+  activeTab.value = id
+  toolsPage.value = false
+  chosenService.value = ''
+  chosenSource.value = ''
+  selectedRow.value = ''
+  selectPage(workspaceTabs.find(item => item[0] === id)![2])
+}
+function returnToWorkspace() {
+  if (page.value === 'overview' || page.value === 'proxies' || page.value === 'settings') {
+    if (page.value !== workspaceTabs.find(t => t[0] === activeTab.value)?.[2]) {
+      openTab(page.value === 'overview' ? 'home' : page.value)
+    }
+  } else {
+    activeTab.value = 'tools'
+    toolsPage.value = true
+  }
+  workspace.value = true
+}
+function openTool(name: Page) {
+  activeTab.value = 'tools'
+  toolsPage.value = true
+  selectPage(name)
+}
+function routeTo(id: string) {
+  openTab('routing')
+  chosenService.value = id
+}
+function serviceItems(ui: Controls) {
+  return routingGroups.value.map(group => ui.item('group:' + group.id, displayName(group.label), () => routeTo(group.id), {
+    value: displayName(nodeLabel(group.outbound)), detail: group.mode === 'automatic' ? '自动选择' : group.mode === 'server' ? '跟随服务器' : '本机选择',
+  }))
+}
+function homePage(ui: Controls): WorkspacePage {
+  const last = history.value[history.value.length - 1]
+  const running = status.value?.core_running
+  const setup = needsEnrollment.value && supports('enrollment.apply')
+  const start = !running || controls.value.canStart || operation.value === 'start'
+  const stop = () => changeConnection('stop')
+  const stopButton = () => ui.action('stop', operation.value === 'stop' ? '正在断开…' : '断开连接', stop,
+    { danger: true, disabled: !canAct('connection.stop') || !controls.value.canStop })
+  return {
+    screen: 'home', title: '连接概览',
+    hero: {
+      title: stateLabel.value, detail: stateDetail.value,
+      tone: issue.value || deviceStateError.value || status.value?.runtime_error ? 'bad' : operation.value ? 'busy' : running ? 'good' : 'neutral',
+      action: setup ? ui.action('enroll', '设备注册', () => { openClassic('profiles'); void nextTick(focusEnrollment) }, { disabled: !canAct('enrollment.apply') })
+        : start ? ui.action('start', operation.value === 'start' ? '正在启动…' : controls.value.startLabel, () => changeConnection('start'),
+          { disabled: !canAct('connection.start') || !controls.value.canStart, primary: true }) : stopButton(),
+    },
+    stats: [
+      { label: '下载', value: last ? bytes(last.down) + '/s' : '—' },
+      { label: '上传', value: last ? bytes(last.up) + '/s' : '—' },
+      { label: '连接', value: String(runtime.value?.connection_count ?? '—') },
+    ],
+    actions: [
+      ...((setup || start) && (controls.value.canStop || operation.value === 'stop') ? [stopButton()] : []),
+      ui.action('refresh', '刷新', refresh, { disabled: locked.value }),
+      ui.action('profiles', '配置管理', () => openTool('profiles')),
+      ui.action('traffic', '活动连接', () => openTool('connections')),
+    ],
+    sections: [
+      { items: [
+        ui.item('mode', modeLabel.value, () => openClassic('profiles'), { value: deviceLabel.value }),
+        ui.item('config', displayName(profileName.value), () => openTool('profiles'), { value: stage.value.label }),
+        ...(subscriptionWarnings.value.length ? [ui.item('warnings', '订阅状态需要检查', () => openTab('subscriptions'), { danger: true })] : []),
+      ] },
+      { title: '服务分流', items: serviceItems(ui) },
+    ],
+  }
+}
+function routingPage(ui: Controls): WorkspacePage {
+  const group = routingGroups.value.find(g => g.id === chosenService.value)
+  const live = config.value?.routing_live
+  const hint = live ? '切换出口后，新连接立即生效' : '切换出口后，下次连接生效'
+  if (!group) return {
+    screen: 'routing', title: '服务分流', subtitle: hint,
+    actions: [
+      ui.action('manage', '本机规则与健康设置', () => openClassic('overview')),
+      ui.action('rules', '规则详情', () => openTool('rules')),
+      ui.action('diagnostics', '诊断', () => openTool('diagnostics')),
+    ],
+    sections: [{ items: serviceItems(ui) }], empty: '暂无可用出口，请先同步配置',
+  }
+  const current = choiceKey(group.mode, group.outbound)
+  const choices = nodeChoices({
+    nodes: routingNodes.value, editable: group.editable, allowServer: !group.local,
+    allowDefault: group.id !== 'default', server: group.server_outbound,
+    defaultExit: routingGroups.value.find(g => g.id === 'default')?.outbound,
+  })
+  const disabled = !canAct('routing.set') || !!pendingRouting.value
+  const rows = choices.map(c => ui.row(JSON.stringify([group.id, c.key]), displayName(c.label || c.tag), () =>
+    setServiceRouting(group.id, c.mode, c.mode === 'node' ? c.tag : undefined), {
+      detail: displayName(c.type), group: displayName(c.source, c.mode === 'node' ? '其他节点' : '跟随设置'),
+      disabled: disabled || current === c.key,
+    }))
+  return {
+    screen: 'route-picker', title: displayName(group.label), searchable: true, rows,
+    selected: rows[choices.findIndex(c => c.key === current)]?.id, action: '切换',
+    back: ui.action('back', '服务分流', () => { chosenService.value = '' }),
+    subtitle: group.editable ? hint : '此分组不可编辑，请查看配置',
+    hero: { title: displayName(nodeLabel(group.outbound), '当前未指定'), detail: '选择后自动保存到本机' },
+  }
+}
+function proxiesPage(ui: Controls): WorkspacePage {
+  const node = detailNode.value
+  if (node && selectedRow.value) return {
+    screen: 'proxy-detail', title: displayName(nodeLabel(node.tag)),
+    back: ui.action('back', '节点', () => { selectedRow.value = '' }),
+    hero: { title: nodeKind(node.type), detail: node.delay ? node.delay + ' ms' : '未测速' },
+    actions: [ui.action('diagnose', '测速与路由测试', () => openTool('diagnostics'))],
+    sections: [
+      { items: [
+        { label: '来源', value: displayName(sourceMap.value.get(node.tag)?.name, '未知来源') },
+        { label: '当前选择', value: displayName(node.selected) },
+      ] },
+      ...(node.member_count ? [{ title: '分组成员', items: node.members.map(member => ({ label: displayName(nodeLabel(member)) })) }] : []),
+    ],
+  }
+  return {
+    screen: 'proxies', title: '代理节点', searchable: true, action: '详情',
+    subtitle: sourceLabel.value + (catalogIssue.value || runtimeIssue.value ? ' · 部分信息不可用' : ''),
+    actions: [
+      ui.action('active', '当前运行', () => { catalogSource.value = 'active' }, { primary: catalogSource.value === 'active' }),
+      ui.action('candidate', '已下载', () => { catalogSource.value = 'candidate' }, { primary: catalogSource.value === 'candidate' }),
+      ui.action('filter', sourceFilter.value || nodeFilter.value !== 'all' ? '清除筛选' : '订阅来源', () => {
+        if (sourceFilter.value || nodeFilter.value !== 'all') { sourceFilter.value = ''; nodeFilter.value = 'all' }
+        else openTab('subscriptions')
+      }),
+    ],
+    rows: directoryNodes.value.rows.map(n => ui.row(n.id, displayName(n.name), () => { selectedRow.value = n.id },
+      { detail: displayName(n.detail), group: displayName(n.group), latency: n.latency })),
+    empty: catalog.value ? '暂无匹配节点' : '暂无此配置，请切换来源或同步配置',
+  }
+}
+function sourcesPage(ui: Controls): WorkspacePage {
+  const summary = subscriptionSummary.value
+  const local = summary?.local.find(s => 'local:' + s.id === chosenSource.value)
+  const source = local || summary?.managed.find(s => 'managed:' + s.id === chosenSource.value)
+  if (source) return {
+    screen: 'subscription-detail', title: displayName(source.name),
+    back: ui.action('back', '订阅', () => { chosenSource.value = '' }),
+    hero: {
+      title: source.tags.length + ' 个节点',
+      detail: local?.last_error ? '上次更新失败，请查看详情' : local ? local.remote === false ? '离线导入' : '本机订阅' : '服务器订阅',
+      tone: local?.last_error ? 'bad' : 'neutral',
+      action: ui.action('nodes:' + chosenSource.value, '查看节点', () => { sourceFilter.value = chosenSource.value; nodeFilter.value = 'all'; openTab('proxies') }),
+    },
+    actions: [
+      ...(local && local.remote !== false ? [ui.action('refresh:' + local.id, '更新订阅', () => changeSubscription('refresh', local.id),
+        { disabled: !canAct('subscriptions.import') || !canAct('subscriptions.refresh') })] : []),
+      ui.action('manage', '详情与管理', () => openClassic('proxies')),
+    ],
+    sections: local ? [{ items: [
+      { label: '上次成功', value: local.last_success_at ? new Date(local.last_success_at * 1000).toLocaleString() : '—' },
+      { label: '已用流量', value: bytes(local.metadata?.used_bytes) },
+      { label: '剩余流量', value: bytes(local.metadata?.remaining_bytes) },
+    ] }] : [],
+  }
+  return {
+    screen: 'subscriptions', title: '订阅', action: '详情', searchable: true,
+    actions: [
+      ui.action('import', '订阅管理与导入', () => openClassic('proxies')),
+      ...(enrollment.value?.enrolled ? [ui.action('sync', '同步服务器配置', downloadConfig, { disabled: !canAct('config.refresh') })] : []),
+    ],
+    rows: (['managed','local'] as const).flatMap(scope => (summary?.[scope] || []).map(s => {
+      const id = scope + ':' + s.id
+      return ui.row(id, displayName(s.name), () => { chosenSource.value = id },
+        { detail: s.tags.length + ' 个节点', group: scope === 'managed' ? '服务器订阅' : '本机订阅' })
+    })),
+    empty: '暂无订阅',
+  }
+}
+
+function settingsPage(ui: Controls): WorkspacePage {
+  return {
+    screen: 'settings', title: '设置',
+    actions: (['system', 'light', 'dark'] as const).map((mode, index) => ui.action(
+      'theme:' + mode, ['跟随系统', '浅色', '深色'][index], () => { theme.value = mode }, { primary: theme.value === mode })),
+    sections: [
+      { items: [
+        ui.item('auto', '自动刷新', () => { autoRefresh.value = !autoRefresh.value }, { checked: autoRefresh.value }),
+        ui.item('preferences', '设备设置、更新与导入导出', () => openClassic('settings')),
+        ui.item('extensions', '扩展商店', () => openClassic('extensions')),
+      ] },
+      { title: '网络接入', items: [
+        { label: '本机 IPv6', value: ipv6Network.value },
+        { label: 'IPv6 接管', value: ipv6Tunnel.value },
+        { label: 'TUN 状态', value: status.value?.tun_active ? '已启用' : '未启用或未检测' },
+        ui.item('diagnostics', '连接诊断', () => openTool('diagnostics')),
+      ] },
+    ],
+  }
+}
+function toolsContent(ui: Controls): WorkspacePage {
+  switch (page.value) {
+    case 'profiles':
+      return {
+        screen: 'profiles', title: '配置管理', subtitle: displayName(profileName.value),
+        hero: { title: stage.value.label, detail: config.value?.config_sync_pending ? '本机修改等待同步' : deviceLabel.value,
+          tone: stage.value.state === 'invalid' ? 'bad' : stage.value.state === 'valid' ? 'good' : 'neutral' },
+        stats: config.value?.candidate_available ? [
+          { label: '入站', value: String(config.value.counts.inbounds) },
+          { label: '出站', value: String(config.value.counts.outbounds) },
+          { label: '规则', value: String(config.value.counts.rules) },
+        ] : [],
+        actions: [
+          ...(enrollment.value?.enrolled ? [ui.action('sync', '同步配置', downloadConfig, { disabled: !canAct('config.refresh') })] : []),
+          ui.action('validate', '校验配置', validateConfig, { disabled: !canAct('config.validate') || !stage.value.canValidate }),
+          ui.action('manage', '设备授权与配置详情', () => openClassic('profiles')),
+        ],
+      }
+    case 'activity':
+      return {
+        screen: 'activity', title: '活动记录',
+        actions: [
+          ui.action('clear', '清空记录', () => { activities.value = [] }, { disabled: !activities.value.length }),
+          ui.action('details', '查看详情', classic),
+        ],
+        sections: [{ items: activities.value.map(a => ({ label: displayName(a.title), value: a.time, danger: a.failed })) }],
+      }
+    case 'diagnostics': {
+      const diagnostics = tool.value?.workspacePage(ui, classic)
+      return {
+        ...diagnostics,
+        screen: 'diagnostics', title: '连接诊断',
+        actions: [
+          ...(diagnostics?.actions || []),
+          ui.action('health', '健康探测', checkHealth, {
+            disabled: !canAct('routing.health.check') || !canAct('routing.health.set') || !status.value?.core_running ||
+              !config.value?.health_policy?.enabled || !config.value.candidate_available || config.value.health?.checking,
+          }),
+        ],
+        sections: [{ items: [
+          { label: '本机服务', value: serviceLabel.value },
+          { label: '内核', value: coreLabel.value },
+          { label: '设备授权', value: deviceLabel.value },
+          { label: '本机 IPv6', value: ipv6Network.value },
+          { label: 'IPv6 接管', value: ipv6Tunnel.value },
+        ] }],
+      }
+    }
+    case 'rules':
+    case 'connections':
+    case 'logs':
+      return tool.value?.workspacePage(ui, classic) || { screen: page.value, title: currentPage.value.label, subtitle: '正在加载…' }
+    default:
+      return { screen: 'extensions', title: currentPage.value.label, actions: [ui.action('open', '打开扩展', classic)] }
+  }
+}
+function toolsIndex(ui: Controls): WorkspacePage {
+  if (toolsPage.value) return { ...toolsContent(ui), back: ui.action('back', '工具', () => openTab('tools')) }
+  return {
+    screen: 'tools', title: '诊断与工具',
+    sections: [
+      { title: '网络管理', items: [
+        ...navigation.filter(n => ['profiles','connections','rules','logs','activity'].includes(n.id)).map(n =>
+          ui.item('tool:' + n.id, n.label, () => openTool(n.id), { detail: n.description })),
+        ui.item('diagnose', '连接诊断', () => openTool('diagnostics')),
+      ] },
+      { title: '扩展', items: [
+        ui.item('extensions', '扩展商店', () => openClassic('extensions')),
+        ...enabledExtensions.value.map(e => ui.item('plugin:' + e.id, displayName(e.name), () => { classic(); openExtension(e.id) })),
+      ] },
+    ],
+  }
+}
+const workspaceView = computed(() => build(activeTab.value + '/' + page.value, ui => {
+  const tabs = workspaceTabs.map(([id, label]) => ui.action('tab:' + id, label, () => openTab(id)))
+  const pageView = { home: homePage, routing: routingPage, proxies: proxiesPage, subscriptions: sourcesPage,
+    traffic: toolsContent, tools: toolsIndex, settings: settingsPage }[activeTab.value](ui)
+  const warning = actionFailed.value || !!status.value?.runtime_error || !!issue.value || !!deviceStateError.value
+  const feedback = warning ? '状态需要检查，请在经典界面查看详情' : operation.value ? '正在处理…' : actionNotice.value ? '操作完成' : ''
+  return {
+    ...pageView, mode: 'workspace', title: pageView.title || currentPage.value.label, locale: 'zh', rows: pageView.rows || [],
+    subtitle: [feedback, pageView.subtitle].filter(Boolean).join(' · '),
+    tabs, active: tabs[workspaceTabs.findIndex(([id]) => id === activeTab.value)].id,
+  }
+}))
+watch(frame, (element, _, cleanup) => {
+  if (!element) return
+  const host = mountWorkspace(element, () => workspaceView.value, () => { workspaceAvailable.value = false; classic() })
+  const stop = watch(workspaceView, host.update)
+  cleanup(() => { stop(); host.destroy() })
+}, { flush: 'post' })
 </script>
 
 <template>
-  <div class="app-shell" @keydown.esc="menuOpen = false" data-testid="desktop-app" :data-page="page" :data-service-state="connection === 'online' ? 'connected' : connection === 'checking' ? 'loading' : 'disconnected'" :data-enrolled="enrollment?.enrolled === true ? 'true' : 'false'" :data-candidate="config?.candidate_available === true ? 'true' : 'false'" :data-busy="locked ? 'true' : 'false'" :data-validation="stage.state" :data-phase="status?.phase ?? 'UNKNOWN'" :data-core-running="status?.core_running ? 'true' : 'false'" :data-active-etag="configMetadata?.active_etag ?? ''" :data-telemetry="runtime?.running ? 'ready' : 'waiting'">
+  <section v-if="workspace" class="nsh-console">
+    <div class="nsh-bar">
+      <strong>Windows 客户端</strong>
+      <span>{{ checkedTime }}</span>
+      <button class="secondary-button" @click="classic">经典界面</button>
+    </div>
+    <div ref="frame" class="nsh-frame"></div>
+  </section>
+  <div v-show="!workspace" class="app-shell" @keydown.esc="menuOpen = false" data-testid="desktop-app" :data-page="page" :data-service-state="connection === 'online' ? 'connected' : connection === 'checking' ? 'loading' : 'disconnected'" :data-enrolled="enrollment?.enrolled === true ? 'true' : 'false'" :data-candidate="config?.candidate_available === true ? 'true' : 'false'" :data-busy="locked ? 'true' : 'false'" :data-validation="stage.state" :data-phase="status?.phase ?? 'UNKNOWN'" :data-core-running="status?.core_running ? 'true' : 'false'" :data-active-etag="configMetadata?.active_etag ?? ''" :data-telemetry="runtime?.running ? 'ready' : 'waiting'">
     <button v-if="menuOpen" class="nav-scrim" aria-hidden="true" tabindex="-1" @click="menuOpen = false"></button>
     <aside id="app-sidebar" class="sidebar" :class="{ open: menuOpen }">
       <div class="brand">
@@ -708,6 +1030,7 @@ onBeforeUnmount(() => {
           <p v-if="page !== 'overview'" class="page-description">{{ currentPage.description }}</p>
         </div>
         <div class="header-actions">
+          <button v-if="workspaceAvailable" class="secondary-button" @click="returnToWorkspace">工作台</button>
           <span class="checked-time">上次更新 {{ checkedTime }}</span>
           <button class="icon-button" :aria-label="dark ? '切换到浅色' : '切换到深色'" :title="dark ? '切换到浅色' : '切换到深色'" @click="theme = dark ? 'light' : 'dark'">
             <AppIcon :name="dark ? 'sun' : 'moon'" />
@@ -784,21 +1107,21 @@ onBeforeUnmount(() => {
       </template>
 
       <template v-if="page === 'overview'">
-        <TrafficSummary v-if="status?.mode === 'independent' || enrollment?.enrolled"
+        <TrafficSummary v-if="!workspace && (status?.mode === 'independent' || enrollment?.enrolled)"
           :sample="runtime" :history="history" :node-count="runningCatalog?.node_count" :running="status?.core_running === true"
           @connections="selectPage('connections')" @proxies="selectPage('proxies')" />
         <p v-if="runtimeIssue" class="input-hint" role="status">流量数据暂不可用 · {{ runtimeIssue }}</p>
-        <ServiceRouting v-if="routingGroups.length" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.set')" :pending="pendingRouting" :live="config?.routing_live === true" @select="setServiceRouting" />
+        <ServiceRouting v-if="!workspace && routingGroups.length" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.set')" :pending="pendingRouting" :live="config?.routing_live === true" @select="setServiceRouting" />
         <div v-if="catalogIssue" class="error-notice" role="alert">{{ catalogIssue }}</div>
         <section v-if="(enrollment?.enrolled || status?.mode === 'independent') && !routingGroups.length" class="panel empty-inline"><p>{{ configIssue || '尚未读取到可用出口，请同步配置或检查服务版本。' }}</p><button class="text-button" @click="selectPage('profiles')">前往配置管理 →</button></section>
         <div v-if="enrollment?.enrolled" class="home-config-link"><span>共享配置 · {{ profileName }}</span><button class="text-button" @click="selectPage('profiles')">管理配置 →</button><button class="text-button" @click="selectPage('rules')">查看规则 →</button></div>
-        <TailscalePanel :bridge="bridge" :supported="supports('tailscale.status')" :connected="connection === 'online'" :running="status?.core_running === true" :disabled="locked" :auto-refresh="autoRefresh" :revision="`${configMetadata?.active_etag ?? ''}/${configMetadata?.downloaded_etag ?? ''}`" />
-        <HealthSettingsPanel v-if="supports('routing.health.set') && config?.health_policy && config.candidate_available" :policy="config.health_policy" :snapshot="config.health" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.health.set')" :running="status?.core_running === true" @save="saveHealthPolicy" @automatic="saveAutomaticGroup" @check="checkHealth" />
-        <LocalGroupEditor v-if="supports('routing.group_save') && config?.candidate_available" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.group_save')" :pending="pendingRouting" @save="saveLocalGroup" @remove="removeLocalGroup" />
+        <TailscalePanel v-if="!workspace" :bridge="bridge" :supported="supports('tailscale.status')" :connected="connection === 'online'" :running="status?.core_running === true" :disabled="locked" :auto-refresh="autoRefresh" :revision="`${configMetadata?.active_etag ?? ''}/${configMetadata?.downloaded_etag ?? ''}`" />
+        <HealthSettingsPanel v-if="editorMounted && supports('routing.health.set') && config?.health_policy && config.candidate_available" :policy="config.health_policy" :snapshot="config.health" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.health.set')" :running="status?.core_running === true" @save="saveHealthPolicy" @automatic="saveAutomaticGroup" @check="checkHealth" />
+        <LocalGroupEditor v-if="editorMounted && supports('routing.group_save') && config?.candidate_available" :groups="routingGroups" :nodes="routingNodes" :disabled="!canAct('routing.group_save')" :pending="pendingRouting" @save="saveLocalGroup" @remove="removeLocalGroup" />
       </template>
 
       <template v-else-if="page === 'proxies'">
-        <SubscriptionsPanel :summary="subscriptionSummary" :independent="status?.mode === 'independent'" :disabled="!canAct('subscriptions.import')" :busy="operation === 'subscription'" :filter="sourceFilter" @filter="sourceFilter = $event" @add="input => changeSubscription('add', '', input)" @refresh="id => changeSubscription('refresh', id)" @remove="id => changeSubscription('remove', id)" />
+        <SubscriptionsPanel v-if="editorMounted" :summary="subscriptionSummary" :independent="status?.mode === 'independent'" :disabled="!canAct('subscriptions.import')" :busy="operation === 'subscription'" :filter="sourceFilter" @filter="sourceFilter = $event" @add="input => changeSubscription('add', '', input)" @refresh="id => changeSubscription('refresh', id)" @remove="id => changeSubscription('remove', id)" />
         <div class="content-toolbar nodes-toolbar"><div class="segments" aria-label="配置来源"><button :class="{ active: catalogSource === 'active' }" @click="catalogSource = 'active'">当前运行</button><button :class="{ active: catalogSource === 'candidate' }" @click="catalogSource = 'candidate'">已下载配置</button></div><label v-if="!compact" class="search-box"><AppIcon name="search" /><input v-model="search" placeholder="搜索节点或协议" aria-label="搜索节点" /></label>
           <button class="secondary-button" @click="selectPage('diagnostics')"><AppIcon name="diagnostics" />测速与路由测试</button>
         </div>
@@ -806,7 +1129,7 @@ onBeforeUnmount(() => {
         <div v-if="catalogIssue" class="error-notice" role="alert">{{ catalogIssue }}</div>
         <p v-if="runtimeIssue" class="input-hint" role="status">实时节点状态暂不可用 · {{ runtimeIssue }}</p>
         <div v-if="!catalog" class="panel empty-state"><AppIcon :name="page" /><h2>{{ catalogSource === 'active' ? '尚无运行配置' : '还没有下载配置' }}</h2><p>{{ catalogSource === 'active' ? '启动连接后可查看实际生效的节点与规则，也可以先查看已下载配置。' : '导入本机订阅，或注册设备并同步配置后，可在这里查看节点与路由规则。' }}</p><button class="secondary-button" @click="catalogSource === 'active' && inspection?.candidate ? catalogSource = 'candidate' : selectPage('profiles')">{{ catalogSource === 'active' && inspection?.candidate ? '查看已下载配置' : '前往配置管理' }}</button></div>
-        <template v-else>
+        <template v-else-if="!workspace">
           <section v-if="groups.length" class="proxy-groups"><article v-for="group in groups" :key="group.tag" class="panel group-card"><div class="section-heading"><span class="group-icon"><AppIcon name="proxies" /></span><span class="status-tag">{{ nodeKind(group.type) }}</span></div><h2>{{ group.tag }}</h2><p>当前出口</p><strong>{{ group.selected || '由内核自动选择' }}</strong><span class="group-count">{{ group.member_count }} 个成员 · {{ catalogSource === 'active' && runtime ? '内核实时状态' : '配置初始值' }}</span></article></section>
           <div class="section-heading node-heading"><h2>节点列表 <span>{{ filteredNodes.length }}</span></h2><div class="segments"><button :class="{ active: nodeFilter === 'all' }" @click="nodeFilter = 'all'">全部</button><button :class="{ active: nodeFilter === 'nodes' }" @click="nodeFilter = 'nodes'">节点</button><button :class="{ active: nodeFilter === 'groups' }" @click="nodeFilter = 'groups'">代理组</button></div></div>
           <button v-if="hasDirectory" class="secondary-button" :aria-pressed="compact" @click="toggle">{{ compact ? '返回标准列表' : 'NSH 紧凑视图' }}</button>
@@ -851,8 +1174,8 @@ onBeforeUnmount(() => {
         <section class="panel help-card"><h2>配置生效流程</h2><p>同步只下载新的候选版本，校验通过后在总览点击“启动连接”或“应用新配置”。正在运行的版本会保留到切换成功；新版本启动失败时服务会尝试恢复上次可用版本。</p><button class="text-button" @click="selectPage('overview')">前往连接控制 →</button></section>
       </template>
 
-      <NetworkToolsView v-else-if="page === 'connections' || page === 'rules'" :key="page" :bridge="bridge" :initial-tab="page" standalone />
-      <LogsView v-else-if="page === 'logs'" :bridge="bridge" />
+      <NetworkToolsView ref="tool" :workspace="workspace" v-else-if="page === 'connections' || page === 'rules'" :key="page" :bridge="bridge" :initial-tab="page" standalone />
+      <LogsView ref="tool" :workspace="workspace" v-else-if="page === 'logs'" :bridge="bridge" />
       <ExtensionsPanel v-else-if="page === 'extensions'" :bridge="bridge" @changed="extensions = $event" @open="openExtension" />
       <ExtensionView v-else-if="extensionPage" :key="extensionPage.id" :id="extensionPage.id" :bridge="bridge" :server="deviceMetadata?.server_origin ?? ''" @back="selectPage('extensions')" />
       <template v-else-if="page === 'activity'">
@@ -860,8 +1183,8 @@ onBeforeUnmount(() => {
       </template>
 
       <template v-else-if="page === 'settings'">
-        <ManagementSettingsPanel :value="status?.management" :disabled="!canAct('management.settings.set')" :pending="operation === 'management'" @change="changeManagement" />
-        <UpdatesPanel v-if="supports('updates.status')" :bridge="bridge" :disabled="locked" @busy="preferencesBusy" />
+        <ManagementSettingsPanel v-if="editorMounted" :value="status?.management" :disabled="!canAct('management.settings.set')" :pending="operation === 'management'" @change="changeManagement" />
+        <UpdatesPanel v-if="editorMounted && supports('updates.status')" :bridge="bridge" :disabled="locked" @busy="preferencesBusy" />
         <section class="panel settings-panel"><div class="section-heading"><h2>扩展商店</h2><button class="secondary-button" @click="selectPage('extensions')">浏览扩展 →</button></div><p class="input-hint">流量采集等高级能力按需安装，基础代理不依赖扩展。</p><button v-if="captureEnabled" class="text-button" @click="selectPage('capture')">打开流量采集 →</button></section>
         <section class="panel settings-panel" aria-labelledby="ipv6-title">
           <div class="section-heading"><h2 id="ipv6-title">IPv6 支持</h2><span class="status-tag">最近检查 {{ checkedTime }}</span></div>
@@ -876,9 +1199,9 @@ onBeforeUnmount(() => {
         <section class="panel settings-panel"><div class="section-heading"><h2>关于 sb-easy</h2><span class="preview-badge">Windows 开发预览</span></div><div class="environment-row"><span>本机服务</span><code>{{ hello?.service_version ?? '尚未读取' }}</code></div><div class="environment-row"><span>sing-box</span><code>{{ config?.validation?.core_version ?? '尚未读取' }}</code></div><div class="environment-row"><span>设备名称</span><strong>{{ deviceMetadata?.host_name ?? '尚未注册' }}</strong></div><div class="environment-row"><span>管理服务</span><code>{{ deviceMetadata?.server_origin ?? '尚未注册' }}</code></div><button class="text-button" @click="selectPage('diagnostics')">查看连接诊断 →</button><button class="text-button manage-device" @click="selectPage('profiles')">管理设备授权 →</button></section>
       </template>
       <template v-else>
-        <DiagnosticUploadPanel v-if="page === 'diagnostics' && diagnosticTarget"
+        <DiagnosticUploadPanel v-if="editorMounted && page === 'diagnostics' && diagnosticTarget"
           :key="JSON.stringify(diagnosticTarget)" :target="diagnosticTarget" :bridge="bridge" />
-        <RoutingDiagnostics :groups="routingGroups" :compare="hello?.features?.candidate_probe === true && config?.routing_live === true" :can-fix="canAct('routing.set')" @fix="(id, tag) => setServiceRouting(id, 'node', tag)" :bridge="bridge" :connected="status?.core_running === true" :disabled="locked" :can-probe="supports('routing.probe')" :can-delay="supports('routing.delay')" :nodes="routingNodes" @busy="probeBusy" />
+        <RoutingDiagnostics ref="tool" :workspace="workspace" :groups="routingGroups" :compare="hello?.features?.candidate_probe === true && config?.routing_live === true" :can-fix="canAct('routing.set')" @fix="(id, tag) => setServiceRouting(id, 'node', tag)" :bridge="bridge" :connected="status?.core_running === true" :disabled="locked" :can-probe="supports('routing.probe')" :can-delay="supports('routing.delay')" :nodes="routingNodes" @busy="probeBusy" />
         <section class="diagnostics-card" aria-labelledby="diagnostics-title">
           <div class="section-heading"><h2 id="diagnostics-title">连接状态</h2><span>最近检查 {{ checkedTime }}</span></div>
           <dl class="diagnostic-list">
@@ -902,8 +1225,16 @@ onBeforeUnmount(() => {
           <details v-if="hello" class="protocol-details"><summary>服务支持的操作</summary><ul><li v-for="method in hello.supported_methods" :key="method"><code>{{ method }}</code></li></ul></details>
         </section>
 </template>
-      <PreferencesPanel v-if="hasOpenedSettings && supports('preferences.export')" v-show="page === 'settings'" :sync-enabled="page === 'settings' && supports('preferences.sync')" :bridge="bridge" :disabled="locked" :configured="enrollment?.enrolled === true || status?.mode === 'independent'" :running="status?.core_running === true" @busy="preferencesBusy" @applied="refresh" />
+      <PreferencesPanel v-if="hasOpenedSettings && supports('preferences.export')" v-show="page === 'settings'" :sync-enabled="!workspace && page === 'settings' && supports('preferences.sync')" :bridge="bridge" :disabled="locked" :configured="enrollment?.enrolled === true || status?.mode === 'independent'" :running="status?.core_running === true" @busy="preferencesBusy" @applied="refresh" />
       <footer class="page-footer"><span><i :class="{ ready: connection === 'online' }"></i>{{ deviceMetadata?.host_name || 'Windows 客户端' }} · 服务 {{ serviceLabel }}</span><span>最近检查 {{ checkedTime }} · {{ autoRefresh ? '自动刷新' : '手动刷新' }}</span></footer>
     </main>
   </div>
 </template>
+
+<style scoped>
+.nsh-console { height:100vh; height:100dvh; display:flex; flex-direction:column }
+.nsh-bar { display:flex; align-items:center; gap:14px; padding:6px 16px; border-bottom:1px solid var(--border); background:var(--surface) }
+.nsh-bar strong { margin-right:auto }
+.nsh-bar span { font-size:.8rem; color:var(--muted) }
+.nsh-frame { flex:1; min-height:0 }
+</style>

@@ -201,6 +201,7 @@ static const char *static_type(const char *path, int *frame, int *asset) {
         if (!suffix) return NULL;
         if (!strcmp(suffix, ".js")) return "text/javascript; charset=utf-8";
         if (!strcmp(suffix, ".wasm")) return "application/wasm";
+        if (!strcmp(suffix, ".ttf") && !strncmp(path, "/nsh/assets/fonts/", 18)) return "font/ttf";
         if (!strcmp(suffix, ".bin")) return "application/octet-stream";
         if (!strcmp(suffix, ".txt")) return "text/plain; charset=utf-8";
         return NULL;

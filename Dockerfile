@@ -142,6 +142,8 @@ RUN if [ -f pnpm-lock.yaml ]; then \
         npm install; \
     fi
 COPY frontend/ .
+COPY shared/web/ ../shared/web/
+COPY nsh-ui/workspace.ts nsh-ui/directory.ts ../nsh-ui/
 COPY --from=nsh-builder /src/frontend/public/nsh ./public/nsh
 COPY config/client-releases.json config/runtime-versions.json /app/config/
 RUN npm run build
@@ -152,6 +154,8 @@ WORKDIR /app/agent-ui
 COPY agent-ui/package.json agent-ui/package-lock.json ./
 RUN npm ci
 COPY agent-ui/ .
+COPY shared/web/ ../shared/web/
+COPY nsh-ui/workspace.ts nsh-ui/directory.ts ../nsh-ui/
 COPY --from=nsh-builder /src/agent-ui/public/nsh ./public/nsh
 RUN npm run check && npm run build
 

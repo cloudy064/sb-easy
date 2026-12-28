@@ -30,7 +30,7 @@ async function diagnose(browser, width) {
     }
     return { running: true, config_sync: { pending: false } }
   })
-  await page.goto('https://fixture.test/')
+  await page.goto('https://fixture.test/?classic=1')
   await page.locator('nav button').filter({ hasText: '网络诊断' }).click()
   await page.getByLabel('目标网址').fill('https://test.invalid/path?secret=123#private')
   await page.getByRole('button', { name: '一键诊断' }).click()
@@ -68,7 +68,7 @@ async function compareNodes(browser, width) {
     }
     return {running:true}
   })
-  await page.goto('https://fixture.test/')
+  await page.goto('https://fixture.test/?classic=1')
   await page.locator('nav button').filter({hasText:'网络诊断'}).click()
   await page.getByLabel('目标网址').fill('test.invalid/path?token=private#secret')
   const click = name => page.getByRole('button',{name}).click()
@@ -113,7 +113,7 @@ async function alerts(browser) {
     }
   })
   await page.clock.install()
-  await page.goto('https://fixture.test/observability')
+  await page.goto('https://fixture.test/observability?classic=1')
   await page.getByText('Retry scheduled').waitFor()
   await page.getByText(/HTTP 503/).waitFor()
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
@@ -147,7 +147,7 @@ async function backup(browser) {
     localStorage.setItem('sb-easy-token', 'fixture')
     localStorage.setItem('sb-easy-locale', 'en')
   })
-  await page.goto('https://fixture.test/settings')
+  await page.goto('https://fixture.test/settings?classic=1')
   const panel = page.locator('.full-backup')
   await panel.getByText('Schedule daily backups').click()
   await panel.getByText(/SB_EASY_BACKUP_UTC=03:30/).waitFor()

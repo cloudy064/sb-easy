@@ -25,6 +25,13 @@ struct ImportView: View {
     @State private var content = ""
     @State private var addToCurrent = false
 
+    init(model: VPNController, enrollment: String, addingSubscription: Bool = false) {
+        self.model = model
+        self.enrollment = enrollment
+        _source = State(initialValue: addingSubscription ? .remote : .enrollment)
+        _addToCurrent = State(initialValue: addingSubscription)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -32,7 +39,7 @@ struct ImportView: View {
                     Picker("来源", selection: $source) {
                         ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
-                    Text(source.hint).font(.subheadline).foregroundStyle(.secondary)
+                    Text(source.hint).font(WorkspaceFont.subheadline).foregroundStyle(.secondary)
                     TextField("名称（可选）", text: $name)
                 }
                 Section(source.rawValue) {
@@ -115,14 +122,14 @@ struct PreferencesView: View {
                 Section("域名分组") {
                     ForEach(preferences.local_groups) { group in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(group.name).font(.headline)
-                            Text(group.domains.joined(separator: ", ")).font(.caption)
-                            Label(group.outbound, systemImage: "network").font(.caption).foregroundStyle(.secondary)
+                            Text(group.name).font(WorkspaceFont.headline)
+                            Text(group.domains.joined(separator: ", ")).font(WorkspaceFont.caption)
+                            Label(group.outbound, systemImage: "network").font(WorkspaceFont.caption).foregroundStyle(.secondary)
                             Button("删除分组", role: .destructive) { preferences.local_groups.removeAll { $0.id == group.id } }
                         }
                     }
                     Text("分组同时决定 DNS 出口，管理端的精确地址、私有网络与保护规则保持优先。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(WorkspaceFont.caption).foregroundStyle(.secondary)
                 }
                 Section("新建分组") {
                     TextField("分组名称", text: $groupName)

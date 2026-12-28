@@ -15,9 +15,12 @@ python3 scripts/android-device-acceptance.py --self-check \
 
 ## 准备测试包与设备
 
+默认包带共享 NSH 工作台，适用 Android 8 及以上。Android 7 和 32 位 x86 使用 `-PsbNsh=false` 的兼容构建。工作台触屏测试与本页的 VPN、采集和插件隔离验收分别运行。
+
 只使用无生产数据的测试设备。先手动授予 sb-easy VPN 权限，再停止 VPN。选择与设备 ABI 匹配的主 APK；HTTP 调试插件只提供 ARM64/x86_64。主应用、插件和辅助 probe 必须用同一外部 keystore，参数见 [插件目录协议](plugin-catalog-v1.md)。普通 Android 升级仍要求已安装版本具有相同签名；脚本不卸载现有应用。
 
 ```sh
+python3 scripts/build-nsh.py android test
 bash android/gradlew -p android :app:assembleDebug :app:assembleDebugAndroidTest
 extensions/http-debug/build-android.sh
 bash android/gradlew -p extensions/http-debug/android :probe:assembleDebug

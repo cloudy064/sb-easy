@@ -3,11 +3,23 @@
 ARG NODE_IMAGE=node:20-alpine
 ARG BASE_IMAGE=sb-easy:unified-glibc-cachefix-20260810
 
+ARG NSH_IMAGE=python:3.13-slim-trixie
+FROM --platform=$BUILDPLATFORM ${NSH_IMAGE} AS nsh-builder
+WORKDIR /src
+COPY scripts/build-nsh.py scripts/
+COPY nsh-ui/ nsh-ui/
+RUN --mount=type=cache,target=/src/build/nsh,sharing=locked \
+    --mount=type=cache,target=/root/.cache/nsh,sharing=locked \
+    python3 scripts/build-nsh.py web test
+
 FROM ${NODE_IMAGE} AS ui-builder
 WORKDIR /src/agent-ui
 COPY agent-ui/package.json agent-ui/package-lock.json ./
 RUN npm ci
 COPY agent-ui/ ./
+COPY shared/web/ ../shared/web/
+COPY nsh-ui/workspace.ts nsh-ui/directory.ts ../nsh-ui/
+COPY --from=nsh-builder /src/agent-ui/public/nsh ./public/nsh
 RUN npm run check && npm run build
 
 FROM ${BASE_IMAGE}

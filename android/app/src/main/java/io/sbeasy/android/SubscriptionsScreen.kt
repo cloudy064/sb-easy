@@ -38,8 +38,17 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
+internal class SubscriptionControls(
+    val subscriptions: List<LocalSubscription>,
+    val busy: Boolean,
+    val editing: Boolean,
+    val edit: (LocalSubscription?) -> Unit,
+    val refresh: (LocalSubscription) -> Unit,
+    val delete: (LocalSubscription) -> Unit,
+)
+
 @Composable
-internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
+internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase, renderNative: Boolean = true): SubscriptionControls? {
     val subscriptions by CoreGraph.repository.subscriptions.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<LocalSubscription?>(null) }
@@ -50,8 +59,18 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
     var message by remember { mutableStateOf<String?>(null) }
     var showHelp by rememberSaveable { mutableStateOf(false) }
     val disconnected = phase == VpnPhase.DISCONNECTED || phase == VpnPhase.ERROR
+    val embedded = embeddedPicker != null && !LocalNativeUi.current
     val total = remember(subscriptions) { subscriptions.sumOf { it.nodes.size } }
-    LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    fun refresh(record: LocalSubscription) {
+        if (busy) return
+        busy = true; message = null
+        scope.launch {
+            runCatching { CoreGraph.repository.refreshSubscriptions(force = true, onlyId = record.id) }
+                .onFailure { message = "刷新失败，已保留原配置" }
+            busy = false
+        }
+    }
+    if (renderNative) LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             AppCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -66,7 +85,7 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) {
                     Text("添加订阅或粘贴节点")
                 }
-                if (embeddedPicker != null && subscriptions.size > 1) {
+                if (embedded && subscriptions.size > 1) {
                     OutlinedButton(onClick = { showDirectory = true }, enabled = !busy,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("搜索并编辑订阅") }
                 }
@@ -104,14 +123,7 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                         record.issues.forEach { Text(if (it.index == 0) it.reason else "第 ${it.index} 项：${it.reason}", style = MaterialTheme.typography.bodySmall) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = {
-                            busy = true; message = null
-                            scope.launch {
-                                runCatching { CoreGraph.repository.refreshSubscriptions(force = true, onlyId = record.id) }
-                                    .onFailure { message = "刷新失败，已保留原配置" }
-                                busy = false
-                            }
-                        }, enabled = !busy) { Text(if (record.remote) "刷新" else "重新解析") }
+                        TextButton(onClick = { refresh(record) }, enabled = !busy) { Text(if (record.remote) "刷新" else "重新解析") }
                         TextButton(onClick = { editing = record; showEditor = true }, enabled = !busy) { Text("编辑") }
                         TextButton(onClick = { pendingDelete = record }, enabled = !busy) { Text("删除", color = Danger) }
                     }
@@ -141,6 +153,12 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                 scope.launch { runCatching { CoreGraph.repository.removeSubscription(record.id) }.onFailure { message = it.message }; busy = false }
             }) { Text("删除") } }, dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } })
     }
+    if (renderNative) return null
+    if (message != null) AlertDialog(onDismissRequest = { message = null },
+        title = { Text("订阅更新") }, text = { Text(message.orEmpty()) },
+        confirmButton = { TextButton(onClick = { message = null }) { Text("知道了") } })
+    return SubscriptionControls(subscriptions, busy, showEditor || pendingDelete != null || message != null,
+        { editing = it; showEditor = true }, ::refresh, { pendingDelete = it })
 }
 
 // Editing still takes place in the native dialog. Never send URLs, credentials,
@@ -188,7 +206,7 @@ private fun SubscriptionEditor(record: LocalSubscription?, onDismiss: () -> Unit
     }, dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } })
 }
 
-private fun subscriptionBytes(value: Long): String = when {
+internal fun subscriptionBytes(value: Long): String = when {
     value >= 1024L * 1024 * 1024 -> "%.2f GB".format(value / (1024.0 * 1024 * 1024))
     value >= 1024L * 1024 -> "%.1f MB".format(value / (1024.0 * 1024))
     else -> "$value B"

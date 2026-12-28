@@ -1,6 +1,20 @@
+export const supportsWorkspace = true
+
+// A delayed event from a removed row or a disabled control is inert. Hosts
+// still check their own permissions and pending operations before dispatch.
+export function enabled(snapshot, id) {
+  const live = entry => entry && entry.id === id && !entry.disabled
+  if (typeof id !== 'string' || !id) return false
+  if (snapshot.mode === 'workspace' && (
+    live(snapshot.back) || live(snapshot.hero?.action) ||
+    snapshot.tabs?.some(live) || snapshot.actions?.some(live) ||
+    snapshot.sections?.some(section => section.items.some(live)))) return true
+  return snapshot.rows.some(live)
+}
+
 // The signal also covers the interval before mountList returns a handle.
 // A tab or group can disappear while the frame is still downloading WASM.
-export async function mountList(container, snapshot, onSelect, signal) {
+export async function mountList(container, snapshot, onSelect, signal, onFind) {
   const root = document.documentElement
   const dark = () => root.dataset.theme ? root.dataset.theme === 'dark' : undefined
   const frame = document.createElement('iframe')
@@ -10,6 +24,16 @@ export async function mountList(container, snapshot, onSelect, signal) {
   let current = snapshot
   let timer, player, theme, rejectStartup
   let closed = false
+
+  // Keyboard events stay inside the frame. Only the management panel opts
+  // into its page finder shortcut, and receives no input or event data.
+  function finderShortcut(event) {
+    if (closed || !frame.isConnected || event.isComposing || event.altKey || event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) onFind()
+  }
 
   function clearStartup() {
     clearTimeout(timer)
@@ -23,6 +47,7 @@ export async function mountList(container, snapshot, onSelect, signal) {
     rejectStartup?.(new DOMException('NSH startup cancelled', 'AbortError'))
     clearStartup()
     theme?.disconnect()
+    if (onFind) frame.contentWindow?.removeEventListener('keydown', finderShortcut, true)
     try { player?.stop() } finally { frame.remove() }
   }
 
@@ -37,11 +62,12 @@ export async function mountList(container, snapshot, onSelect, signal) {
         frame.onload = null
         try {
           const instance = await frame.contentWindow.startDirectory(snapshot, id => {
-            if (!closed && frame.isConnected && current.rows.some(row => row.id === id && !row.disabled)) onSelect(id)
+            if (!closed && frame.isConnected && enabled(current, id)) onSelect(id)
           }, dark())
           // Some WebViews finish asynchronous setup after frame removal.
           if (closed) { instance.stop(); return }
           player = instance
+          if (onFind) frame.contentWindow.addEventListener('keydown', finderShortcut, true)
           resolve()
         } catch (error) {
           reject(error)
@@ -51,8 +77,8 @@ export async function mountList(container, snapshot, onSelect, signal) {
     })
     clearStartup()
     if (closed) throw new DOMException('NSH startup cancelled', 'AbortError')
-    theme = new MutationObserver(() => player.setDark(dark()))
-    if (root.dataset.theme) theme.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
+    theme = new MutationObserver(() => { if (!closed) player.setDark(dark()) })
+    theme.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
     return {
       update(next) {
         if (closed) return

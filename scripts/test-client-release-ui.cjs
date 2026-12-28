@@ -38,7 +38,7 @@ async function check(browser, locale, width) {
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   }
-  await page.goto('http://downloads.test/downloads')
+  await page.goto('http://downloads.test/downloads?classic=1')
   await verify('published')
   await page.locator('[data-channel="previews"]').click()
   await verify('previews')

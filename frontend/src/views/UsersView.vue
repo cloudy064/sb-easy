@@ -88,6 +88,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkspace, displayName } from '../composables/workspace'
 import IdentityAccessPanel from '../components/IdentityAccessPanel.vue'
 import { useI18n } from '../composables/i18n'
 import { ref, onMounted } from 'vue'
@@ -173,6 +174,21 @@ function methodClass(m: string) {
 }
 
 onMounted(() => { loadUsers(); loadAudit() })
+
+useWorkspace((ui, classic) => ({
+  screen: 'users',
+  stats: ['admin', 'operator', 'viewer'].map(role =>
+    ({ label: role, value: String(users.value.filter(u => u.role === role).length) })),
+  actions: [
+    ui.action('create', text('添加用户','Add user'), () => { classic(); openCreate() }, { primary: true }),
+    ui.action('refresh', text('刷新','Refresh'), () => Promise.all([loadUsers(), loadAudit()])),
+    ui.action('audit', text('权限与审计','Access & audit'), classic),
+  ],
+  action: text('重置密码','Reset password'), searchable: true,
+  rows: users.value.map(u => ui.row('user:' + u.id, displayName(u.username), () => {
+    classic(); newPw.value = ''; pwTarget.value = u
+  }, { group: u.role })),
+}))
 </script>
 
 <style scoped>

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { useWorkspace } from './workspace'
+  import { displayName } from '../../shared/web/workspace'
+  const { publish, visible } = useWorkspace()
   import { onMount } from 'svelte'
   import { api, ApiError } from './lib/api'
   import type { ProxyPayload } from './lib/types'
@@ -32,7 +35,7 @@
 
   $: proxies = payload.proxies ?? {}
   $: filterGroups = indexGroups(proxies)
-  $: query = compact ? '' : search.trim().toLowerCase()
+  $: query = compact || $visible ? '' : search.trim().toLowerCase()
   $: matches = filterGroups(query)
   $: active = matches.find(item => item.name === selected) ?? matches[0]
   $: manual = active?.group.type?.toLowerCase() === 'selector'
@@ -82,8 +85,41 @@
     void load()
     return () => controller.abort()
   })
+
+  let choosingGroup = false
+  function chooseGroup(name: string) {
+    selected = name
+    limit = 48
+    choosingGroup = false
+  }
+  $: publish(ui => {
+    const busy = loading || !!switching
+    const subtitle = error || payload.error ? '无法更新实时代理，请在经典界面查看详情' : loading ? '正在加载…' : '代理策略'
+    if (choosingGroup || !active) {
+      const rows = matches.map(m => ui.row('group:' + m.name, displayName(m.name), () => chooseGroup(m.name), { detail: displayName(m.group.now), group: displayName(m.group.type), disabled: busy }))
+      return {
+        screen: 'proxy-groups', title: '策略组', subtitle, action: '查看', rows, searchable: true,
+        actions: [ui.action('load', '刷新', load, { disabled: busy })],
+        selected: rows[matches.indexOf(active)]?.id, empty: '暂无策略组',
+      }
+    }
+    const group = active.name
+    const snapshot = proxySnapshot(group, active.group, proxies, !manual || !!payload.error || busy)
+    const rows = snapshot.rows.map(r => ui.row(JSON.stringify([group, r.id]), displayName(r.name), () => selectNode(group, r.id), {
+      group: displayName(r.group), latency: r.latency, disabled: r.disabled,
+    }))
+    return {
+      screen: 'proxies', title: displayName(group, '代理策略'), subtitle,
+      hero: { title: displayName(active.group.now, '尚未选择'), detail: manual ? '手动选择' : '自动策略',
+        tone: error || payload.error ? 'bad' : busy ? 'busy' : 'neutral',
+        action: ui.action('groups', '切换策略组', () => { choosingGroup = true }, { disabled: busy }) },
+      actions: [ui.action('load', '刷新', load, { disabled: busy })],
+      rows, selected: rows[snapshot.rows.findIndex(r => r.id === snapshot.selected)]?.id, action: snapshot.action, searchable: true,
+    }
+  })
 </script>
 
+{#if !$visible}
 <section class="stack">
   <div class="row wrap proxy-heading">
     <div><h2>策略组与节点</h2><p>选择一个策略组，查看或切换它使用的节点。</p></div>
@@ -157,3 +193,4 @@
     <p class="card empty">{query ? '没有匹配的策略组或节点' : '本机暂无策略组'}</p>
   {/if}
 </section>
+{/if}

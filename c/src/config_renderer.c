@@ -1,3 +1,4 @@
+#include "sb/node_dns.h"
 #include "sb/config_renderer.h"
 
 #include <arpa/inet.h>
@@ -390,6 +391,7 @@ sbj *sb_config_generate_outbound(const sb_proxy_node *node, sb_err *err) {
         sbj_set_str(outbound, "type", "direct");
         sbj_set(outbound, "tag", sbj_strn(node->tag, node->tag_len));
     }
+    if (sbj_has(outbound, "server")) copy_if_present(outbound, config, "domain_resolver");
     return outbound;
 }
 
@@ -454,6 +456,14 @@ static int render_managed(const sb_render_request *request, sbj *config, bool *h
                           sb_err *err) {
     sbj *outbounds = sb_config_generate_outbounds(request->nodes.items, request->nodes.len, err);
     if (!outbounds) return -1;
+    /* Only the complete config has a DNS namespace. Do not leak import
+     * metadata into the standalone outbound export endpoints. */
+    size_t index = 0;
+    for (size_t i = 0; i < request->nodes.len; ++i) {
+        const sb_proxy_node *node = &request->nodes.items[i];
+        if (node->enabled)
+            copy_if_present(sbj_arr_at(outbounds, index++), node->protocol_config, "_sb_node_dns");
+    }
     const bool has_auto = outbounds_have_tag(outbounds, "auto");
     *has_proxy = has_auto;
 
@@ -626,6 +636,7 @@ sbj *sb_config_renderer_render(const sb_config_renderer *renderer,
     /* These fields remain under server control even when scripting is enabled. */
     inject_clash_api(config, request);
     disable_clash_dashboard(config);
+    if (sb_node_dns_apply(config, err) != 0) goto fail;
     return config;
 
 fail:

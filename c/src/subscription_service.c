@@ -76,13 +76,15 @@ static int fetch_source(sb_subscription_service *service, const char *id, bool o
     rc = sb_store_apply_subscription_fetch(service->store, &sub, parsed.nodes.items,
                                            parsed.nodes.len, result, now, err);
     if (rc == 0) goto done;
-failed:
+failed: {
     /* The transport may include the URL (and its access token) in an error.
      * Persist only a bounded category; the explicit request gets its error. */
-    sb_store_record_subscription_failure(service->store, &sub,
-        body ? "Subscription refresh failed: incompatible response or storage conflict"
-             : "Subscription download failed; check source availability and credentials",
-        now, NULL);
+    const char *reason = body ? "Subscription refresh failed: incompatible response or storage conflict"
+                              : "Subscription download failed; check source availability and credentials";
+    if (body && err && sb_starts_with(err->msg, "Node DNS:"))
+        reason = "Node DNS: check the subscription resolver, direct bootstrap and domain policy. Previous nodes were kept";
+    sb_store_record_subscription_failure(service->store, &sub, reason, now, NULL);
+}
 done:
     free(body);
     sbj_free(usage);

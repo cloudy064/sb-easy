@@ -1,4 +1,5 @@
 #include "sb/agent_config.h"
+#include "sb/node_dns.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -98,8 +99,20 @@ static void rewrite_tag_references(sbj *value, const sbj *renames) {
         return;
     }
     if (sbj_is_object(value)) {
-        for (size_t i = 0; i < value->v.obj.len; ++i)
+        for (size_t i = 0; i < value->v.obj.len; ++i) {
+            const char *key = sbj_obj_key(value, i);
+            if (!strcmp(key, "domain_resolver") || !strcmp(key, "default_domain_resolver") ||
+                !strcmp(key, "server") || !strcmp(key, "_sb_node_dns")) continue;
+            if (!strcmp(key, "dns")) {
+                /* Resolver tags form a separate namespace. Only their
+                 * detours reference outbound tags. */
+                sbj *servers = sbj_get(sbj_obj_val(value, i), "servers"), *server;
+                SBJ_ARR_FOREACH(servers, j, server)
+                    rewrite_tag_references(sbj_get(server, "detour"), renames);
+                continue;
+            }
             rewrite_tag_references(value->v.obj.vals[i], renames);
+        }
     }
 }
 
@@ -153,8 +166,12 @@ static int transform_outbound(sbj **slot, const sb_agent_config_options *options
                     original_tag);
             goto out;
         }
+        sbj *updated = sbj_clone(replacement);
+        if (sbj_has(outbound, "domain_resolver") && !sbj_has(updated, "domain_resolver") &&
+            sbj_has(updated, "server") && sbj_equal(sbj_get(updated, "server"), sbj_get(outbound, "server")))
+            sbj_set(updated, "domain_resolver", sbj_clone(sbj_get(outbound, "domain_resolver")));
         sbj_free(outbound);
-        outbound = *slot = sbj_clone(replacement);
+        outbound = *slot = updated;
         ++*changes;
     }
 
@@ -174,6 +191,10 @@ static int transform_outbound(sbj **slot, const sb_agent_config_options *options
     if (server) {
         const sbj *current = sbj_get(outbound, "server");
         if (!current || !sbj_equal(current, server)) {
+            const sbj *ref = sbj_get(outbound, "domain_resolver");
+            const char *name = sbj_as_str(ref, sbj_get_str(ref, "server", ""));
+            if (sb_starts_with(name, "sb-node-dns-") && !sbj_has(replacement, "domain_resolver"))
+                sbj_del(outbound, "domain_resolver");
             sbj_set(outbound, "server", sbj_clone(server));
             ++*changes;
         }
@@ -215,7 +236,8 @@ out:
 char *sb_prepare_agent_config(const char *body, size_t len,
                               const sb_agent_config_options *options, sb_err *err) {
     const sbj *local_rules = options->local_route_rules;
-    if (!options->local_proxy_egress && json_empty(local_rules) && json_empty(options->selector_selections))
+    if (!options->local_proxy_egress && json_empty(local_rules) && json_empty(options->selector_selections) &&
+        !memmem(body, len, "\"dns\"", 5) && !memmem(body, len, "domain_resolver", 15))
         return sb_strndup(body, len);
     /* A NULL member is treated as the default empty array. */
     if (local_rules && !sbj_is_array(local_rules)) {
@@ -380,6 +402,7 @@ char *sb_prepare_agent_config(const char *body, size_t len,
         ++changes;
     }
 
+    if (sb_node_dns_apply_tracked(config, &changes, err) != 0) goto out;
     result = changes == 0 ? sb_strndup(body, len) : sbj_dump(config, 2);
 out:
     free(original_route_final);

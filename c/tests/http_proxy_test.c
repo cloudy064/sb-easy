@@ -983,6 +983,46 @@ TEST(clash_without_url) {
 
 /* ---- proxy nodes ------------------------------------------------------------ */
 
+TEST(node_probe_dns_diagnostics_are_optional_and_source_free) {
+    contract_ctx c;
+    sb_test_server t;
+    REQUIRE(contract_start(&c, &t, NULL) == 0);
+    sb_test_response r;
+    const char *cases[][2] = {{"empty", "empty_result"}, {"refused", "refused"},
+                              {"timeout", "timeout"}, {"missing", "missing_resolver"},
+                              {"connect", NULL}};
+    size_t count = sizeof cases / sizeof cases[0];
+    for (size_t i = 0; i < count; ++i) {
+        char *body = sb_asprintf("{\"tag\":\"%s\",\"node_type\":\"socks\",\"server\":\"%s.example.test\","
+                                 "\"server_port\":1080,\"protocol_config\":{}}", cases[i][0], cases[i][0]);
+        sb_test_request(&t, "POST", "/api/proxy/nodes", body, &r);
+        free(body);
+        REQUIRE(r.status == 200);
+        char *path = sb_asprintf("/api/proxy/nodes/%s/test-latency", jstr(r.json, "id"));
+        sb_test_response_free(&r);
+        sb_test_request(&t, "POST", path, NULL, &r);
+        free(path);
+        CHECK_EQ_INT(r.status, 200);
+        CHECK(jnull(r.json, "latency"));
+        if (cases[i][1]) CHECK_STR(jstr(r.json, "dns_error"), cases[i][1]);
+        else CHECK(!sbj_has(r.json, "dns_error"));
+        CHECK(!strstr(r.body, "stderr-private-marker") && !strstr(r.body, ".example.test"));
+        sb_test_response_free(&r);
+    }
+    sb_test_request(&t, "POST", "/api/proxy/nodes/test-all", NULL, &r);
+    CHECK_EQ_INT(r.status, 200);
+    CHECK_EQ_INT(jint(r.json, "tested"), count);
+    const sbj *errors = sbj_get(r.json, "dns_errors");
+    for (size_t i = 0; i < count; ++i) {
+        CHECK(jnull(sbj_get(r.json, "results"), cases[i][0]));
+        if (cases[i][1]) CHECK_STR(jstr(errors, cases[i][0]), cases[i][1]);
+        else CHECK(!sbj_has(errors, cases[i][0]));
+    }
+    CHECK(!strstr(r.body, "stderr-private-marker") && !strstr(r.body, ".example.test"));
+    sb_test_response_free(&r);
+    contract_stop(&c, &t);
+}
+
 TEST(proxy_node_validation) {
     contract_ctx c;
     sb_test_server t;

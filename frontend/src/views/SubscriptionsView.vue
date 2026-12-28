@@ -120,6 +120,7 @@
               <span class="result-label">{{ t('subs.skipped') }}</span>
             </div>
           </div>
+          <p v-if="fetchResult.node_dns_count" class="text-sm">{{ nodeDnsSummary(fetchResult.node_dns_count) }}</p>
           <div v-if="fetchResult.errors.length" class="result-errors">
             <div v-for="(e, i) in fetchResult.errors" :key="i" class="text-xs" style="color:var(--bad)">{{ e }}</div>
           </div>
@@ -254,11 +255,16 @@ function foundCount(r: FetchResult): number {
   return r.found ?? r.added + r.updated
 }
 
+function nodeDnsSummary(count: number) {
+  return locale.value === 'zh' ? `${count} 个节点带有专用 DNS` : `Nodes with dedicated DNS: ${count}`
+}
+
 function parseResult(raw: string) {
   try {
     const r = JSON.parse(raw)
     const total = r.total ?? r.found ?? r.added + r.updated
-    return `${r.added} ${t('subs.sum.added')} · ${r.updated} ${t('subs.sum.updated')} · ${total} ${t('subs.sum.found')} · ${r.skipped ?? 0} ${t('subs.skipped')}`
+    const dns = r.node_dns_count ? ` · ${nodeDnsSummary(r.node_dns_count)}` : ''
+    return `${r.added} ${t('subs.sum.added')} · ${r.updated} ${t('subs.sum.updated')} · ${total} ${t('subs.sum.found')} · ${r.skipped ?? 0} ${t('subs.skipped')}${dns}`
   } catch { return raw }
 }
 

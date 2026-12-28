@@ -135,6 +135,7 @@ export interface FetchResult {
   updated: number
   skipped: number
   found?: number
+  node_dns_count?: number
   errors: string[]
   usage?: SubscriptionUsage
 }

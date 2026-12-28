@@ -297,6 +297,7 @@ static int proxy_from_create_request(const sbj *body, sb_proxy_record *node, sb_
 /* proxy_from_update_request(): present, non-null fields replace the stored
  * ones; node_type and subscription ownership are not updatable. */
 static int proxy_from_update_request(const sbj *body, sb_proxy_record *node, sb_err *err) {
+    bool server_changed = false;
     const sbj *found = sbj_get(body, "tag");
     if (found && found->type != SBJ_NULL) {
         const char *tag = sb_json_required_string(body, "tag", err);
@@ -308,6 +309,7 @@ static int proxy_from_update_request(const sbj *body, sb_proxy_record *node, sb_
     if (found && found->type != SBJ_NULL) {
         const char *server = sb_json_required_string(body, "server", err);
         if (!server) return -1;
+        server_changed = !sbj_string_is(found, node->server);
         node->server_len = sbj_get(body, "server")->v.str.len;
         sb_str_setn(&node->server, server, node->server_len);
     }
@@ -318,9 +320,14 @@ static int proxy_from_update_request(const sbj *body, sb_proxy_record *node, sb_
     found = sbj_get(body, "protocol_config");
     if (found && found->type != SBJ_NULL) {
         if (!sbj_is_object(found)) return sb_fail(err, SB_ERR_VALIDATION, "protocol_config must be a JSON object");
+        sbj *metadata = sbj_take(node->protocol_config, "_sb_node_dns");
         sbj_free(node->protocol_config);
         node->protocol_config = sbj_clone(found);
+        if (metadata && !sbj_has(found, "_sb_node_dns") && !sbj_has(found, "domain_resolver"))
+            sbj_set(node->protocol_config, "_sb_node_dns", metadata);
+        else sbj_free(metadata);
     }
+    if (server_changed) sbj_del(node->protocol_config, "_sb_node_dns");
     found = sbj_get(body, "enabled");
     if (found && found->type != SBJ_NULL) {
         if (!sbj_is_bool(found)) return sb_fail(err, SB_ERR_VALIDATION, "enabled must be a boolean");
@@ -412,14 +419,15 @@ typedef struct {
     int rc;
     double latency;
     bool measured;
+    const char *dns_error;
     bool threaded;
     pthread_t thread;
 } latency_job;
 
 static void *latency_job_main(void *arg) {
     latency_job *job = arg;
-    job->rc = sb_node_probe(job->node, job->srv->opts.singbox_binary, &job->error,
-                            &job->latency, &job->measured);
+    job->rc = sb_node_probe_diagnostic(job->node, job->srv->opts.singbox_binary,
+                                       &job->latency, &job->measured, &job->dns_error, &job->error);
     return NULL;
 }
 
@@ -442,7 +450,7 @@ static int h_nodes_test_all(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
 
     enum { concurrency = 8 };
     latency_job jobs[concurrency];
-    sbj *results = sbj_object();
+    sbj *results = sbj_object(), *dns_errors = sbj_object();
     size_t tested = 0;
     int rc = 0;
     for (size_t offset = 0; offset < count && rc == 0; offset += concurrency) {
@@ -468,6 +476,8 @@ static int h_nodes_test_all(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
                                                err);
             if (rc != 0) continue;
             sbj_setn(results, nodes[i]->tag, nodes[i]->tag_len, job->measured ? sbj_float(job->latency) : sbj_null());
+            if (job->dns_error)
+                sbj_setn(dns_errors, nodes[i]->tag, nodes[i]->tag_len, sbj_str(job->dns_error));
             ++tested;
         }
     }
@@ -476,10 +486,15 @@ static int h_nodes_test_all(sb_http_req *req, sb_http_resp *resp, sb_err *err) {
         sbj_set(body, "tested", sbj_uint(tested));
         sbj_set(body, "results", results);
         results = NULL;
+        if (sbj_obj_len(dns_errors)) {
+            sbj_set(body, "dns_errors", dns_errors);
+            dns_errors = NULL;
+        }
         sbj_set(body, "tested_at", sbj_str_take(sb_http_utc_now()));
         sb_resp_json(resp, 200, body);
     }
     sbj_free(results);
+    sbj_free(dns_errors);
     free(nodes);
     sb_proxy_record_vec_free(&all);
     return rc;
@@ -493,13 +508,15 @@ static int h_node_test_latency(sb_http_req *req, sb_http_resp *resp, sb_err *err
     if (rc != 0) goto done;
     double latency = 0;
     bool measured = false;
-    rc = sb_node_probe(&node, srv->opts.singbox_binary, err, &latency, &measured);
+    const char *dns_error = NULL;
+    rc = sb_node_probe_diagnostic(&node, srv->opts.singbox_binary, &latency, &measured, &dns_error, err);
     if (rc != 0) goto done;
     rc = sb_store_update_proxy_latency(srv->store, &node, measured ? &latency : NULL, err);
     if (rc != 0) goto done;
     sbj *body = sbj_object();
     sbj_set_str(body, "node_id", node.id);
     sbj_set(body, "latency", measured ? sbj_float(latency) : sbj_null());
+    if (dns_error) sbj_set_str(body, "dns_error", dns_error);
     sbj_set(body, "tested_at", sbj_str_take(sb_http_utc_now()));
     sb_resp_json(resp, 200, body);
 done:

@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "sb/auth.h"
+#include "sb/proxy_parser.h"
 #include "sb/tailscale.h"
 #include "auth_security_internal.h"
 #include "sqlite_internal.h"
@@ -528,6 +529,7 @@ static sbj *subscription_fetch_summary(const sb_subscription_fetch_result *r, co
     sbj_set(v, "updated", sbj_uint(r->updated));
     sbj_set(v, "skipped", sbj_uint(r->skipped));
     sbj_set(v, count_key, sbj_uint(r->found));
+    if (r->node_dns_count) sbj_set(v, "node_dns_count", sbj_uint(r->node_dns_count));
     sbj_set(v, "errors", sbj_strings(&r->errors));
     return v;
 }
@@ -744,6 +746,8 @@ static int validate_proxy(const char *tag, size_t tag_len, const char *node_type
                        "Proxy tag, server, port, and object protocol_config are required");
     if (!supported_proxy_type(S(node_type), type_len))
         return sb_fail(err, SB_ERR_VALIDATION, "Unsupported proxy type: %s", S(node_type));
+    if (sbj_has(config, "_sb_node_dns"))
+        return sb_validate_node_dns(sbj_get(config, "_sb_node_dns"), err);
     return 0;
 }
 
@@ -3341,6 +3345,9 @@ int sb_store_apply_subscription_fetch(sb_store *s, const sb_subscription *expect
         result->added = upsert.added;
         result->updated = upsert.updated;
         result->found = count;
+        result->node_dns_count = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (sbj_has(nodes[i].protocol_config, "_sb_node_dns")) ++result->node_dns_count;
         sbj *metadata = subscription_fetch_summary(result, "total");
         sqlite3_stmt *st = sbq_prepare(h,
             "UPDATE subscriptions SET last_fetched_at = datetime(?1, 'unixepoch'), "

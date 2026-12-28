@@ -688,3 +688,182 @@ TEST(subscription_fetcher_encodes_full_paths_and_checks_full_url) {
     sb_buf_free(&url);
     sb_subscription_fetcher_free(f);
 }
+
+/* Node DNS fixtures use anonymous SOCKS entries and never access the network. */
+static const sbj *node_dns_server(const sb_parsed_node *node) {
+    return sbj_arr_at(at(node->protocol_config, "_sb_node_dns.servers"), 0);
+}
+
+TEST(node_dns_clash_scopes_by_label_and_prefers_more_specific_rules) {
+    const char *body =
+        "dns:\n"
+        "  nameserver-policy:\n"
+        "    '+.Nodes.Test.': 'tcp://resolver.example.test:8053'\n"
+        "    '+.east.nodes.test': ['tls://secure.example.test']\n"
+        "    '*.east.nodes.test': 'https://secure.example.test/dns-query'\n"
+        "    'a.east.nodes.test': 'udp://exact.example.test:5300'\n"
+        "    '.sub.example.test': 'tcp://child.example.test'\n"
+        "    unrelated.example.test: 'unsupported://ignored.example.test'\n"
+        "    'geosite:unused': 'udp://ignored.example.test'\n"
+        "  proxy-server-nameserver-policy:\n"
+        "    '+.nodes.test': 'tcp://inactive.example.test'\n"
+        "proxies:\n"
+        "  - {type: socks5, server: n.Nodes.Test., port: 1080}\n"
+        "  - {type: socks5, server: nodes.test, port: 1080}\n"
+        "  - {type: socks5, server: n.othernodes.test, port: 1080}\n"
+        "  - {type: socks5, server: 192.0.2.6, port: 1080}\n"
+        "  - {type: socks5, server: x.b.east.nodes.test, port: 1080}\n"
+        "  - {type: socks5, server: b.east.nodes.test, port: 1080}\n"
+        "  - {type: socks5, server: a.east.nodes.test, port: 1080}\n"
+        "  - {type: socks5, server: sub.example.test, port: 1080}\n"
+        "  - {type: socks5, server: deep.x.sub.example.test, port: 1080}\n";
+    sb_proxy_import imp;
+    sb_err err = {0};
+    REQUIRE(sb_parse_subscription_report(body, strlen(body), &imp, &err) == 0);
+    REQUIRE(imp.nodes.len == 9);
+    CHECK_EQ_INT(imp.skipped.len, 1);
+    const sb_parsed_node *nodes = imp.nodes.items;
+    CHECK_STR(at_str(node_dns_server(nodes), "type"), "tcp");
+    CHECK_STR(at_str(node_dns_server(nodes), "server"), "resolver.example.test");
+    CHECK_EQ_INT(sbj_get_int(node_dns_server(nodes), "server_port", 0), 8053);
+    CHECK(sbj_equal(node_dns_server(nodes), node_dns_server(nodes + 1)));
+    CHECK(!sbj_has(nodes[2].protocol_config, "_sb_node_dns"));
+    CHECK(!sbj_has(nodes[3].protocol_config, "_sb_node_dns"));
+    CHECK_STR(at_str(node_dns_server(nodes + 4), "type"), "tls");
+    CHECK_EQ_INT(sbj_get_int(node_dns_server(nodes + 4), "server_port", 0), 853);
+    CHECK_STR(at_str(node_dns_server(nodes + 5), "path"), "/dns-query");
+    CHECK_EQ_INT(sbj_get_int(node_dns_server(nodes + 5), "server_port", 0), 443);
+    CHECK_STR(at_str(node_dns_server(nodes + 6), "server"), "exact.example.test");
+    CHECK(!sbj_has(nodes[7].protocol_config, "_sb_node_dns"));
+    CHECK_STR(at_str(node_dns_server(nodes + 8), "server"), "child.example.test");
+    for (size_t i = 0; i < imp.nodes.len; ++i) {
+        const sbj *metadata = sbj_get(nodes[i].protocol_config, "_sb_node_dns");
+        if (metadata) CHECK_EQ_INT(sb_validate_node_dns(metadata, &err), 0);
+    }
+    sb_proxy_import_free(&imp);
+}
+
+TEST(node_dns_clash_proxy_resolver_policy_uses_only_this_subscription) {
+    const char *body =
+        "dns:\n"
+        "  nameserver-policy: {'+.nodes.test': 'udp://ignored.example.test'}\n"
+        "  proxy-server-nameserver: ['[2001:db8::53]', '[2001:db8::53]']\n"
+        "  proxy-server-nameserver-policy: {'+.east.nodes.test': 'tcp://chosen.example.test'}\n"
+        "proxies:\n"
+        "  - {type: socks, server: a.east.nodes.test, port: 1080}\n"
+        "  - {type: socks, server: b.nodes.test, port: 1080}\n"
+        "  - {type: socks, server: '2001:db8::4', port: 1080}\n";
+    sb_parsed_node_vec nodes = parse_body(body);
+    REQUIRE(nodes.len == 3);
+    CHECK_STR(at_str(node_dns_server(nodes.items), "server"), "chosen.example.test");
+    CHECK_STR(at_str(node_dns_server(nodes.items + 1), "server"), "2001:db8::53");
+    CHECK_STR(at_str(node_dns_server(nodes.items + 1), "type"), "udp");
+    CHECK(!node_dns_server(nodes.items + 2));
+    sb_parsed_node_vec_free(&nodes);
+    nodes = parse_body("proxies: [{type: socks, server: b.nodes.test, port: 1080}]");
+    REQUIRE(nodes.len == 1);
+    CHECK(!node_dns_server(nodes.items));
+    sb_parsed_node_vec_free(&nodes);
+}
+
+TEST(node_dns_clash_unsafe_or_ambiguous_endpoints_fail_closed) {
+    const char *bad[] = {
+        "'tcp://127.0.0.1:53'", "'tcp://[::1]:53'", "'tcp://[::ffff:127.0.0.1]'",
+        "'udp://169.254.169.254'", "'192.168.1.1'", "'100.64.0.1'", "'resolver.local.'",
+        "'tcp://invalid.example.test:0'", "'tcp://invalid.example.test:65536'",
+        "'https://invalid.example.test/nonstandard'", "'tls://invalid.example.test#other'",
+        "'tcp://invalid.example.test?other'", "'quic://invalid.example.test'",
+        "['tcp://a.example.test', 'tcp://b.example.test']"
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        char *body = sb_asprintf("dns:\n  nameserver-policy:\n    '+.nodes.test': %s\n"
+                                 "proxies: [{type: socks, server: a.nodes.test, port: 1080}]", bad[i]);
+        sb_proxy_import imp;
+        sb_err err = {0};
+        CHECK_EQ_INT(sb_parse_subscription_report(body, strlen(body), &imp, &err), -1);
+        CHECK_EQ_INT(imp.nodes.len, 0);
+        CHECK_EQ_INT(err.code, SB_ERR_VALIDATION);
+        CHECK_CONTAINS(err.msg, "Node DNS:");
+        CHECK(!strstr(err.msg, ".test") && !strstr(err.msg, "://"));
+        sb_proxy_import_free(&imp);
+        sb_parsed_node_vec nodes = parse_body(body);
+        CHECK_EQ_INT(nodes.len, 0);
+        sb_parsed_node_vec_free(&nodes);
+        free(body);
+    }
+}
+
+TEST(node_dns_json_copies_only_referenced_servers_in_dependency_order) {
+    const char *body =
+        "{\"dns\":{\"servers\":["
+        "{\"tag\":\"unused\",\"type\":\"fakeip\"},"
+        "{\"tag\":\"bootstrap\",\"type\":\"https\",\"server\":\"192.0.2.53\","
+        "\"tls\":{\"enabled\":true,\"server_name\":\"bootstrap.example.test\"}},"
+        "{\"tag\":\"dedicated\",\"type\":\"tcp\",\"server\":\"resolver.example.test\","
+        "\"server_port\":8053,\"domain_resolver\":\"bootstrap\"}]},"
+        "\"outbounds\":[{\"type\":\"socks\",\"server\":\"a.example.test\",\"server_port\":1080,"
+        "\"domain_resolver\":{\"server\":\"dedicated\",\"strategy\":\"prefer_ipv4\",\"disable_cache\":true}},"
+        "{\"type\":\"http\",\"server\":\"b.example.test\",\"server_port\":8080,"
+        "\"domain_resolver\":\"bootstrap\"},"
+        "{\"type\":\"http\",\"server\":\"c.example.test\",\"server_port\":8080,"
+        "\"_sb_node_dns\":{\"resolver\":\"untrusted\"}}]}";
+    sb_proxy_import imp;
+    sb_err err = {0};
+    REQUIRE(sb_parse_subscription_report(body, strlen(body), &imp, &err) == 0);
+    REQUIRE(imp.nodes.len == 3);
+    sbj *meta = sbj_get(imp.nodes.items[0].protocol_config, "_sb_node_dns");
+    CHECK_EQ_INT(sb_validate_node_dns(meta, &err), 0);
+    CHECK_STR(at_str(meta, "resolver.strategy"), "prefer_ipv4");
+    CHECK(sbj_as_bool(at(meta, "resolver.disable_cache"), false));
+    sbj *servers = sbj_get(meta, "servers");
+    REQUIRE(sbj_arr_len(servers) == 2);
+    CHECK_STR(at_str(sbj_arr_at(servers, 0), "tag"), "dedicated");
+    CHECK_STR(at_str(sbj_arr_at(servers, 1), "tag"), "bootstrap");
+    CHECK_STR(at_str(imp.nodes.items[1].protocol_config, "_sb_node_dns.resolver"), "bootstrap");
+    CHECK(!sbj_has(imp.nodes.items[2].protocol_config, "_sb_node_dns"));
+    sbj *root = sbj_parse_cstr(body);
+    sb_proxy_import manual;
+    REQUIRE(sb_parse_outbound_config(root, &manual, &err) == 0);
+    sbj_free(root);
+    REQUIRE(manual.nodes.len == 3);
+    CHECK(sbj_equal(meta, sbj_get(manual.nodes.items[0].protocol_config, "_sb_node_dns")));
+    sb_proxy_import_free(&manual);
+    sbj_arr_push(servers, sbj_arr_take(servers, 0));
+    CHECK_EQ_INT(sb_validate_node_dns(meta, &err), -1);
+    sb_proxy_import_free(&imp);
+}
+
+TEST(node_dns_json_invalid_references_abort_the_refresh_without_leaking_source) {
+    const char *bad[] = {
+        "[]",
+        "[{\"tag\":\"r\",\"type\":\"udp\",\"server\":\"192.0.2.53\",\"domain_resolver\":\"missing\"}]",
+        "[{\"tag\":\"r\",\"type\":\"tcp\",\"server\":\"a.example.test\",\"domain_resolver\":\"s\"},"
+        "{\"tag\":\"s\",\"type\":\"tcp\",\"server\":\"b.example.test\",\"domain_resolver\":\"r\"}]",
+        "[{\"tag\":\"r\",\"type\":\"udp\",\"server\":\"192.0.2.53\"},"
+        "{\"tag\":\"r\",\"type\":\"udp\",\"server\":\"192.0.2.54\"}]",
+        "[{\"tag\":\"r\",\"type\":\"udp\",\"server\":\"192.0.2.53\",\"detour\":\"selector\"}]",
+        "[{\"tag\":\"r\",\"type\":\"https\",\"server\":\"a.example.test\",\"tls\":{\"insecure\":true}}]",
+        "[{\"tag\":\"r\",\"type\":\"tls\",\"server\":\"a.example.test\",\"tls\":{\"key_path\":\"bad\"}}]",
+        "[{\"tag\":\"r\",\"type\":\"fakeip\"}]",
+        "[{\"tag\":\"r\",\"type\":\"udp\",\"server\":\"a.example.test\\u0000extra\"}]"
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        char *body = sb_asprintf("{\"dns\":{\"servers\":%s},\"outbounds\":["
+            "{\"type\":\"socks\",\"server\":\"good.example.test\",\"server_port\":1080},"
+            "{\"type\":\"socks\",\"server\":\"bad.example.test\",\"server_port\":1080,\"domain_resolver\":\"r\"}]}", bad[i]);
+        sb_proxy_import imp;
+        sb_err err = {0};
+        CHECK_EQ_INT(sb_parse_subscription_report(body, strlen(body), &imp, &err), -1);
+        CHECK_EQ_INT(imp.nodes.len, 0);
+        CHECK_EQ_INT(err.code, SB_ERR_VALIDATION);
+        CHECK(!strstr(err.msg, "example.test"));
+        if (i == 2) CHECK_CONTAINS(err.msg, "cycle");
+        sb_proxy_import_free(&imp);
+        sbj *config = sbj_parse_cstr(body);
+        CHECK_EQ_INT(sb_parse_outbound_config(config, &imp, NULL), -1);
+        CHECK_EQ_INT(imp.nodes.len, 0);
+        sb_proxy_import_free(&imp);
+        sbj_free(config);
+        free(body);
+    }
+}

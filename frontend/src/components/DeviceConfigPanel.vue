@@ -9,6 +9,12 @@
     <p v-if="state" class="text-xs text-muted">{{ zh ? '基础版本' : 'Base version' }}: {{ state.base_version }} · {{ zh ? '设备版本' : 'Device version' }}: {{ state.patch_version }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="state">
+      <p v-if="state.node_dns_warning" role="alert">
+        {{ zh ? (state.node_dns_overridden_count
+          ? `设备的节点列表覆盖了 ${state.node_dns_overridden_count} 个节点的 DNS 设置。请对照基础配置，核对 outbounds 的 domain_resolver 和 dns.servers。现有设置已保留。`
+          : '节点 DNS 引用缺失、重名或存在循环。请核对 dns.servers 和节点解析器，确保引导 DNS 可独立直连。')
+          : state.node_dns_warning }}
+      </p>
       <ConfigHistory :host-id="hostId" :disabled="busy || !!latest || dirty" @restored="refresh" />
       <label>{{ zh ? '设备 patch' : 'Device patch' }}<textarea v-model="draft" spellcheck="false" rows="12" :disabled="busy" /></label>
       <p class="text-xs text-muted">{{ zh ? 'null 删除字段；从 patch 移除字段恢复继承。数组整体替换，可增删列表项；覆盖后的列表不再合并默认列表。' : 'null deletes a field; removing it from the patch restores inheritance. Arrays replace the entire list, including additions and removals.' }}</p>
@@ -39,6 +45,8 @@ import { useI18n } from '../composables/i18n'
 
 interface ConfigState {
   etag?: string
+  node_dns_warning?: string
+  node_dns_overridden_count?: number
   base_version: number
   patch_version: number
   base: Record<string, unknown>

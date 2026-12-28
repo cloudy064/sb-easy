@@ -53,6 +53,16 @@ int sb_parse_subscription_body_ex(const char *body, size_t len, sb_parsed_node_v
 int sb_parse_subscription_report(const char *body, size_t len, sb_proxy_import *out,
                                  sb_err *err);
 
+/* Import only an outbound's explicit resolver and its direct dependencies
+ * from the same document. Inputs are borrowed. On success (0), a binding
+ * is stored in protocol_config._sb_node_dns if present. A missing reference,
+ * cycle or unsupported server returns -1 with a source-free diagnostic. */
+int sb_parse_node_dns_json(const sbj *root, const sbj *entry, sbj *protocol_config, sb_err *err);
+
+/* Revalidate borrowed _sb_node_dns metadata from a cache or preferences.
+ * Returns 0 if it is a closed, bounded set of safe DNS references, else -1. */
+int sb_validate_node_dns(const sbj *metadata, sb_err *err);
+
 /* Parse proxy outbounds from a complete sing-box config or a bare outbounds
  * array. Selector/urltest and built-in outbounds are ignored. Returns 0, or -1
  * with err set (nlohmann type_error messages for mistyped "type"/"tag"). *out

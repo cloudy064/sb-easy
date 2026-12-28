@@ -2,6 +2,7 @@
 #include "http_test_support.h"
 #include "sb/subscription_service.h"
 #include "sb/proxy_parser.h"
+#include "sb/config_renderer.h"
 #include <stdatomic.h>
 
 static char *source_response(const sb_fixture_request *request, void *user) {
@@ -168,4 +169,77 @@ TEST(background_worker_refreshes_without_a_manual_http_request) {
     sb_http_server_free(server); sb_http_server_options_free(&options);
     free(id); free(url); sb_subscription_free(&source); sb_fixture_stop(&fixture);
     sb_store_free(store); sb_test_env_free(&env);
+}
+
+static char *dns_response(const sb_fixture_request *request, void *user) {
+    atomic_int *mode = user;
+    const char *dns = atomic_load(mode) == 2 ? "tcp://127.0.0.1:53" :
+                      atomic_load(mode) == 1 ? "tcp://resolver2.example.test:8053" :
+                                               "tcp://resolver.example.test:8053";
+    char *yaml = sb_asprintf(
+        "dns:\n  nameserver-policy:\n    '+.nodes.example.test': '%s'\n"
+        "proxies:\n"
+        " - {type: socks5, name: One, server: a.nodes.example.test, port: 1080}\n"
+        " - {type: socks5, name: Two, server: b.nodes.example.test, port: 1080}\n"
+        " - {type: http, name: Plain, server: plain.example.test, port: 1080}\n", dns);
+    char *response = sb_fixture_response(200, "application/yaml", yaml);
+    free(yaml);
+    return response;
+}
+
+TEST(node_dns_refresh_renders_only_matching_nodes_and_rolls_back_on_failure) {
+    sb_test_env env; sb_test_env_init(&env);
+    sb_err err = {0};
+    sb_store *store = sb_store_open(env.db_path, sb_test_migrations_dir(), &err);
+    REQUIRE(store);
+    atomic_int mode = 0;
+    sb_fixture fixture;
+    REQUIRE(sb_fixture_start(&fixture, dns_response, &mode) == 0);
+    char *url = sb_asprintf("http://127.0.0.1:%u/nodes", fixture.port);
+    sb_subscription sub; sb_subscription_init(&sub);
+    REQUIRE(make_source(store, "Test DNS", url, &sub) == 0);
+    sb_subscription_fetcher *fetcher = sb_subscription_fetcher_new(NULL, &err);
+    sb_subscription_service *service = sb_subscription_service_new(store, fetcher);
+    sb_subscription_fetch_result result; sb_subscription_fetch_result_init(&result);
+    sb_config_renderer renderer;
+    REQUIRE(sb_config_renderer_init(&renderer, NULL, &err) == 0);
+    char *previous_id = NULL, *previous_tag = NULL;
+    for (int pass = 0; pass < 3; ++pass) {
+        atomic_store(&mode, pass);
+        int rc = sb_subscription_service_fetch(service, sub.id, &result, &err);
+        CHECK_EQ_INT(rc, pass == 2 ? -1 : 0);
+        if (pass != 2) CHECK_EQ_INT(result.node_dns_count, 2);
+        else CHECK_CONTAINS(err.msg, "Node DNS:");
+        sb_render_request request; sb_render_request_init(&request);
+        REQUIRE(sb_store_render_request_for_host(store, "self", &request, &err) == 0);
+        REQUIRE(request.nodes.len == 3);
+        if (previous_id) CHECK_STR(request.nodes.items[1].id, previous_id);
+        else previous_id = sb_strdup(request.nodes.items[1].id);
+        sbj_set_str(sbj_get_or_object(request.host_context, "capabilities"), "platform", "android");
+        sbj *config = sb_config_renderer_render(&renderer, &request, &err);
+        REQUIRE(config);
+        const sbj *servers = sbj_get(sbj_get(config, "dns"), "servers");
+        const sbj *outbounds = sbj_get(config, "outbounds");
+        CHECK_EQ_INT(sbj_arr_len(servers), sbj_arr_len(sbj_get(sbj_get(request.profile, "dns"), "servers")) + 1);
+        const sbj *added = sbj_arr_at(servers, sbj_arr_len(servers) - 1);
+        CHECK_STR(sbj_get_str(added, "server", NULL), pass ? "resolver2.example.test" : "resolver.example.test");
+        CHECK_EQ_INT(sbj_get_int(added, "server_port", 0), 8053);
+        const sbj *fallback = sbj_get(sbj_get(request.profile, "route"), "default_domain_resolver");
+        CHECK(sbj_equal(fallback, sbj_get(added, "domain_resolver")));
+        CHECK(sbj_equal(fallback, sbj_get(sbj_get(config, "route"), "default_domain_resolver")));
+        const char *tag = sbj_get_str(added, "tag", "");
+        CHECK(!sbj_has(sbj_arr_at(outbounds, 0), "domain_resolver"));
+        for (size_t i = 1; i < 3; ++i) {
+            const sbj *out = sbj_arr_at(outbounds, i);
+            CHECK_STR(sbj_get_str(out, "domain_resolver", NULL), tag);
+            CHECK(!sbj_has(out, "_sb_node_dns"));
+        }
+        if (previous_tag) CHECK((strcmp(previous_tag, tag) == 0) == (pass == 2));
+        sb_str_set(&previous_tag, tag);
+        sbj_free(config); sb_render_request_free(&request);
+    }
+    free(previous_id); free(previous_tag);
+    sb_subscription_fetch_result_free(&result); sb_subscription_free(&sub);
+    sb_subscription_service_free(service); sb_subscription_fetcher_free(fetcher);
+    sb_fixture_stop(&fixture); free(url); sb_store_free(store); sb_test_env_free(&env);
 }

@@ -82,66 +82,66 @@
   },
   "previews": {
     "android": {
-      "version": "1.8.0",
-      "version_code": 36,
+      "version": "1.8.1",
+      "version_code": 37,
       "nsh_packages": true,
-      "tag": "v1.5.0-preview.1",
-      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1",
-      "commit": "6b35a9e2ca6e6ab7ec392e2ecc2aa8a4e5410d7b",
-      "verified_at": "2026-12-26",
-      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-v1.5.0-preview.1-source.tar.gz",
-      "source_sha256": "729e9572910655521f83754ad1d359b4fa71fc49d558d39a030b18ab24a439a4",
-      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/SHA256SUMS.txt",
-      "checksums_sha256": "d6aa03d1c138d499f5db6877141022948c37f6cb829337804e147de305ffde9c",
+      "tag": "android-v1.8.1-preview.1",
+      "release_url": "https://github.com/cloudy064/sb-easy/releases/tag/android-v1.8.1-preview.1",
+      "commit": "6b69e86ca63f1a6bc4e8adf470ebb44948c0898f",
+      "verified_at": "2026-12-28",
+      "source_url": "https://github.com/cloudy064/sb-easy/releases/download/android-v1.8.1-preview.1/sb-easy-android-v1.8.1-preview.1-source.tar.gz",
+      "source_sha256": "af4f6d934051c52855f46ce94e89c93cac729d144ee465e52d6558f7c670e01d",
+      "checksums_url": "https://github.com/cloudy064/sb-easy/releases/download/android-v1.8.1-preview.1/SHA256SUMS.txt",
+      "checksums_sha256": "a283c648685cde071dcbaa5cb6f5818fac5da6c79ddfb4c5744068e63a09108a",
       "core_version": "1.14.3",
       "artifacts": [
         {
-          "name": "sb-easy-android-v1.8.0-arm64-v8a.apk",
+          "name": "sb-easy-android-v1.8.1-arm64-v8a.apk",
           "format": "apk",
           "architecture": "arm64-v8a",
-          "size": 60976489,
-          "sha256": "eabd4d9e75e4939093802846db981cf74326e078b31279aa6cc863a31cc344ec",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-arm64-v8a.apk"
+          "size": 60988805,
+          "sha256": "4c4f87606a83675f1b691181a6eb4977426c542b476c2b86bb46a6d9396490a5",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/android-v1.8.1-preview.1/sb-easy-android-v1.8.1-arm64-v8a.apk"
         },
         {
-          "name": "sb-easy-android-v1.8.0-armeabi-v7a.apk",
+          "name": "sb-easy-android-v1.8.1-armeabi-v7a.apk",
           "format": "apk",
           "architecture": "armeabi-v7a",
-          "size": 58786371,
-          "sha256": "da735b842148040cb7f64aa9ae57d26984440b4f00a001662d2d38976ce8e81c",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-armeabi-v7a.apk"
+          "size": 58798683,
+          "sha256": "8d2041a12787c945359083f2a9f26f93dba6d9152002b7bd8fc81ec0bea8898c",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/android-v1.8.1-preview.1/sb-easy-android-v1.8.1-armeabi-v7a.apk"
         },
         {
-          "name": "sb-easy-android-v1.8.0-universal.apk",
+          "name": "sb-easy-android-v1.8.1-universal.apk",
           "format": "apk",
           "architecture": "universal",
-          "size": 163410250,
-          "sha256": "ca9a55fcbd8bfde64c6743c2b1fbc8b206641b89a0caf3634d6ed927bb1b1cd7",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-universal.apk"
+          "size": 163422566,
+          "sha256": "e486e52587fb5a65389f6a3d098d551c1c13abaf3e9dfacc98e7a11f64491204",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/android-v1.8.1-preview.1/sb-easy-android-v1.8.1-universal.apk"
         },
         {
-          "name": "sb-easy-android-v1.8.0-x86.apk",
+          "name": "sb-easy-android-v1.8.1-x86.apk",
           "format": "apk",
           "architecture": "x86",
-          "size": 40501516,
-          "sha256": "9257ff922e0d87cddf1d2feaf87e5fe1ec83c8b01809ba153c78e51036337c41",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-x86.apk"
+          "size": 40514768,
+          "sha256": "a41153294897f96d900a636c20166ac9cd1091da455bb74b16af460b11b1a6ac",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/android-v1.8.1-preview.1/sb-easy-android-v1.8.1-x86.apk"
         },
         {
-          "name": "sb-easy-android-v1.8.0-x86_64.apk",
+          "name": "sb-easy-android-v1.8.1-x86_64.apk",
           "format": "apk",
           "architecture": "x86_64",
-          "size": 64492320,
-          "sha256": "cfd672aa6a4d75c1222acf35296be99c49b7267a5aa5ebb3a1a15f9aa8d2a8fc",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-x86_64.apk"
+          "size": 64504636,
+          "sha256": "3faea982b94fd62a3de7d4134f55116f851732f63eaf52c74551039f784cc1dc",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/android-v1.8.1-preview.1/sb-easy-android-v1.8.1-x86_64.apk"
         },
         {
-          "name": "sb-easy-android-v1.8.0-legacy-universal.apk",
+          "name": "sb-easy-android-v1.8.1-legacy-universal.apk",
           "format": "apk",
           "architecture": "legacy-universal",
-          "size": 124971277,
-          "sha256": "0f699727592e3db04a1f03d8f795cc179cd235fc81cffb529b94a1940b3ff5a1",
-          "url": "https://github.com/cloudy064/sb-easy/releases/download/v1.5.0-preview.1/sb-easy-android-v1.8.0-legacy-universal.apk"
+          "size": 124984529,
+          "sha256": "4b468b746c850d979bb0f398afacf578cfd1e42b55dbcdd2da708c257c55e658",
+          "url": "https://github.com/cloudy064/sb-easy/releases/download/android-v1.8.1-preview.1/sb-easy-android-v1.8.1-legacy-universal.apk"
         }
       ],
       "channel": "test-signed"

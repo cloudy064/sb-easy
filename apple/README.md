@@ -6,11 +6,11 @@ uses the same sing-box revision as the other clients, from
 [`config/runtime-versions.json`](../config/runtime-versions.json). It does not
 launch an external process or expose a local HTTP/Clash control listener.
 
-The current development version is **0.3.0 (build 3)**, read from
-[`config/client-releases.json`](../config/client-releases.json). The [1.6.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.6.0-preview.1)
+The current development version is **0.3.1 (build 4)**, read from
+[`config/client-releases.json`](../config/client-releases.json). The [1.6.1 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.6.1-preview.1)
 includes unsigned app archives for developers. The manual installer list
 excludes these builds until device acceptance and distribution signing are complete.
-Use [Apple-SHA256SUMS.txt](https://github.com/cloudy064/sb-easy/releases/download/v1.6.0-preview.1/Apple-SHA256SUMS.txt)
+Use [Apple-SHA256SUMS.txt](https://github.com/cloudy064/sb-easy/releases/download/v1.6.1-preview.1/Apple-SHA256SUMS.txt)
 to check the three app archives, libbox source and build metadata. The original
 release checksums cover the dependency and license archives.
 

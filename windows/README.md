@@ -133,10 +133,10 @@ The destination keeps its existing settings. See the
 
 The application version comes from `development.windows.version` in
 [`config/client-releases.json`](../config/client-releases.json). The source builds
-**0.13.0** with sing-box **1.14.3**. Unsigned development binaries report
-`0.13.0-dev`. The local page uses the version reported by its service.
+**0.13.1** with sing-box **1.14.3**. Unsigned development binaries report
+`0.13.1-dev`. The local page uses the version reported by its service.
 
-The [Windows 0.13.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.6.0-preview.1)
+The [Windows 0.13.1 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.6.1-preview.1)
 provides unsigned MSI and portable ZIP packages. Exit the tray before upgrading
 an existing MSI installation. The upgrade restarts the service and can briefly
 interrupt active connections.
@@ -219,7 +219,7 @@ From PowerShell with Visual Studio C tools, Python 3.10+, OpenSSL and Node.js:
 ```
 
 WiX 5.0.2 and its `WixToolset.UI.wixext/5.0.2` extension are required to package
-the service installer. The result is `build/sb-easy-0.13.0-windows-x64.msi`, plus
+the service installer. The result is `build/sb-easy-0.13.1-windows-x64.msi`, plus
 a portable ZIP. `windows/ui` is now browser UI source, also shared by optional
 plugin bundles; it is not a WebView2 desktop client. The native HTTP tests cover
 authorization, foreign-origin rejection, file boundaries and RPC transport.

@@ -7,7 +7,8 @@
 共享基础配置继续使用 `config_profiles` 中的 `default`，不再创建另一份默认配置副本。服务端结合设备能力、管理连接参数和该设备获准使用的节点生成 `base`。`device_config_sync` 保存设备的 `patch`、`agent_settings`、版本和迁移标记。
 
 ```text
-config = MergePatch(base, patch)
+合并结果 = MergePatch(base, patch)
+config = 补齐继承节点所需的专用 DNS(合并结果, base, patch)
 runtime = 平台适配(config, agent_settings)
 ```
 
@@ -35,7 +36,13 @@ Windows 的自动连接、重连、轮询与遥测开关等持久管理设置也
 
 上述数组规则也适用于服务端生成的 Tailscale endpoints、outbounds 和路由规则：覆盖这些数组后，相关网络设置也会固定在设备 patch 中；移除覆盖后才会重新跟随服务端生成结果。
 
-当设备的 `outbounds` 覆盖了基础配置中同名同地址节点的解析器时，配置状态可包含 `node_dns_warning` 和 `node_dns_overridden_count`。查看状态不会改写设备补丁。保存改动时会检查合并后节点的 DNS 引用，缺失、重名或循环依赖将阻止提交。迁移前请同时核对 `outbounds` 和 `dns.servers`，详见[节点专用 DNS](node-dns.md)。
+### 旧设备继承节点时的专用 DNS
+
+有些旧设备在 `patch` 里保存了整份 `dns.servers`，节点仍从 `base.outbounds` 继承。订阅刷新后，新节点可能引用一个旧列表里没有的专用 DNS。服务器会在合并后为 `config` 追加这些节点实际需要的、由中心生成的 DNS 及其直接依赖。生成标签格式为 `sb-node-dns-<16 位小写十六进制数>-<序号>`。如果依赖链末端使用基础配置的默认解析器，服务器会确认设备的默认解析器能独立直连，再把链末端指向它。
+
+补齐操作保留设备原有的 DNS 顺序和同名定义，保留 `base`、`patch` 和 `patch_version`。客户端应使用响应的 `config` 运行，发送设置时沿用原始 `patch`。空列表、删除 DNS 列表、明确覆盖 `outbounds` 和普通手写标签都不会触发自动补齐。保存改动时校验最终 `config`，节点的 DNS 引用缺失、重名或存在循环依赖将阻止提交。旧设备仍可读取已有补丁并查看 `node_dns_warning`。
+
+首次迁移旧 Profile 时，若它与共享默认配置使用不同的引导 DNS，同一专用 DNS 也可能生成不同标签。为了保留完整旧配置，版本迁移会把有差异的 `outbounds` 和 `dns.servers` 两组数组一起存入补丁。这类设备会继续使用迁移时的节点。需要重新跟随订阅时，请先核对两组数组的差异和设备的特殊设置，再取消相应覆盖。如果补丁中的同名同地址节点丢失解析器，配置状态会提供 `node_dns_overridden_count` 和警告。详见[节点专用 DNS](node-dns.md)。
 
 ## 版本与冲突
 

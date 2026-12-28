@@ -2,6 +2,8 @@
 #include "http_test_support.h"
 #include "sb/config_etag.h"
 #include "sb/config_sync.h"
+#include "sb/node_dns.h"
+#include "sb/proxy_parser.h"
 #include "sb/tailscale.h"
 
 TEST(merge_patch_add_delete_arrays_and_inheritance) {
@@ -472,4 +474,193 @@ TEST(node_dns_patch_preview_and_invalid_change_rollback) {
     CHECK(sbj_equal(sbj_get(state, "config"), merged));
     sbj_free(merged); sbj_free(state); sbj_free(old); sbj_free(empty); sbj_free(broken); sbj_free(base);
     sb_test_server_stop(&t);
+}
+
+static int import_dns_nodes(sb_store *store, bool with_policy, sb_err *err) {
+    const char *yaml =
+        "dns:\n  nameserver-policy:\n    '+.nodes.example.test': tcp://resolver.example.test:8053\n"
+        "proxies:\n"
+        " - {type: socks5, name: One, server: a.nodes.example.test, port: 1080}\n"
+        " - {type: socks5, name: Two, server: b.nodes.example.test, port: 1080}\n"
+        " - {type: http, name: Plain, server: plain.example.test, port: 8080}\n";
+    if (!with_policy) yaml = strstr(yaml, "proxies:");
+    sb_proxy_import parsed;
+    if (sb_parse_subscription_report(yaml, strlen(yaml), &parsed, err)) return -1;
+    sb_proxy_upsert_result result;
+    sb_proxy_upsert_result_init(&result);
+    int rc = sb_store_upsert_proxy_nodes(store, parsed.nodes.items, parsed.nodes.len, NULL, &result, err);
+    sb_proxy_upsert_result_free(&result);
+    sb_proxy_import_free(&parsed);
+    return rc;
+}
+
+static const sbj *dns_list(const sbj *config) {
+    return sbj_get(sbj_get(config, "dns"), "servers");
+}
+
+TEST(legacy_android_dns_patch_inherits_new_node_resolvers_without_rewriting_patch) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    sb_err err = {0}; sb_test_response r = {0};
+    sb_host host, phone; sb_host_init(&host); sb_host_init(&phone);
+    sb_str_set(&host.name, "Phone"); host.name_len = strlen(host.name);
+    sb_str_set(&host.profile_id, "android-client"); host.profile_id_len = strlen(host.profile_id);
+    sbj_set_str(host.capabilities, "platform", "android");
+    REQUIRE(sb_store_create_host(t.store, &host, &phone, &err) == 0);
+    REQUIRE(import_dns_nodes(t.store, false, &err) == 0);
+    const char *path = "/api/agent/config-state";
+    sb_test_request_ex(&t, "GET", path, NULL, phone.agent_token, NULL, &r);
+    REQUIRE(r.status == 200);
+    sbj *patch = sbj_clone(sbj_get(r.json, "patch"));
+    REQUIRE(sbj_arr_len(dns_list(patch)) > 0 && !sbj_has(patch, "outbounds"));
+    int64_t revision = sbj_get_int(r.json, "patch_version", -1);
+    char *etag = sb_strdup(r.etag);
+    sb_test_response_free(&r);
+
+    REQUIRE(import_dns_nodes(t.store, true, &err) == 0);
+    sb_test_request_ex(&t, "GET", path, NULL, phone.agent_token, NULL, &r);
+    REQUIRE(r.status == 200);
+    CHECK(!sb_streq(etag, r.etag)); free(etag);
+    CHECK(!sbj_has(r.json, "node_dns_warning"));
+    CHECK(sbj_equal(patch, sbj_get(r.json, "patch")));
+    CHECK_EQ_INT(sbj_get_int(r.json, "patch_version", -1), revision);
+    const sbj *base = sbj_get(r.json, "base");
+    sbj *config = sbj_clone(sbj_get(r.json, "config"));
+    sbj *raw = sb_config_merge_patch(base, patch);
+    CHECK(sbj_equal(dns_list(raw), dns_list(patch)));
+    CHECK(sb_node_dns_validate_config(raw, &err) != 0);
+    CHECK(sb_node_dns_validate_config(config, &err) == 0);
+    CHECK(sbj_equal(sbj_get(config, "outbounds"), sbj_get(base, "outbounds")));
+    size_t n = sbj_arr_len(dns_list(patch));
+    REQUIRE(sbj_arr_len(dns_list(config)) == n + 1);
+    const sbj *added = sbj_arr_at(dns_list(config), n);
+    CHECK_STR(sbj_get_str(added, "server", ""), "resolver.example.test");
+    const sbj *fallback = sbj_get(sbj_get(raw, "route"), "default_domain_resolver");
+    CHECK(!sbj_equal(fallback, sbj_get(sbj_get(base, "route"), "default_domain_resolver")));
+    CHECK(sbj_equal(sbj_get(added, "domain_resolver"), fallback));
+    sbj_arr_push(sbj_get(sbj_get(raw, "dns"), "servers"), sbj_clone(added));
+    CHECK(sbj_equal(raw, config)); sbj_free(raw);
+
+    /* The phone can still upload preferences with the original patch.
+     * Re-reading the state or downloading legacy config must agree. */
+    sbj *write = request_body(r.json, "{}");
+    sbj_set(write, "patch", sbj_clone(patch));
+    sbj_set(sbj_get(write, "agent_settings"), "android_selectors", sbj_object());
+    char *body = sbj_dump(write, -1); sbj_free(write); sb_test_response_free(&r);
+    sb_test_request_ex(&t, "PUT", path, body, phone.agent_token, NULL, &r);
+    free(body); REQUIRE(r.status == 200);
+    CHECK(sbj_equal(config, sbj_get(r.json, "config")));
+    CHECK(sbj_equal(patch, sbj_get(r.json, "patch")));
+    etag = sb_strdup(r.etag); sb_test_response_free(&r);
+    sb_test_request_ex(&t, "GET", path, NULL, phone.agent_token, NULL, &r);
+    REQUIRE(r.status == 200); CHECK_STR(etag, r.etag); free(etag);
+    CHECK(sbj_equal(patch, sbj_get(r.json, "patch")));
+    CHECK(sbj_equal(config, sbj_get(r.json, "config"))); sb_test_response_free(&r);
+    sb_test_request_ex(&t, "GET", "/api/agent/config", NULL, phone.agent_token, NULL, &r);
+    REQUIRE(r.status == 200); CHECK(sbj_equal(config, r.json)); sb_test_response_free(&r);
+    sbj_free(config); sbj_free(patch); sb_host_free(&phone);
+
+    /* A new device migrating after the refresh has two complete profiles.
+     * Distinct bootstrap tags result in a lossless whole-array override. */
+    sb_str_set(&host.name, "Other phone"); host.name_len = strlen(host.name);
+    sb_host_init(&phone);
+    REQUIRE(sb_store_create_host(t.store, &host, &phone, &err) == 0);
+    sb_test_request_ex(&t, "GET", path, NULL, phone.agent_token, NULL, &r);
+    REQUIRE(r.status == 200);
+    CHECK(sbj_has(sbj_get(r.json, "patch"), "outbounds"));
+    CHECK(sbj_equal(dns_list(sbj_get(r.json, "patch")), dns_list(sbj_get(r.json, "config"))));
+    CHECK(!sbj_has(r.json, "node_dns_warning"));
+    sb_test_response_free(&r); sb_host_free(&host); sb_host_free(&phone); sb_test_server_stop(&t);
+}
+
+TEST(node_dns_patch_restores_only_reachable_chains_and_keeps_explicit_choices) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    sb_database *db = sb_store_database(t.store);
+    sb_err err = {0};
+    int64_t version = sb_config_sync_source_version(db, &err);
+    sbj *base = sbj_parse_cstr(
+        "{\"route\":{\"default_domain_resolver\":\"base\"},\"dns\":{\"servers\":["
+        "{\"tag\":\"base\",\"type\":\"udp\",\"server\":\"192.0.2.10\"},"
+        "{\"tag\":\"sb-node-dns-abcdef0123456789-1\",\"type\":\"tcp\",\"server\":\"dns.example.test\","
+        "\"domain_resolver\":{\"server\":\"sb-node-dns-abcdef0123456789-2\",\"disable_cache\":true}},"
+        "{\"tag\":\"sb-node-dns-abcdef0123456789-2\",\"type\":\"tls\",\"server\":\"boot.example.test\","
+        "\"domain_resolver\":\"base\"},"
+        "{\"tag\":\"sb-node-dns-abcdef0123456789-3\",\"type\":\"tcp\",\"server\":\"192.0.2.3\"}]},"
+        "\"outbounds\":[{\"server\":\"one.example.test\",\"tag\":\"one\","
+        "\"domain_resolver\":{\"server\":\"sb-node-dns-abcdef0123456789-1\",\"strategy\":\"ipv4_only\"}}]}");
+    sbj *state = sb_config_sync_get(db, "self", base, NULL, version, &err);
+    REQUIRE(state); sbj_free(state);
+    sbj *patch = sbj_parse_cstr(
+        "{\"route\":{\"default_domain_resolver\":\"device\"},\"dns\":{\"servers\":["
+        "{\"tag\":\"device\",\"type\":\"https\",\"server\":\"direct.example.test\",\"domain_resolver\":\"ip\"},"
+        "{\"tag\":\"ip\",\"type\":\"tcp\",\"server\":\"2001:db8::1\"}]}}");
+    sbj *empty = sbj_object();
+    sbj *direct = sbj_arr_at(dns_list(patch), 0);
+    /* A detour, missing edge, FakeIP or bootstrap loop must not be
+     * accepted even when the node would otherwise use only that server. */
+    sbj_set_str(direct, "detour", "one");
+    CHECK(!sb_config_sync_put(db, "self", base, version, version, 0, patch, empty, &err));
+    sbj_del(direct, "detour");
+    sbj_set_str(direct, "domain_resolver", "missing");
+    CHECK(!sb_config_sync_put(db, "self", base, version, version, 0, patch, empty, &err));
+    sbj_set_str(direct, "domain_resolver", "device");
+    CHECK(!sb_config_sync_put(db, "self", base, version, version, 0, patch, empty, &err));
+    sbj_set_str(direct, "domain_resolver", "ip");
+    sbj_set_str(direct, "type", "fakeip");
+    CHECK(!sb_config_sync_put(db, "self", base, version, version, 0, patch, empty, &err));
+    sbj_set_str(direct, "type", "https");
+    sbj_set(patch, "outbounds", sbj_clone(sbj_get(base, "outbounds")));
+    CHECK(!sb_config_sync_put(db, "self", base, version, version, 0, patch, empty, &err));
+    sbj_del(patch, "outbounds");
+    state = sb_config_sync_put(db, "self", base, version, version, 0, patch, empty, &err);
+    REQUIRE(state);
+    const sbj *servers = dns_list(sbj_get(state, "config"));
+    REQUIRE(sbj_arr_len(servers) == 4);
+    CHECK_STR(sbj_get_str(sbj_arr_at(servers, 2), "domain_resolver", ""), "device");
+    CHECK(sbj_equal(sbj_arr_at(servers, 3), sbj_arr_at(dns_list(base), 1)));
+    CHECK(sbj_equal(sbj_get(state, "patch"), patch));
+    int64_t revision = sbj_get_int(state, "patch_version", -1); sbj_free(state);
+    /* A manual DNS with a matching tag wins even if it differs from the
+     * generated DNS. Do not append its former dependencies. */
+    sbj_arr_push(sbj_get(sbj_get(patch, "dns"), "servers"), sbj_parse_cstr(
+        "{\"tag\":\"sb-node-dns-abcdef0123456789-1\",\"type\":\"udp\",\"server\":\"192.0.2.55\"}"));
+    state = sb_config_sync_put(db, "self", base, version, version, revision, patch, empty, &err);
+    REQUIRE(state); CHECK(sbj_equal(dns_list(sbj_get(state, "config")), dns_list(patch)));
+    sbj_free(state); sbj_free(patch); sbj_free(empty); sbj_free(base); sb_test_server_stop(&t);
+}
+
+TEST(node_dns_refresh_preserves_windows_explicit_outbound_patch_and_revision) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    sb_err err = {0}; sb_test_response r = {0};
+    sb_host host, pc; sb_host_init(&host); sb_host_init(&pc);
+    sb_str_set(&host.name, "PC"); host.name_len = strlen(host.name);
+    sbj_set_str(host.capabilities, "platform", "windows");
+    REQUIRE(sb_store_create_host(t.store, &host, &pc, &err) == 0);
+    REQUIRE(import_dns_nodes(t.store, false, &err) == 0);
+    const char *path = "/api/agent/config-state";
+    sb_test_request_ex(&t, "GET", path, NULL, pc.agent_token, NULL, &r);
+    REQUIRE(r.status == 200);
+    sbj *write = request_body(r.json, "{}");
+    sbj *patch = sbj_get(write, "patch");
+    const sbj *base = sbj_get(r.json, "base");
+    sbj *outbounds = sbj_clone(sbj_get(base, "outbounds"));
+    sbj *servers = sbj_clone(dns_list(base));
+    sbj_arr_push(servers, sbj_parse_cstr("{\"type\":\"tcp\",\"tag\":\"manual\",\"server\":\"192.0.2.21\"}"));
+    sbj_set(sbj_get_or_object(patch, "dns"), "servers", servers);
+    sbj_set(patch, "outbounds", outbounds);
+    for (size_t i = 1; i <= 2; ++i) sbj_set_str(sbj_arr_at(outbounds, i), "domain_resolver", "manual");
+    sb_test_response_free(&r);
+    char *body = sbj_dump(write, -1);
+    sb_test_request_ex(&t, "PUT", path, body, pc.agent_token, NULL, &r);
+    free(body); REQUIRE(r.status == 200);
+    sbj *before = sbj_clone(r.json); sb_test_response_free(&r);
+    REQUIRE(import_dns_nodes(t.store, true, &err) == 0);
+    sb_test_request_ex(&t, "GET", path, NULL, pc.agent_token, NULL, &r);
+    REQUIRE(r.status == 200);
+    CHECK(!sbj_equal(sbj_get(before, "base"), sbj_get(r.json, "base")));
+    CHECK(sbj_equal(patch, sbj_get(r.json, "patch")));
+    const char *keys[] = {"config", "agent_settings", "patch_version", "etag", "profile_id", "profile_name", "rule_source"};
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; ++i)
+        CHECK(sbj_equal(sbj_get(before, keys[i]), sbj_get(r.json, keys[i])));
+    sbj_free(write); sbj_free(before); sb_test_response_free(&r);
+    sb_host_free(&host); sb_host_free(&pc); sb_test_server_stop(&t);
 }

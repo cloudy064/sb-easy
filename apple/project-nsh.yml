@@ -13,3 +13,5 @@ targets:
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SB_NSH"
+        # The optional NativeShell SDK ships only an arm64 simulator slice.
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "$(inherited) x86_64"

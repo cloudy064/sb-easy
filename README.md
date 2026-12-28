@@ -35,11 +35,13 @@ and [configuration rollout and recovery guide](docs/config-sync.md).
 
 The manual download page offers separate regular and preview channels.
 [Android 1.4.1](https://github.com/cloudy064/sb-easy/releases/tag/android-v1.4.1)
-uses a test certificate. The verified [1.5.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.5.0-preview.1)
-includes Windows 0.12.0, Android 1.8.0 and Linux Desktop 0.2.0.
+uses a test certificate. The verified [1.6.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.6.0-preview.1)
+includes Windows 0.13.0, Android 1.9.0 and Linux Desktop 0.3.0.
 Android preview APKs are test-signed. Choose the NSH builds for Android 8+
 or the native compatibility builds for Android 7 and 32-bit x86.
-Windows and Linux preview packages are unsigned. Apple clients are source only.
+Windows and Linux preview packages are unsigned. The GitHub release also includes
+unsigned iOS, macOS and tvOS app archives for developers. See the
+[Apple build and provisioning guide](apple/README.md) before testing on a device.
 [Refresh the verified download list](docs/client-releases.md) after publishing.
 
 Build identities and the verified download inventory are maintained in

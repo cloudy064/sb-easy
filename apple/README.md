@@ -7,9 +7,12 @@ uses the same sing-box revision as the other clients, from
 launch an external process or expose a local HTTP/Clash control listener.
 
 The current development version is **0.3.0 (build 3)**, read from
-[`config/client-releases.json`](../config/client-releases.json). There is no
-published Apple release or download entry. Release metadata is added only after
-the native build, device acceptance and distribution signing are complete.
+[`config/client-releases.json`](../config/client-releases.json). The [1.6.0 preview](https://github.com/cloudy064/sb-easy/releases/tag/v1.6.0-preview.1)
+includes unsigned app archives for developers. The manual installer list
+excludes these builds until device acceptance and distribution signing are complete.
+Use [Apple-SHA256SUMS.txt](https://github.com/cloudy064/sb-easy/releases/download/v1.6.0-preview.1/Apple-SHA256SUMS.txt)
+to check the three app archives, libbox source and build metadata. The original
+release checksums cover the dependency and license archives.
 
 The workspace has six tabs. 总览 controls the VPN and shows current status.
 代理 opens the live groups, node search, latency sort and switching. 订阅 manages
@@ -48,7 +51,7 @@ sing-box commit, installs the matching SagerNet gomobile version in an isolated
 build directory, applies the small Apple IPC overlay and builds the XCFramework.
 It also writes a version/overlay hash manifest and a corresponding-source archive
 under `apple/Vendor`. The dependency/build directories are ignored by Git.
-Use `--platform iossimulator,tvossimulator,macos` for the unsigned CI build.
+Use `--platform ios,iossimulator,tvos,tvossimulator,macos` to include all CI targets.
 
 For installation, copy `Signing.xcconfig.example` to `Signing.xcconfig` and set
 your registered team, bundle prefix, shared App Group and shared Keychain group.

@@ -2,7 +2,7 @@
 
 ## 本地开发版
 
-当前开发版默认使用 NSH，手机顶部有「总览」「代理」「订阅」「诊断」「设置」五个标签，宽屏改用侧栏。总览可启动或停止 VPN、选择默认代理、同步配置和查看实时流量。代理页按服务分组选择节点，在订阅页管理本地来源。需要切回原生 Compose 界面时，打开「设置 → 使用原生界面」。
+当前开发版默认使用 NSH，手机底部固定显示「总览」「代理」「订阅」「诊断」「设置」五个标签，宽屏改用左侧栏。总览可启动或停止 VPN、选择默认代理、同步配置和查看实时流量。代理页按服务分组选择节点，在订阅页管理本地来源。需要切回原生 Compose 界面时，打开「设置 → 使用原生界面」。
 
 当前应用版本由 [`client-releases.json`](../config/client-releases.json) 的 `development.android` 决定。内核从 [`runtime-versions.json`](../config/runtime-versions.json) 读取，锁定 `1.14.3` / `7054cac5124465ffdb145870d7c01885566711b1`。已重建包含采集扩展的四 ABI libbox AAR，并适配 DNS 服务器迭代器、原生 JNI 证书存储、CrashReport 路径及新增平台回调；普通 VPN 不提供 root shell、二层桥接或 SSH 托管能力。[Android 1.9.0 预览版](https://github.com/cloudy064/sb-easy/releases/tag/v1.6.0-preview.1) 沿用 1.8.1 的测试证书，提供六种 APK、对应源码和校验值。Android 8.0 及以上可选 NSH 版。Android 7.0 请选 `legacy-universal`，32 位 x86 设备也可选专用的 `x86` 包。
 

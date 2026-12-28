@@ -1,6 +1,8 @@
 # sb-easy 共享工作台
 
-Android、iOS、Linux 桌面、macOS、Windows 本地界面、Agent 控制台和管理面板共用[同一份 NSH 页面代码](../nsh-ui/WorkspaceApp.tsx)。窄屏在顶部横向切换栏目，宽屏在左侧导航。连接状态、主按钮、统计、开关、分组、搜索和按延迟排序的交互一致。切换页面后清空搜索条件，同页刷新保留搜索条件。
+Android、iOS、Linux 桌面、macOS、Windows 本地界面、Agent 控制台和管理面板共用[同一份 NSH 页面代码](../nsh-ui/WorkspaceApp.tsx)。窄屏在底部切换栏目，标签较多时可横向滑动。宽度达到 780 时改用左侧导航，达到 1050 时并排展示内容分区。宽度均按 NSH 的逻辑像素计算。
+
+首页把连接状态、主按钮和统计放在一起。山景和图标由 NSH 在本地绘制，线路图案只作装饰。实际状态和操作由各端提供。节点列表用勾选和文字标记当前节点，支持按名称或分组搜索、按延迟排序。手机上键盘弹出后，如果空间不足，搜索时会暂时收起上方操作区和底部栏目，给搜索结果留出位置。清空搜索保留已选分组，同页刷新保留筛选和排序，切换页面后重置。
 
 各端展示自己能执行的操作。例如，手机上点「启动 VPN」会进入系统授权流程，Linux 可以在连接前选择是否启用 TUN。管理面板的栏目随账号权限变化。tvOS 当前使用同一份 Apple 页面模型和操作表，由 SwiftUI 处理遥控器焦点和返回键。固定的 NSH 0.11.0 SDK 没有 tvOS 版本。
 
@@ -50,7 +52,7 @@ linux/scripts/build.sh
 ctest --test-dir build/linux-desktop -R '^linux_' --output-on-failure
 ```
 
-浏览器脚本需要可导入的 Playwright 和 Chromium。可通过 `NODE_PATH` 指向 Playwright 所在的 node_modules，通过 `CHROMIUM` 指定浏览器程序。脚本拦截网络请求，使用模拟数据。独立测试生成的截图在 `build/nsh/screens/`。Linux 测试用私有 D-Bus、Xvfb、临时目录和回环代理，覆盖正常连接、界面更新失败后的 GTK 接管和断开。
+浏览器脚本需要可导入的 Playwright 和 Chromium。可通过 `NODE_PATH` 指向 Playwright 所在的 node_modules，通过 `CHROMIUM` 指定浏览器程序。脚本拦截网络请求，使用模拟数据。独立测试生成的截图在 `build/nsh/screens/`。可对照 `home-light.png`、`home-dark.png`、`routing.png`、`narrow-en.png` 和 `desktop-wide.png` 检查明暗主题、节点选择、英文窄屏和双栏布局。Linux 测试用私有 D-Bus、Xvfb、临时目录和回环代理，覆盖正常连接、界面更新失败后的 GTK 接管和断开。
 
 Android 7 和 32 位 x86 使用 `-PsbNsh=false`。模拟器触屏用例位于 [NshNodePickerTest.kt](../android/app/src/nshAndroidTest/java/io/sbeasy/android/NshNodePickerTest.kt)。Apple 构建使用 `xcodegen generate --spec apple/project-nsh.yml`，兼容工程为 `apple/project.yml`。Linux 只构建 GTK 可给 CMake 传 `-DSBL_NSH=OFF`。
 
@@ -60,7 +62,7 @@ Android 7 和 32 位 x86 使用 `-PsbNsh=false`。模拟器触屏用例位于 [N
 
 | 范围 | 结果 | 验证内容 |
 |---|---|---|
-| NSH 共享组件 | 6 项通过，Chromium 离线脚本通过 | 宽窄屏、深色模式、搜索 2,000 项中的末项、同页刷新、禁用操作、字体注册 |
+| NSH 共享组件 | 7 项通过，Chromium 离线脚本通过 | 宽窄屏、深色模式、键盘弹出时的可见区域、搜索 2,000 项中的末项、同页刷新、禁用操作、字体注册 |
 | Android | 默认构建 222 项 JVM 测试通过，兼容版 4 项应用测试通过 | 默认构建覆盖 core 184 项、libbox-bridge 27 项、app 11 项。Lint 剩余 30 项警告，0 错误 |
 | Android 13 x86_64 模拟器 | 4 项触屏测试通过 | 含 512 项列表和缺少握手的回退场景。另手动验证导入、默认节点切换、两种界面往返和中英混排。最后两处 Kotlin 扩展方法替换后重跑了构建、JVM 和 Lint |
 | 管理面板、Agent、Windows UI | 分别 30、6、87 项单测通过，三套构建通过 | 浏览器验证角色权限、切换节点、订阅刷新、草稿、搜索快捷键和回退。使用临时 SQLite 和 C 服务额外验证静态资源，业务接口为模拟数据 |

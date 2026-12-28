@@ -90,3 +90,27 @@ test('workspace preserves query on telemetry, clears it on navigation and replac
   expect(app.texts()).toContain('Current node')
   expect(app.host.posts().slice(1).map(p => p.data)).toEqual([{id:'cancel'},{id:'b'},{id:'back'}])
 })
+
+test('compact actions and tab handles follow the current host across resizes', async () => {
+  const page: Workspace = {
+    mode: 'workspace', title: '默认代理', screen: 'routing', rows,
+    tabs: [{ id: 'opaque-1', label: '代理' }, { id: 'opaque-2', label: '订阅' }], active: 'opaque-1',
+    back: { id: 'go', label: '返回' }, actions: [{ id: 'measure', label: '本组测速' }],
+  }
+  const app = await open('./App.tsx', { host: { params: page, handlers: { select: true, ready: true } } })
+  await app.setViewport(390, 800)
+  await app.press('本组测速')
+  await app.type('id:search', 'Tokyo')
+  await app.setViewport(320, 640)
+  await app.host.send('snapshot', {
+    ...page, tabs: [{ id: 'new-1', label: '订阅' }], actions: [{ id: 'cancel', label: '取消' }],
+  })
+  expect(app.shows('本组测速')).toBe(false)
+  await app.press('取消')
+  await app.press('Gateway')
+  await app.setViewport(1100, 740)
+  await app.press('订阅')
+  expect(app.host.posts().slice(1).map(post => post.data)).toEqual([
+    { id: 'measure' }, { id: 'cancel' }, { id: 'b' }, { id: 'new-1' },
+  ])
+})

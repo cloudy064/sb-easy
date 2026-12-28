@@ -156,6 +156,7 @@ sbj *sbw_subscription_parse(const char *body, size_t length, sbw_error *error) {
     }
     sbj *nodes = sbj_array(), *warnings = sbj_array();
     const char *format = "uri";
+    sb_err dns_error = {0};
     size_t skipped = 0;
     if (*start == '{' || *start == '[') {
         format = "sing-box-json";
@@ -169,12 +170,26 @@ sbj *sbw_subscription_parse(const char *body, size_t length, sbw_error *error) {
             const sbj *node = sbj_arr_at(outbounds, i);
             if (builtin(node))
                 continue;
-            if (sbj_arr_len(nodes) >= 256 || !append_node(nodes, sbj_clone(node), warnings, i + 1))
+            if (sbj_arr_len(nodes) >= 256) {
+                ++skipped;
+                continue;
+            }
+            /* Only import resolvers defined by this source. A supplied private
+             * field cannot name a DNS transport in another subscription. */
+            sbj *copy = sbj_clone(node);
+            sbj_del(copy, "_sb_node_dns");
+            sbj_del(copy, "domain_resolver");
+            if (sbw_subscription_node_valid(copy) && sb_parse_node_dns_json(json, node, copy, &dns_error)) {
+                sbj_free(copy);
+                sbj_free(json);
+                goto parse_failed;
+            }
+            if (!append_node(nodes, copy, warnings, i + 1))
                 ++skipped;
         }
         if (sbj_is_object(json) &&
             (sbj_has(json, "route") || sbj_has(json, "dns") || sbj_has(json, "inbounds")))
-            warning(warnings, 0, "routing_dns_and_inbounds_not_imported");
+            warning(warnings, 0, "global_dns_routing_and_inbounds_not_imported");
         sbj_free(json);
     } else if (strstr(start, "proxies:")) {
         format = "clash-yaml";
@@ -182,6 +197,7 @@ sbj *sbw_subscription_parse(const char *body, size_t length, sbw_error *error) {
         sb_err ignored = {0};
         int rc = sb_parse_subscription_report(start, strlen(start), &imported, &ignored);
         if (rc) {
+            if (!strncmp(ignored.msg, "Node DNS:", 9)) dns_error = ignored;
             sb_proxy_import_free(&imported);
             goto parse_failed;
         }
@@ -200,9 +216,10 @@ sbj *sbw_subscription_parse(const char *body, size_t length, sbw_error *error) {
         }
         for (size_t i = 0; i < imported.skipped.len; ++i) {
             ++skipped;
-            warning(warnings, 0, "unsupported_yaml_entry");
+            warning(warnings, 0, !strncmp(imported.skipped.items[i], "Clash DNS:", 10)
+                                     ? "unsupported_dns_pattern" : "unsupported_yaml_entry");
         }
-        warning(warnings, 0, "routing_dns_and_scripts_not_imported");
+        warning(warnings, 0, "global_dns_routing_and_scripts_not_imported");
         sb_proxy_import_free(&imported);
     } else {
         char *line = start;
@@ -271,6 +288,10 @@ parse_failed:
     if (decoded) {
         SecureZeroMemory(decoded, decoded_length + 1);
         free(decoded);
+    }
+    if (dns_error.msg[0]) {
+        sbw_fail(error, "NODE_DNS_INVALID", dns_error.msg);
+        return NULL;
     }
 invalid:
     sbw_fail(error, "SUBSCRIPTION_INVALID",

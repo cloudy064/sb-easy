@@ -77,7 +77,7 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                 }
                 TextButton(onClick = { showHelp = !showHelp }) { Text(if (showHelp) "收起说明" else "支持的格式与更新方式") }
                 if (showHelp) {
-                    Text("支持订阅 URL、分享链接、Clash YAML、sing-box JSON 和 Base64。仅导入节点，不导入路由、DNS、分组和脚本。独立模式默认代理公网流量，私网直连。可前往代理页编辑分组。", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    Text("支持订阅 URL、分享链接、Clash YAML、sing-box JSON 和 Base64。导入节点和连接节点所需的直连 DNS。网站 DNS、分组和路由仍由本机管理。独立模式默认代理公网流量，私网直连。可前往代理页编辑分组。", style = MaterialTheme.typography.bodySmall, color = Muted)
                     Text("允许通知后，订阅将在到期前 3 天或剩余流量不超过 10% 时提醒。后台检查每天最多通知一次，可在系统通知设置中关闭订阅提醒。",
                         style = MaterialTheme.typography.bodySmall, color = Muted, modifier = Modifier.padding(top = 8.dp))
                     Text("自动更新最短间隔为 15 分钟，系统省电可能延迟更新。失败时保留原节点，已选出口与分组保存在本机。", style = MaterialTheme.typography.bodySmall, color = Muted, modifier = Modifier.padding(top = 8.dp))
@@ -101,17 +101,17 @@ internal fun SubscriptionsScreen(mode: ClientMode, phase: VpnPhase) {
                     record.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (record.issues.isNotEmpty()) {
                         Text("跳过 ${record.issues.size} 项", color = MaterialTheme.colorScheme.error)
-                        record.issues.forEach { Text("第 ${it.index} 项：${it.reason}", style = MaterialTheme.typography.bodySmall) }
+                        record.issues.forEach { Text(if (it.index == 0) it.reason else "第 ${it.index} 项：${it.reason}", style = MaterialTheme.typography.bodySmall) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (record.remote) TextButton(onClick = {
+                        TextButton(onClick = {
                             busy = true; message = null
                             scope.launch {
                                 runCatching { CoreGraph.repository.refreshSubscriptions(force = true, onlyId = record.id) }
                                     .onFailure { message = "刷新失败，已保留原配置" }
                                 busy = false
                             }
-                        }, enabled = !busy) { Text("刷新") }
+                        }, enabled = !busy) { Text(if (record.remote) "刷新" else "重新解析") }
                         TextButton(onClick = { editing = record; showEditor = true }, enabled = !busy) { Text("编辑") }
                         TextButton(onClick = { pendingDelete = record }, enabled = !busy) { Text("删除", color = Danger) }
                     }

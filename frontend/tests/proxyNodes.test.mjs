@@ -44,3 +44,27 @@ test('latency updates follow the current node after edits, deletions, additions 
   await probe('c', 50)
   assert.equal(store.nodes[1].latency, undefined)
 })
+
+test('only known DNS codes are shown and successful or legacy probes clear the hint', async t => {
+  const store = useProxyNodesStore(createPinia())
+  t.mock.method(client, 'get', async () => ({data: [{id: 'a'}]}))
+  let response = {}
+  t.mock.method(client, 'post', async () => ({data: response}))
+  await store.fetchNodes()
+  for (const code of ['empty_result', 'refused', 'timeout', 'missing_resolver', 'invalid_resolver']) {
+    response = {latency: null, tested_at: 'today', dns_error: code}
+    assert.equal(await store.testLatency('a'), null)
+    assert.equal(store.dnsErrors.get('a'), code)
+  }
+  for (const result of [{latency: null}, {latency: 20}, {latency: null, dns_error: 'unknown'}]) {
+    response = {latency: null, tested_at: 'today', dns_error: 'timeout'}
+    await store.testLatency('a')
+    response = {tested_at: 'today', ...result}
+    await store.testLatency('a')
+    assert.equal(store.dnsErrors.has('a'), false)
+  }
+  response = {latency: null, tested_at: 'today', dns_error: 'refused'}
+  await store.testLatency('a')
+  await store.fetchNodes()
+  assert.equal(store.dnsErrors.size, 0)
+})

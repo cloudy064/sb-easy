@@ -57,6 +57,26 @@ int main(void) {
     CHECK(sbj_string_is(sbj_get(sbj_arr_at(dr,0),"server"),"sb-easy-local-custom-work-dns"));
     CHECK(sbj_string_is(sbj_arr_at(sbj_get(sbj_arr_at(dr,1),"process_name"),0),"editor.exe"));
     sbj_free(cfg);sbj_free(runtime);
+    /* A managed direct DNS rule can bind a node. A local website group
+     * matching the second node must never become its resolver. */
+    cfg = sbj_parse_cstr(fixture);
+    nodes = sbj_get(cfg, "outbounds");
+    sbj_set_str(sbj_arr_at(nodes, 0), "server", "one.nodes.test");
+    sbj_set_str(sbj_arr_at(nodes, 1), "server", "two.work.example");
+    dns = sbj_get(cfg, "dns");
+    sbj_arr_push(sbj_get(dns, "servers"), sbj_parse_cstr(
+        "{\"tag\":\"special\",\"type\":\"tcp\",\"server\":\"192.0.2.1\"}"));
+    sbj_arr_push(sbj_get(dns, "rules"), sbj_parse_cstr(
+        "{\"domain_suffix\":[\"nodes.test\"],\"server\":\"special\"}"));
+    sbj_set(source, "content", sbj_str_take(sbj_dump(cfg, -1)));
+    sbj_free(cfg);
+    runtime = sbw_routing_apply(source, identity, true, &error);
+    CHECK(runtime);
+    cfg = sbj_parse_cstr(sbj_get_str(runtime, "content", ""));
+    nodes = sbj_get(cfg, "outbounds");
+    CHECK(sbj_string_is(sbj_get(sbj_arr_at(nodes, 0), "domain_resolver"), "special"));
+    CHECK(!sbj_has(sbj_arr_at(nodes, 1), "domain_resolver"));
+    sbj_free(cfg); sbj_free(runtime);
     /* Return tailnet ingress to local services before sending tailnet destinations out. */
     cfg=sbj_parse_cstr(fixture);
     sbj_set(cfg,"endpoints",sbj_parse_cstr("[{\"type\":\"tailscale\",\"tag\":\"office-tailnet\"}]"));
@@ -91,6 +111,14 @@ int main(void) {
     sbj_set_str(sbj_arr_at(nodes,1),"server","b.example");
     sbj_arr_push(nodes,sbj_parse_cstr("{\"type\":\"direct\",\"tag\":\"direct\"}"));
     sbj_arr_push(nodes,sbj_parse_cstr("{\"type\":\"selector\",\"tag\":\"nested\",\"outbounds\":[\"a\",\"b\"]}"));
+    /* With no bootstrap the only DNS goes through a, which first needs
+     * that same DNS to resolve a.example. Reject this before selection. */
+    sbj_set(source,"content",sbj_str_take(sbj_dump(cfg,-1)));
+    CHECK(!sbw_routing_apply(source,identity,true,&error));
+    CHECK(!strcmp(error.code,"NODE_DNS_INVALID"));
+    sbj_arr_push(sbj_get(sbj_get(cfg,"dns"),"servers"),
+                 sbj_parse_cstr("{\"type\":\"local\",\"tag\":\"boot\"}"));
+    sbj_set_str(sbj_get(cfg,"route"),"default_domain_resolver","boot");
     sbj_set(source,"content",sbj_str_take(sbj_dump(cfg,-1))); sbj_free(cfg);
     params=sbj_parse_cstr("{\"group\":\"default\",\"candidates\":[\"a\",\"b\"]}");
     changed=sbw_routing_automatic(source,identity,params,&error); CHECK(changed);

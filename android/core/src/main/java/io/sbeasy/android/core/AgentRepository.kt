@@ -46,22 +46,24 @@ class AgentRepository internal constructor(
         LocalRouting.migrateProvisionedDefaults(base.content, storedPolicy ?: LocalRouting.defaults(base.content))
     } ?: storedPolicy
     private var policyPersisted = storedPolicy != null && storedPolicy == localPolicy
-    private val mutableRouting = MutableStateFlow(
-        configStore.active()?.let { base ->
-            LocalRouting.render(base.content, requireNotNull(localPolicy), initialEnrollment?.server.orEmpty(), mode == ClientMode.MANAGED).snapshot
-        } ?: LocalRoutingSnapshot(),
-    )
+    private val mutableRouting = MutableStateFlow(LocalRoutingSnapshot())
     val routing: StateFlow<LocalRoutingSnapshot> = mutableRouting.asStateFlow()
-    private val mutableState = MutableStateFlow(
-        ControlPlaneSnapshot(
-            mode = mode,
-            enrollment = initialEnrollment,
-            config = configStore.active()?.let { base ->
-                val rendered = LocalRouting.render(base.content, requireNotNull(localPolicy), initialEnrollment?.server.orEmpty(), mode == ClientMode.MANAGED).content
-                base.copy(content = if (mode == ClientMode.MANAGED) applyManagedSelections(rendered, managedSelections) else rendered)
-            },
-        ),
-    )
+    private val mutableState = MutableStateFlow(ControlPlaneSnapshot(mode = mode, enrollment = initialEnrollment))
+
+    init {
+        // A stale device patch must not prevent the app from opening to resync a corrected config.
+        configStore.active()?.let { base ->
+            try {
+                val rendered = LocalRouting.render(base.content, requireNotNull(localPolicy), initialEnrollment?.server.orEmpty(), mode == ClientMode.MANAGED)
+                val content = if (mode == ClientMode.MANAGED) applyManagedSelections(rendered.content, managedSelections) else rendered.content
+                mutableRouting.value = rendered.snapshot
+                mutableState.value = mutableState.value.copy(config = base.copy(content = content))
+            } catch (error: NodeDnsError) {
+                mutableState.value = mutableState.value.copy(syncPhase = SyncPhase.ERROR, lastError = error.message)
+            }
+        }
+    }
+
     val state: StateFlow<ControlPlaneSnapshot> = mutableState.asStateFlow()
     private val routeTester = RouteTester()
 
@@ -109,7 +111,7 @@ class AgentRepository internal constructor(
             mutableState.value = mutableState.value.copy(syncPhase = SyncPhase.SYNCING, lastError = null)
             var restoreCapture: JSONObject? = null
             try {
-                val active = configStore.active()
+                val active = configStore.active()?.takeIf { mutableState.value.config != null }
                 val serverState = withContext(Dispatchers.IO) { managedSync?.synchronize(enrollment, localPolicy, legacyPlatformSettings()) }
                 val serverPolicy = serverState?.let { managedSync!!.policy(it) }
                 val serverSettings = serverState?.getJSONObject("agent_settings")
@@ -218,7 +220,6 @@ class AgentRepository internal constructor(
                     configStore.active()?.let { active -> runCatching { RuntimeBridge.control?.applyConfiguration(effectiveConfig(active)) } }
                 }
                 mutableState.value = mutableState.value.copy(
-                    config = configStore.active()?.let { effectiveConfig(it) },
                     syncPhase = SyncPhase.ERROR,
                     lastError = friendly(error),
                 )
@@ -758,13 +759,18 @@ class AgentRepository internal constructor(
     suspend fun refreshSubscriptions(force: Boolean = false, onlyId: String? = null): Boolean = syncMutex.withLock {
         val now = System.currentTimeMillis()
         val previous = mutableSubscriptions.value
-        val eligible = previous.filter { (onlyId == null || it.id == onlyId) && it.remote && (force || it.due(now)) }
+        // Reparse a pasted source only on explicit request. Older caches keep nodes but no DNS metadata.
+        val eligible = previous.filter {
+            if (it.remote) (onlyId == null || it.id == onlyId) && (force || it.due(now))
+            else force && onlyId == it.id
+        }
         if (eligible.isEmpty()) return@withLock false
         if (mode == ClientMode.STANDALONE) mutableState.value = mutableState.value.copy(syncPhase = SyncPhase.SYNCING, lastError = null)
         var updated = previous
         for (record in eligible) {
             val result = runCatching {
-                val download = withContext(Dispatchers.IO) { safeDownload(record.source, record.allowInsecure) }
+                val download = if (record.remote) withContext(Dispatchers.IO) { safeDownload(record.source, record.allowInsecure) }
+                    else SubscriptionFetcher.Download(record.source, record.quota)
                 val parsed = withContext(Dispatchers.Default) { SubscriptionParser.parse(download.content) }
                 record.copy(nodes = parsed.nodes.map { it.toString() }, quota = download.quota, issues = parsed.issues,
                     format = parsed.format, lastSuccess = now, lastAttempt = now, error = null)

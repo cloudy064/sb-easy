@@ -14,6 +14,7 @@ import io.nekohasekai.libbox.StringIterator
 import io.sbeasy.android.core.AppTrafficStore
 import io.sbeasy.android.core.ConnectionSnapshot
 import io.sbeasy.android.core.ClientDiagnostics
+import io.sbeasy.android.core.NodeDnsDiagnostics
 import io.sbeasy.android.core.ProxyGroupSnapshot
 import io.sbeasy.android.core.ProxyItemSnapshot
 import io.sbeasy.android.core.RuntimeLog
@@ -26,6 +27,7 @@ internal class LibboxCommandMonitor(
     private val connections = linkedMapOf<String, ConnectionSnapshot>()
     private var client: CommandClient? = null
     private var closed = false
+    @Volatile var nodeDns: NodeDnsDiagnostics? = null
 
     fun connect() {
         if (client != null) return
@@ -86,7 +88,8 @@ internal class LibboxCommandMonitor(
         val values = buildList {
             while (messageList.hasNext()) {
                 val entry = messageList.next()
-                add(RuntimeLog(entry.level, entry.message.orEmpty()))
+                val message = entry.message.orEmpty()
+                add(RuntimeLog(entry.level, nodeDns?.describe(message) ?: message))
             }
         }
         RuntimeObservability.appendLogs(values)

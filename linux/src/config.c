@@ -1,5 +1,6 @@
 #include "SBEasyCore.h"
 #include "desktop.h"
+#include "sb/node_dns.h"
 #include <stdlib.h>
 #include <string.h>
 static sbj* named(sbj* array, const char* tag) {
@@ -221,6 +222,12 @@ char* sbl_build(const sbj* profile, bool tun, uid_t uid, int proxy_port, int cla
         sbj_set_str(dns_rule, "server", dns_tag);
         sbj_arr_insert(dns_rules, dns_insert++, dns_rule);
         free(dns_tag);
+    }
+    /* Selector members can change here after the shared Apple/Linux core
+     * resolved node DNS. Check the final dependency graph again. */
+    if (sb_node_dns_validate_config(root, err)) {
+        sbj_free(root);
+        return NULL;
     }
     sbj* inbounds = sbj_get(root, "inbounds");
     if (tun) {

@@ -759,6 +759,11 @@ whole import. No public conversion service is used. Each subscription has a stab
 ID and isolated node tags; URLs and credentials are persisted with the protected
 device identity, never in localStorage or public subscription summaries.
 
+Refresh older subscriptions to recover [node-specific DNS](../docs/node-dns.md)
+from the original source. Local website routing preserves the resolver assigned
+to each proxy server. Check both `outbounds` and `dns.servers` if a device patch
+replaces either array.
+
 Adding/updating/removing a subscription validates the merged configuration before
 changing the running core. sing-box 1.13's PUT /configs is a no-op, so topology
 changes automatically restart the core and may briefly interrupt connections;

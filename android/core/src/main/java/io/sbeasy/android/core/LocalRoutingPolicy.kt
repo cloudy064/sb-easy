@@ -396,6 +396,7 @@ object LocalRouting {
             return tag
         }
         val directDns = dnsServer(TAG_PREFIX + "dns-direct", null)
+        NodeDnsPolicy(outbounds, servers).apply(route, dns.optJSONArray("rules"), directDns, includeGeoRules, warnings)
         val nodeTypes = nodes.associate { it.tag to it.type }
         fun useFakeIP(tag: String) = tag !in blockedGroups &&
             (nodeTypes[selections[tag]] == "http" || automaticGroups[tag].orEmpty().any { nodeTypes[it] == "http" })
@@ -469,8 +470,6 @@ object LocalRouting {
         dns.put("rules", dnsRules).put("final", defaultDns).put("reverse_mapping", true)
         // sing-box 1.14 always separates caches by server; remove the legacy option.
         dns.remove("independent_cache")
-        // Resolving the proxy node via its own group would create a DNS loop.
-        route.put("default_domain_resolver", JSONObject().put("server", directDns).put("strategy", "prefer_ipv4"))
 
         return LocalRoutingResult(
             root.toString(),

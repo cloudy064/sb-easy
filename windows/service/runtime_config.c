@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 #include "runtime_config.h"
 #include "routing.h"
+#include "sb/node_dns.h"
 
 #include <bcrypt.h>
 #include <iphlpapi.h>
@@ -421,6 +422,11 @@ int sbw_runtime_config_prepare_groups(const char *json, size_t length, const cha
     if (adapt_endpoints(candidate, error) != 0 || adapt_inbounds(candidate, out, error) != 0 || adapt_routes(candidate, host, error) != 0 ||
         choose_local_api(out, error) != 0 || diagnostic_inbound(candidate,groups,out,error) != 0 ||
         tailscale_api(candidate, out, error) != 0) goto done;
+    sb_err dns_error = {0};
+    if (sb_node_dns_validate_config(candidate, &dns_error)) {
+        sbw_fail(error, "NODE_DNS_INVALID", dns_error.msg);
+        goto done;
+    }
     char controller[32];
     (void)sprintf_s(controller, sizeof(controller), "127.0.0.1:%u", out->port);
     sbj *experimental = sbj_object(), *clash = sbj_object(), *origins = sbj_array();

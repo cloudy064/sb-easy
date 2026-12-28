@@ -76,6 +76,12 @@ The encrypted envelope uses the version 1 parameters above. The plaintext has
 | `default_node` | Fixed local node for an empty destination, or an empty string. An empty destination without a fixed choice starts with the first node. Existing default choices stay in place. |
 | `groups` | Up to 32 local groups. Each carries only `id`, `label`, `domains` and `node`. Only domain rules assigned to a fixed subscription node travel. Automatic, inherited, direct, managed and application-only groups are excluded. Mixed groups transfer their domains only. |
 
+Cached nodes can include `_sb_node_dns` with the selected `resolver` and an
+ordered list of direct DNS `servers` needed to reach it. Both platforms
+validate this optional metadata on import and expand it into standard
+sing-box fields at runtime. See [node DNS](node-dns.md) for limits and
+migration of older caches.
+
 The portable reference is `local-<full subscription UUID>/<original node tag>`.
 Only nodes in the same archive qualify. Android maps references to its internal
 short prefix after checking the first 12 UUID characters for collisions. Group

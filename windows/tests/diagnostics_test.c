@@ -39,8 +39,29 @@ static void test_events(void) {
     free(e);
 }
 
+static void test_node_dns_diagnostics(void) {
+    sbj *config = sbj_parse_cstr("{\"outbounds\":[{\"server\":\"one.nodes.test\"}]}");
+    const char *errors[][2] = {
+        {"empty result", "NODE_DNS_EMPTY"}, {"REFUSED", "NODE_DNS_REFUSED"},
+        {"context deadline exceeded", "NODE_DNS_TIMEOUT"},
+        {"connection refused", "NODE_DNS_FAILED"}
+    };
+    for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i) {
+        char *line = sb_asprintf("ERROR [81 1ms] dns: lookup failed for ONE.nodes.test.: %s", errors[i][0]);
+        char *safe = sbw_diagnostics_redact(line, config);
+        CHECK(strstr(safe, "[81 1ms] dns: ") && strstr(safe, errors[i][1]));
+        CHECK(strstr(safe, "domain_resolver") && !strstr(safe, "nodes.test"));
+        free(safe); free(line);
+    }
+    const char *site = "dns: lookup failed for site.one.nodes.test: empty result";
+    char *safe = sbw_diagnostics_redact(site, config);
+    CHECK(!strcmp(safe, site)); free(safe);
+    sbj_free(config);
+}
+
 int main(void) {
     test_events();
+    test_node_dns_diagnostics();
     const char json[] = "{\"outbounds\":[{\"password\":\"fixture-private-value\",\"username\":\"alice-sensitive\",\"tls\":{\"private_key\":\"hidden-key-value\"}}],\"experimental\":{\"clash_api\":{\"secret\":\"fixture-api-value\"}}}";
     sbj *config = sbj_parse_cstr(json);
     char *safe = sbw_diagnostics_redact("dial alice-sensitive fixture-private-value fixture-api-value hidden-key-value: i/o timeout", config);

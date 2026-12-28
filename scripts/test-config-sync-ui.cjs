@@ -22,7 +22,8 @@ async function main() {
   const child = spawn(path.resolve(process.argv[2] || path.join(repo, 'build/c-product-audit/sb-easy-c-server')), [], {
     cwd: repo, env: { PATH: process.env.PATH, HOME: scratch,
       BIND_ADDR: `127.0.0.1:${port}`, DATABASE_URL: `sqlite:${path.join(scratch, 'panel.db')}`,
-      MIGRATIONS_DIR: path.join(repo, 'migrations'), PUBLIC_SERVER: origin, STATIC_DIR: path.join(repo, 'frontend/dist'),
+      MIGRATIONS_DIR: path.join(repo, 'migrations'), PUBLIC_SERVER: origin,
+      STATIC_DIR: path.resolve(process.argv[3] || path.join(repo, 'frontend/dist')),
       JWT_SECRET: randomBytes(32).toString('hex'), ADMIN_PASSWORD: password,
       WG_ENABLED: 'false', SINGBOX_MANAGED: 'false', SUBSCRIPTION_AUTO_REFRESH: 'false', LOG_LEVEL: 'warn',
     }, stdio: ['ignore', 'ignore', 'pipe'],
@@ -90,15 +91,30 @@ async function main() {
     assert.equal(updated.profile_id, 'default')
     assert.equal(updated.tailscale.enabled, true)
     assert.equal(updated.name, 'Renamed synchronized Tailscale device')
+    // Simulate a legacy full-array override on the first read. Verify the
+    // warning leaves the draft editable, then test real server validation.
+    const warning = 'Device outbounds override node DNS bindings. Review outbounds and dns.servers together'
+    await page.route(origin + '/api' + endpoint, async route => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...await response.json(), node_dns_warning: warning, node_dns_overridden_count: 2 } })
+    }, { times: 1 })
     await page.goto(`${origin}/devices/${host.id}`)
     const panel = page.locator('.sync-panel')
     const draft = panel.locator('textarea').first()
     await draft.waitFor()
     assert.deepEqual(JSON.parse(await draft.inputValue()), {})
+    await panel.getByText(warning, { exact: true }).waitFor()
+    await draft.fill(JSON.stringify({ outbounds: [
+      { type: 'socks', tag: 'node', server: 'node.example.test', server_port: 1080, domain_resolver: 'missing' },
+    ] }))
+    await panel.getByRole('button', { name: 'Save to server', exact: true }).click()
+    await panel.getByText(/Node DNS resolver not found/).waitFor()
+    assert.deepEqual((await api(endpoint)).patch, {})
     await draft.fill('{"log":{"level":"debug"}}')
     await panel.getByRole('button', { name: 'Save to server', exact: true }).click()
     await page.waitForFunction(() => !document.querySelector('.sync-panel button').disabled)
     assert.deepEqual((await api(endpoint)).patch, { log: { level: 'debug' } })
+    assert.equal(await panel.getByText(warning, { exact: true }).count(), 0)
 
     const receipts = page.locator('.receipts')
     const { agent_token } = await api('/hosts/' + host.id + '/token')

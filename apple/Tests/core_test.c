@@ -38,7 +38,76 @@ static void check_import_names(void) {
     sb_buf_free(&body);
 }
 
+static void check_node_dns(void) {
+    char *error = NULL;
+    const char body[] =
+        "dns:\n  nameserver-policy:\n    '+.nodes.test': tcp://resolver.example.test:8053\n"
+        "proxies:\n  - {name: special, type: http, server: a.nodes.test, port: 1080}\n"
+        "  - {name: ordinary, type: http, server: a.other.test, port: 1080}\n";
+    char *raw = sba_import_subscription(body, strlen(body), &error);
+    assert(raw && !error);
+    sbj *imported = sbj_parse_cstr(raw);
+    sba_free(raw);
+    char *report = sbj_dump(sbj_get(imported, "report"), -1);
+    assert(!strstr(report, "resolver.example.test"));
+    free(report);
+    sbj *list = sbj_array(), *sub = sbj_object();
+    sbj_set_str(sub, "id", "sample");
+    sbj_set(sub, "nodes", sbj_take(imported, "nodes"));
+    sbj_arr_push(list, sub);
+    sbj_free(imported);
+    char *cached = sbj_dump(list, -1);
+    sbj_free(list);
+    const char *settings = "{\"local_groups\":[{\"id\":\"site\",\"name\":\"Site\","
+                           "\"domains\":[\"other.test\"],\"outbound\":\"local-sample/special\"}]}";
+    char *runtime = sba_build_runtime(NULL, cached, settings, "", &error);
+    assert(runtime && !error && !strstr(runtime, "_sb_node_dns"));
+    sbj *config = sbj_parse_cstr(runtime);
+    sba_free(runtime);
+    const sbj *nodes = sbj_get(config, "outbounds");
+    const sbj *resolver = sbj_get(sbj_arr_at(nodes, 0), "domain_resolver");
+    assert(sbj_is_string(resolver));
+    assert(!sbj_has(sbj_arr_at(nodes, 1), "domain_resolver"));
+    const sbj *servers = sbj_get(sbj_get(config, "dns"), "servers");
+    const sbj *special = NULL;
+    for (size_t i = 0; i < sbj_arr_len(servers); ++i) {
+        const sbj *server = sbj_arr_at(servers, i);
+        if (sbj_equal(sbj_get(server, "tag"), resolver)) special = server;
+    }
+    assert(sbj_string_is(sbj_get(special, "server"), "resolver.example.test"));
+    assert(sbj_string_is(sbj_get(special, "domain_resolver"), "sb-easy-apple-bootstrap"));
+    assert(!sbj_has(special, "detour"));
+    sbj_free(config);
+
+    const char *managed =
+        "{\"outbounds\":[{\"type\":\"http\",\"tag\":\"edge\",\"server\":\"a.nodes.test\","
+        "\"server_port\":1080,\"domain_resolver\":{\"server\":\"fixed\",\"strategy\":\"ipv4_only\"}}],"
+        "\"route\":{\"final\":\"edge\",\"default_domain_resolver\":\"boot\"},"
+        "\"dns\":{\"servers\":[{\"tag\":\"boot\",\"type\":\"udp\",\"server\":\"192.0.2.1\"},"
+        "{\"tag\":\"fixed\",\"type\":\"tcp\",\"server\":\"192.0.2.2\"}]}}";
+    runtime = sba_build_runtime(managed, cached, "{}", "", &error);
+    free(cached);
+    assert(runtime && !error);
+    config = sbj_parse_cstr(runtime);
+    sba_free(runtime);
+    const sbj *explicit_ref = sbj_get(sbj_arr_at(sbj_get(config, "outbounds"), 0), "domain_resolver");
+    assert(sbj_string_is(sbj_get(explicit_ref, "server"), "fixed"));
+    assert(sbj_string_is(sbj_get(explicit_ref, "strategy"), "ipv4_only"));
+    assert(sbj_string_is(sbj_get(sbj_get(config, "route"), "default_domain_resolver"), "boot"));
+    sbj_free(config);
+
+    const char *loop =
+        "{\"outbounds\":[{\"type\":\"http\",\"tag\":\"edge\",\"server\":\"a.nodes.test\","
+        "\"server_port\":1080,\"domain_resolver\":\"recursive\"}],\"route\":{\"final\":\"edge\"},"
+        "\"dns\":{\"servers\":[{\"tag\":\"recursive\",\"type\":\"tcp\","
+        "\"server\":\"192.0.2.1\",\"detour\":\"edge\"}]}}";
+    assert(!sba_build_runtime(loop, "[]", "{}", "", &error));
+    assert(error && strstr(error, "DNS") && !strstr(error, "a.nodes.test"));
+    sba_free(error);
+}
+
 int main(int argc, char **argv) {
+    check_node_dns();
     check_import_names();
     char *error = NULL;
     const char *uri = "trojan://fixture@proxy.example:443?security=tls#one\ntrojan://"

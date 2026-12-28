@@ -133,6 +133,23 @@ int wmain(int argc, wchar_t **argv) {
     bool sockets = WSAStartup(MAKEWORD(2, 2), &startup) == 0;
     int result = 1;
     CHECK(sockets);
+    const char node_dns[] =
+        "{\"outbounds\":[{\"type\":\"http\",\"tag\":\"edge\",\"server\":\"edge.nodes.test\","
+        "\"server_port\":1080,\"domain_resolver\":{\"server\":\"special\",\"strategy\":\"ipv4_only\"}}],"
+        "\"dns\":{\"servers\":[{\"tag\":\"boot\",\"type\":\"udp\",\"server\":\"192.0.2.1\"},"
+        "{\"tag\":\"special\",\"type\":\"tcp\",\"server\":\"resolver.example.test\",\"domain_resolver\":\"boot\"}]},"
+        "\"route\":{\"final\":\"edge\",\"default_domain_resolver\":\"boot\"}}";
+    CHECK(!sbw_runtime_config_prepare(node_dns, strlen(node_dns), "", &other, &error));
+    value = sbj_parse_cstr(other.json);
+    const sbj *resolver = sbj_get(sbj_arr_at(sbj_get(value, "outbounds"), 0), "domain_resolver");
+    CHECK(sbj_string_is(sbj_get(resolver, "server"), "special"));
+    CHECK(sbj_string_is(sbj_get(resolver, "strategy"), "ipv4_only"));
+    CHECK(sbj_string_is(sbj_get(sbj_get(value, "route"), "default_domain_resolver"), "boot"));
+    sbj_free(value); value = NULL; sbw_runtime_config_free(&other);
+    CHECK(rejected("{\"outbounds\":[{\"tag\":\"edge\",\"type\":\"http\",\"server\":\"edge.nodes.test\","
+                   "\"server_port\":1080,\"domain_resolver\":\"loop\"}],\"dns\":{\"servers\":["
+                   "{\"tag\":\"loop\",\"type\":\"tcp\",\"server\":\"192.0.2.1\",\"detour\":\"edge\"}]}}",
+                   "NODE_DNS_INVALID"));
     value = sbw_runtime_ipv6_status(&other, false);
     CHECK(sbj_is_bool(sbj_get(value, "checked")) && !sbj_get_bool(value, "tun_route", true));
     CHECK(sbj_string_is(sbj_get(value, "node_support"), "untested"));

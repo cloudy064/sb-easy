@@ -39,6 +39,7 @@ import io.sbeasy.android.core.RuntimeBridge
 import io.sbeasy.android.core.RuntimeControl
 import io.sbeasy.android.core.HealthNetwork
 import io.sbeasy.android.core.RuntimeLog
+import io.sbeasy.android.core.NodeDnsDiagnostics
 import io.sbeasy.android.core.RuntimeObservability
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -341,7 +342,10 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
         commandServer = server
         healthApi = probeApi
         appliedRuntimeContent = runtimeContent
-        commandMonitor = LibboxCommandMonitor(::restoreRememberedSelections).also { it.connect() }
+        commandMonitor = LibboxCommandMonitor(::restoreRememberedSelections).also {
+            it.nodeDns = NodeDnsDiagnostics(runtimeContent)
+            it.connect()
+        }
     }
 
     private fun restoreLocalDefaults(config: ManagedConfig) {
@@ -527,6 +531,7 @@ class SbEasyVpnService : VpnService(), CommandServerHandler, RuntimeControl {
                 restoredSelectionGroups.clear()
                 healthApi = probeApi
                 appliedRuntimeContent = runtimeContent
+                commandMonitor?.nodeDns = NodeDnsDiagnostics(runtimeContent)
             } catch (error: Throwable) {
                 if (previous != null && previousRuntime != null) {
                     runCatching {

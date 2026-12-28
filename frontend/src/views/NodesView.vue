@@ -63,6 +63,7 @@
             <span :class="['protocol-badge', protocolBadge(node.node_type)]">{{ protocolLabel(node.node_type) }}</span>
             <h3 class="node-tag truncate" :title="node.tag">{{ node.tag }}</h3>
             <span class="node-endpoint truncate">{{ node.server }}:{{ node.server_port }}</span>
+            <span v-if="store.dnsErrors.has(node.id)" class="node-dns-error">{{ dnsHint(node.id) }}</span>
           </div>
           <span class="source-badge truncate">{{ sourceLabel(node) }}</span>
             <div class="latency-group">
@@ -427,6 +428,16 @@ const statChips = computed(() => [
 ])
 function toggleTier(k: string) { tierFilter.value = (tierFilter.value === k ? '' : k) as '' | Tier }
 
+function dnsHint(id: string) {
+  switch (store.dnsErrors.get(id)) {
+    case 'empty_result': return zh.value ? 'DNS 未返回节点地址，请刷新订阅或检查专用 DNS。' : 'No node address returned. Refresh the subscription or check the node DNS settings.'
+    case 'refused': return zh.value ? 'DNS 拒绝了查询，请检查该节点使用的解析器。' : 'DNS refused the lookup. Check the resolver for this node.'
+    case 'timeout': return zh.value ? '节点 DNS 查询超时，请检查解析器是否可直连。' : 'DNS timed out. Check direct access to the resolver.'
+    case 'missing_resolver': return zh.value ? '缺少节点解析器，请刷新订阅或补全 DNS 定义。' : 'Missing node resolver. Refresh the subscription or restore its DNS entry.'
+    case 'invalid_resolver': return zh.value ? '节点 DNS 配置无效，请检查解析器是否依赖代理自身。' : 'Invalid node DNS. Check for a resolver that depends on the proxy itself.'
+  }
+}
+
 function nodeSnapshot() {
   // Keep progress in the header. Send one final set of latencies rather than
   // copying every node over the NSH bridge after every individual probe.
@@ -436,7 +447,7 @@ function nodeSnapshot() {
     rows: store.nodes.map(n => ({
       id: n.id, name: n.tag, group: protocolLabel(n.node_type),
       latency: inBatch ? toRaw(n).latency : n.latency,
-      detail: sourceLabel(n) + (n.enabled ? '' : zh.value ? ' · 已停用' : ' · Disabled'),
+      detail: (!inBatch && dnsHint(n.id)) || sourceLabel(n) + (n.enabled ? '' : zh.value ? ' · 已停用' : ' · Disabled'),
     })),
   }
 }
@@ -600,6 +611,7 @@ async function toggleNode(node: ProxyNode) {
 .node-info { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:3px 8px }
 .node-tag { font-size:.89rem; font-weight:600 }
 .node-endpoint { grid-column:1/-1; font-size:.76rem; color:var(--ink-muted); font-family:var(--font-mono) }
+.node-dns-error { grid-column:1/-1; font-size:.8rem; color:var(--bad) }
 .source-badge { color:var(--ink-secondary); font-size:.81rem }
 .row-actions { display:flex; justify-content:flex-end; gap:4px }
 .row-actions button { padding-inline:8px }

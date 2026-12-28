@@ -14,7 +14,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
 /** Reports never include source text, credentials or subscription URLs. */
 data class SubscriptionIssue(val index: Int, val reason: String)
 data class SubscriptionImport(val nodes: List<JSONObject>, val issues: List<SubscriptionIssue>, val format: String) {
-    val summary: String get() = "${nodes.size} 个节点已导入，${issues.size} 项已跳过（$format）；只导入节点，本机分流独立保存"
+    val summary: String get() = "${nodes.size} 个节点已导入，其中 ${nodes.count { it.has(NODE_DNS) }} 个使用专用 DNS，${issues.size} 项已跳过（$format）"
 }
 data class SubscriptionQuota(val upload: Long? = null, val download: Long? = null, val total: Long? = null, val expire: Long? = null) {
     val remaining: Long? get() = total?.let { capacity ->
@@ -46,7 +46,7 @@ object SubscriptionParser {
     private val protocols = setOf("shadowsocks", "vmess", "vless", "trojan", "hysteria2", "tuic", "http", "socks")
     private val infrastructure = setOf("direct", "block", "dns", "selector", "urltest")
     private val forbiddenOptions = listOf(
-        "plugin", "plugin_opts", "detour", "bind_interface", "routing_mark", "certificate_path", "key_path", "domain_resolver"
+        "plugin", "plugin_opts", "detour", "bind_interface", "routing_mark", "certificate_path", "key_path"
     )
 
     private class ImportNames {
@@ -69,35 +69,46 @@ object SubscriptionParser {
 
     fun parse(body: String): SubscriptionImport {
         require(body.isNotBlank() && body.toByteArray().size <= MAX_BYTES) { "订阅为空或超过 1 MB" }
-        val content = body.trim().removePrefix("\uFEFF")
+        val raw = body.trim().removePrefix("\uFEFF")
         val rows: List<Any?>
         val convert: (Any?) -> JSONObject
         val format: String
+        var nodeDns = NodeDnsImport()
         try {
+            // Decode at most once before choosing a parser. Some providers wrap a full YAML/JSON config.
+            val yaml = Regex("(?m)^\\s*proxies\\s*:")
+            val encoded = !raw.startsWith('{') && !raw.startsWith('[') && !raw.contains("://") && !yaml.containsMatchIn(raw)
+            val content = if (encoded) decode64(raw).trim().removePrefix("\uFEFF") else raw
             when {
                 content.startsWith('{') || content.startsWith('[') -> {
-                    val array = if (content.startsWith('[')) JSONArray(content) else JSONObject(content).optJSONArray("outbounds") ?: error("missing outbounds")
+                    val array = if (content.startsWith('[')) JSONArray(content) else {
+                        val root = JSONObject(content)
+                        nodeDns = NodeDnsImport(root.optJSONObject("dns")?.optJSONArray("servers"))
+                        root.optJSONArray("outbounds") ?: error("missing outbounds")
+                    }
                     rows = (0 until array.length()).map { array.get(it) }
-                    // The parse owns this fresh tree. Only the tag is rewritten.
+                    // The parse owns this fresh tree. Imported DNS metadata stays private until assembly.
                     convert = { it as JSONObject }
                     format = "sing-box JSON"
                 }
-                Regex("(?m)^\\s*proxies\\s*:").containsMatchIn(content) -> {
+                yaml.containsMatchIn(content) -> {
                     val options = LoaderOptions().apply {
                         codePointLimit = MAX_BYTES; maxAliasesForCollections = 20; nestingDepthLimit = 20; isAllowDuplicateKeys = false
                     }
                     val root = Yaml(SafeConstructor(options)).load<Any>(content) as? Map<*, *> ?: error("missing object")
+                    nodeDns = NodeDnsImport(clash = root["dns"] as? Map<*, *>)
                     rows = root["proxies"] as? List<*> ?: error("missing proxies")
                     convert = { clash(JSONObject(it as Map<*, *>)) }
                     format = "Clash YAML"
                 }
                 else -> {
-                    val decoded = if (content.contains("://")) content else decode64(content)
-                    rows = decoded.lines().map(String::trim).filter { it.isNotEmpty() && !it.startsWith('#') }
+                    rows = content.lines().map(String::trim).filter { it.isNotEmpty() && !it.startsWith('#') }
                     convert = { uri(it as String) }
-                    format = if (content.contains("://")) "分享链接" else "Base64"
+                    format = if (encoded) "Base64" else "分享链接"
                 }
             }
+        } catch (error: NodeDnsError) {
+            throw error
         } catch (_: Exception) {
             throw IllegalArgumentException("无法解析订阅：支持 Clash YAML、sing-box JSON、分享链接及 Base64 订阅")
         }
@@ -111,9 +122,12 @@ object SubscriptionParser {
                     issues.add(SubscriptionIssue(index + 1, "分组、直连或 DNS 出站由本机配置管理")); null
                 } else {
                     validate(node)
+                    nodeDns.attach(node)
                     val original = node.optString("tag").ifBlank { "节点 ${index + 1}" }.take(64)
                     node.put("tag", names.allocate(original))
                 }
+            } catch (error: NodeDnsError) {
+                throw error // Never replace working nodes with a partial DNS-dependent refresh.
             } catch (error: ImportError) {
                 issues.add(SubscriptionIssue(index + 1, error.message.orEmpty())); null
             } catch (_: Exception) {
@@ -122,6 +136,7 @@ object SubscriptionParser {
         }
         require(nodes.isNotEmpty()) { "未找到可用节点：${issues.take(5).joinToString("；") { "第 ${it.index} 项：${it.reason}" }}" }
         require(nodes.size <= MAX_NODES) { "每个订阅最多 $MAX_NODES 个节点" }
+        if (nodeDns.skipped) issues.add(SubscriptionIssue(0, "仅支持明确域名和后缀的节点 DNS 策略，已跳过复杂条件"))
         return SubscriptionImport(nodes, issues, format)
     }
 
@@ -261,9 +276,12 @@ object SubscriptionParser {
 
     fun baseConfig(subscriptions: List<LocalSubscription>): ManagedConfig {
         val nodes = JSONArray()
+        val servers = JSONArray().put(JSONObject().put("type", "udp").put("tag", "bootstrap-dns").put("server", "223.5.5.5"))
         subscriptions.forEach { sub ->
+            val dns = SubscriptionDns(sub.nodeTagPrefix, servers)
             sub.nodes.forEach { node ->
                 val outbound = JSONObject(node)
+                dns.expand(outbound)
                 nodes.put(outbound.put("tag", sub.nodeTagPrefix + outbound.getString("tag")))
             }
         }
@@ -275,7 +293,7 @@ object SubscriptionParser {
             .put("outbounds", nodes.put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", JSONObject().put("auto_detect_interface", true)
                 .put("default_domain_resolver", "bootstrap-dns").put("final", nodes.getJSONObject(0).getString("tag")))
-            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject().put("type", "udp").put("tag", "bootstrap-dns").put("server", "223.5.5.5"))))
+            .put("dns", JSONObject().put("servers", servers))
             .toString()
         val digest = MessageDigest.getInstance("SHA-256").digest(content.toByteArray()).joinToString("") { "%02x".format(it) }
         return ManagedConfig(content, "local-$digest", "local-subscriptions", "standalone", "本机订阅", System.currentTimeMillis())

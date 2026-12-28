@@ -8,6 +8,21 @@ import time
 
 class Destination(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in ('/node-dns', '/node-dns-cached'):
+            previous = self.headers.get('If-None-Match')
+            if previous or self.path == '/node-dns-cached':
+                self.send_response(304 if previous == '"with-dns"' else 412)
+                self.end_headers()
+                return
+            body = (b"dns:\n  nameserver-policy:\n    '+.nodes.test': tcp://resolver.example.test:8053\n"
+                    b"proxies:\n  - {name: One, type: http, server: a.nodes.test, port: 1080}\n"
+                    b"  - {name: Two, type: http, server: a.other.test, port: 1080}\n")
+            self.send_response(200)
+            self.send_header('ETag', '"with-dns"')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == '/slow':
             time.sleep(.45)
         body = b'fixture response' if self.path == '/slow' else b'invalid subscription'

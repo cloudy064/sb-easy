@@ -8,10 +8,15 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <wincrypt.h>
-#elif !defined(__APPLE__)
+#else
+#include <arpa/inet.h>
+#ifndef __APPLE__
 #include <openssl/evp.h>
+#endif
 #endif
 #include <yaml.h>
 
@@ -2106,8 +2111,10 @@ static bool likely_base64(sv body) {
     return true;
 }
 
-/* Returns 1 when the YAML branch produced the result, 0 to fall through. */
-static int parse_clash_yaml(sv text, sb_parsed_node_vec *out, sb_strvec *skipped) {
+#include "proxy_node_dns.inc"
+
+/* Returns 1 for Clash YAML, 0 to fall through, -1 for an invalid node DNS chain. */
+static int parse_clash_yaml(sv text, sb_parsed_node_vec *out, sb_strvec *skipped, sb_err *err) {
     yload L;
     bool ok;
     ynode *root = yload_first(&L, text.p, text.n, &ok);
@@ -2145,6 +2152,7 @@ static int parse_clash_yaml(sv text, sb_parsed_node_vec *out, sb_strvec *skipped
                 sbj_free(proxy);
             }
             proxies->visiting = false;
+            if (pnd_clash(root, out, skipped, err) != 0) handled = -1;
         }
     }
     yload_free(&L);
@@ -2159,9 +2167,11 @@ int sb_parse_subscription_body_ex(const char *body, size_t len, sb_parsed_node_v
     sv text = input;
     if (likely_base64(input) && decode_base64(sv_trim(input), &decoded)) text = sv_str(&decoded);
 
-    if (parse_clash_yaml(text, out, NULL)) {
+    int yaml = parse_clash_yaml(text, out, NULL, err);
+    if (yaml) {
         str_free(&decoded);
-        return 0;
+        if (yaml < 0) sb_parsed_node_vec_free(out);
+        return yaml < 0 ? -1 : 0;
     }
 
     int rc = 0;
@@ -2314,6 +2324,11 @@ int sb_parse_subscription_report(const char *body, size_t len, sb_proxy_import *
                     /* The legacy config-import API preserves old array-default
                      * quirks. Subscription refresh must emit runnable scalars. */
                     sbj *config = parsed.protocol_config;
+                    if (sb_parse_node_dns_json(json, entry, config, err) != 0) {
+                        sb_parsed_node_free(&parsed);
+                        sbj_free(json);
+                        goto invalid_dns;
+                    }
                     if (sbj_string_is(type, "vmess")) {
                         if (!sbj_has(entry, "alter_id")) sbj_set_int(config, "alter_id", 0);
                         if (!sbj_has(entry, "security")) sbj_set_str(config, "security", "auto");
@@ -2333,7 +2348,9 @@ int sb_parse_subscription_report(const char *body, size_t len, sb_proxy_import *
         }
         sbj_free(json);
     }
-    if (parse_clash_yaml(text, &out->nodes, &out->skipped)) goto done;
+    int yaml = parse_clash_yaml(text, &out->nodes, &out->skipped, err);
+    if (yaml < 0) goto invalid_dns;
+    if (yaml) goto done;
     size_t line_number = 0;
     while (text.n) {
         ++line_number;
@@ -2394,6 +2411,10 @@ done:
         } else rc = sb_fail(err, SB_ERR_VALIDATION, "Subscription contains no compatible proxy nodes");
     }
     return rc;
+invalid_dns:
+    sb_proxy_import_free(out);
+    str_free(&decoded);
+    return -1;
 }
 
 /* ---- sing-box outbound import ------------------------------------------ */
@@ -2511,7 +2532,7 @@ int sb_parse_outbound_config(const sbj *config, sb_proxy_import *out, sb_err *er
         sb_parsed_node node;
         sb_parsed_node_init(&node);
         int r = parse_outbound(outbound, &node, err);
-        if (r < 0) {
+        if (r < 0 || (r == 1 && sb_parse_node_dns_json(config, outbound, node.protocol_config, err) != 0)) {
             sb_parsed_node_free(&node);
             goto fail;
         }
@@ -2534,3 +2555,5 @@ fail:
     sb_proxy_import_free(out);
     return -1;
 }
+
+#include "node_dns.inc"

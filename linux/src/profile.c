@@ -113,10 +113,14 @@ int sbl_import(sbj* p, const char* name, const char* url, const char* body,
         return sb_fail(err, SB_ERR_VALIDATION,
                        "Invalid subscription or subscription limit exceeded");
     char *message = NULL, *raw = sba_import_subscription(body, strlen(body), &message);
+    if (!raw) {
+        sb_fail(err, SB_ERR_VALIDATION, "%s",
+                message && sb_starts_with(message, "Node DNS:")
+                    ? message : "No supported proxy nodes were found in this subscription");
+        free(message);
+        return -1;
+    }
     free(message);
-    if (!raw)
-        return sb_fail(err, SB_ERR_VALIDATION,
-                       "No supported proxy nodes were found in this subscription");
     sbj* parsed = sbl_parse(raw, SBL_MAX_STATE, err);
     free(raw);
     if (!parsed)
@@ -129,6 +133,7 @@ int sbl_import(sbj* p, const char* name, const char* url, const char* body,
     sbj_set_str(sub, "url", url ? url : "");
     sbj_set(sub, "nodes", sbj_take(parsed, "nodes"));
     sbj_set(sub, "report", sbj_take(parsed, "report"));
+    sbj_set_bool(sub, "node_dns_parsed", true);
     sbj_set_int(sub, "updated_at", (int64_t)time(NULL));
     sbj_arr_push(sbj_get_or_array(p, "subscriptions"), sub);
     sbj_free(parsed);
@@ -148,7 +153,10 @@ int sbl_refresh_subscription(sbj* p, const char* id, sb_err* err) {
         return -1;
     char* etag_header = NULL;
     const char* etag = sbj_get_str(sub, "etag", "");
-    if (*etag && !strpbrk(etag, "\r\n"))
+    /* Older snapshots stored just the nodes. A 304 cannot restore DNS
+     * policies omitted by that parser, so fetch the full body once. */
+    bool conditional = sbj_get_bool(sub, "node_dns_parsed", false) && *etag && !strpbrk(etag, "\r\n");
+    if (conditional)
         etag_header = sb_asprintf("If-None-Match: %s", etag);
     const char* headers[] = {etag_header, NULL};
     sb_http_request req = {.url = url,
@@ -160,7 +168,7 @@ int sbl_refresh_subscription(sbj* p, const char* id, sb_err* err) {
     sb_err private_error = {0};
     int rc = sb_http_perform(&req, &resp, &private_error);
     free(etag_header);
-    if (rc || (resp.status != 200 && resp.status != 304)) {
+    if (rc || (resp.status != 200 && !(resp.status == 304 && conditional))) {
         sb_http_response_free(&resp);
         return sb_fail(err, SB_ERR_UPSTREAM,
                        "Subscription refresh failed. The last valid nodes were kept.");
@@ -168,13 +176,15 @@ int sbl_refresh_subscription(sbj* p, const char* id, sb_err* err) {
     if (resp.status == 200) {
         char *message = NULL,
              *raw = sba_import_subscription(resp.body, resp.body_len, &message);
-        free(message);
         if (!raw) {
             sb_http_response_free(&resp);
-            return sb_fail(err, SB_ERR_VALIDATION,
-                           "Updated subscription has no compatible nodes. Previous "
-                           "nodes were kept.");
+            sb_fail(err, SB_ERR_VALIDATION, "%s Previous nodes were kept.",
+                    message && sb_starts_with(message, "Node DNS:")
+                        ? message : "Updated subscription has no compatible nodes.");
+            free(message);
+            return -1;
         }
+        free(message);
         sbj* parsed = sbl_parse(raw, SBL_MAX_STATE, err);
         free(raw);
         if (!parsed) {
@@ -183,6 +193,7 @@ int sbl_refresh_subscription(sbj* p, const char* id, sb_err* err) {
         }
         sbj_set(sub, "nodes", sbj_take(parsed, "nodes"));
         sbj_set(sub, "report", sbj_take(parsed, "report"));
+        sbj_set_bool(sub, "node_dns_parsed", true);
         sbj_free(parsed);
         if (resp.etag && strlen(resp.etag) <= 2048 && !strpbrk(resp.etag, "\r\n"))
             sbj_set_str(sub, "etag", resp.etag);

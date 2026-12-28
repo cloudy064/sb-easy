@@ -43,6 +43,33 @@ static void redact_values(char *line, const sbj *value, bool sensitive) {
         if (encoded) { mask(line, encoded); sbw_secret_free(encoded); }
     }
 }
+
+/* A site lookup is not evidence that a proxy failed to resolve. Only replace
+ * errors for the exact server of a configured outbound. Keep the flow ID but
+ * never repeat the host, resolver URL or upstream error in the diagnostic. */
+static const char *node_dns_failure(const char *query, const sbj *config) {
+    size_t n = strcspn(query, ": \t\r\n");
+    if (query[n] != ':') return NULL;
+    const char *error = query + n + 1;
+    if (n && query[n - 1] == '.') --n;
+    if (!n) return NULL;
+    const sbj *outbounds = sbj_get(config, "outbounds");
+    for (size_t i = 0; i < sbj_arr_len(outbounds); ++i) {
+        const char *server = sbj_get_str(sbj_arr_at(outbounds, i), "server", "");
+        size_t len = strlen(server);
+        if (len && server[len - 1] == '.') --len;
+        if (len != n || _strnicmp(query, server, n)) continue;
+        if (strstr(error, "empty result") || strstr(error, "no such host"))
+            return "NODE_DNS_EMPTY (no address)";
+        if (strstr(error, "refused") && !strstr(error, "connection refused"))
+            return "NODE_DNS_REFUSED (query refused)";
+        if (strstr(error, "timeout") || strstr(error, "deadline exceeded"))
+            return "NODE_DNS_TIMEOUT (resolver timeout)";
+        return "NODE_DNS_FAILED (lookup failed)";
+    }
+    return NULL;
+}
+
 char *sbw_diagnostics_redact(const char *line, const sbj *config) {
     if (!line || strlen(line) >= LINE_LIMIT) return sb_strdup("[oversized core line omitted]");
     char *out = sb_strdup(line);
@@ -59,6 +86,18 @@ char *sbw_diagnostics_redact(const char *line, const sbj *config) {
     redact_values(out, config, false);
     char *query = strchr(out, '?'); if (query) strcpy_s(query, strlen(query) + 1, "?");
     for (char *p = out; *p; ++p) if ((unsigned char)*p < 32 && *p != '\t') *p = ' ';
+    static const char prefix[] = "dns: lookup failed for ";
+    const char *match = strstr(lower, prefix);
+    if (match && (size_t)(match - lower) < strlen(out)) {
+        const char *reason = node_dns_failure(match + sizeof(prefix) - 1, config);
+        if (reason) {
+            char *hint = sb_asprintf("%.*sdns: %s. Refresh the subscription and check the node's "
+                                     "domain_resolver and its direct bootstrap DNS.",
+                                     (int)(match - lower), out, reason);
+            sbw_secret_free(out);
+            return hint;
+        }
+    }
     return out;
 }
 static void open_log(sbw_diagnostics *log) {

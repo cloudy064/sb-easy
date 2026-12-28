@@ -10,7 +10,7 @@ private enum Source: String, CaseIterable {
         switch self {
         case .enrollment: return "粘贴管理端生成的一次性注册链接。"
         case .remote: return "远程订阅默认每六小时更新。连接期间由 VPN 扩展检查更新。"
-        case .local: return "支持 URI、Clash YAML 和 sing-box JSON，仅导入代理节点。"
+        case .local: return "支持 URI、Clash YAML 和 sing-box JSON，导入代理节点及其专用 DNS。"
         }
     }
 }

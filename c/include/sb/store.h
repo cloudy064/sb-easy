@@ -200,7 +200,7 @@ void sb_proxy_upsert_result_free(sb_proxy_upsert_result *r);
 sbj *sb_proxy_upsert_result_to_json(const sb_proxy_upsert_result *r);
 
 typedef struct {
-    size_t added, updated, skipped, found;
+    size_t added, updated, skipped, found, node_dns_count;
     sb_strvec errors;
     sbj *usage;
 } sb_subscription_fetch_result;

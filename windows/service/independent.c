@@ -1,5 +1,6 @@
 #include "independent.h"
 #include "subscriptions.h"
+#include "sb/node_dns.h"
 #include <bcrypt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,6 +86,13 @@ sbj *sbw_independent_snapshot(const sbj *identity, sbw_error *error) {
      * invalidate a previously checked configuration without leaking them. */
     sbj_set(check, "route", sbj_clone(sbj_get(config, "route")));
     sbj_set(check, "dns", sbj_clone(sbj_get(config, "dns")));
+    sb_err dns_error = {0};
+    if (sb_node_dns_apply(check, &dns_error)) {
+        sbj_free(check);
+        sbj_free(config);
+        sbw_fail(error, "NODE_DNS_INVALID", dns_error.msg);
+        return NULL;
+    }
     char *full = sbj_dump(check, -1), *etag = sbw_local_content_hash(full);
     sbw_secret_free(full);
     sbj_free(check);

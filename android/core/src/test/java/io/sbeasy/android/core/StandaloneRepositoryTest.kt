@@ -106,6 +106,62 @@ class StandaloneRepositoryTest {
         assertNull(repo.state.value.enrollment)
     }
 
+    private val nodeDnsSource = """
+        dns:
+          nameserver-policy:
+            "+.nodes.example.test": tcp://resolver.example.test:8053
+        proxies:
+          - { name: Stable, type: socks5, server: a.nodes.example.test, port: 1080 }
+    """.trimIndent()
+
+    @Test fun dnsOnlyRefreshPersistsAcrossRestartAndRejectsUnsafeReplacement() = runBlocking {
+        download = nodeDnsSource
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "Remote", "https://example.test/sub", true, 15, false)
+        val old = repo.activeConfig()!!
+        val selected = repo.routing.value.policy!!.defaultOutbound
+        download = nodeDnsSource.replace("resolver.example.test", "new.example.test")
+        repo.refreshSubscriptions(force = true)
+        val updated = repo.activeConfig()!!
+        assertNotEquals(old.etag, updated.etag)
+        assertTrue(updated.content.contains("new.example.test"))
+        assertFalse(updated.content.contains("resolver.example.test"))
+        assertEquals(updated.content, repository().activeConfig()!!.content)
+        assertEquals(selected, repo.routing.value.policy!!.defaultOutbound)
+        download = nodeDnsSource.replace("resolver.example.test", "127.0.0.1")
+        repo.refreshSubscriptions(force = true)
+        assertEquals(updated.content, repo.activeConfig()!!.content)
+        assertTrue(records.value.single().error.orEmpty().contains("DNS"))
+        assertFalse(records.value.single().error.orEmpty().contains("127.0.0.1"))
+    }
+
+    @Test fun offlineLegacyCacheCanReparseOriginalWithoutNetworkOrChangingSelection() = runBlocking {
+        val repo = repository()
+        repo.switchMode(ClientMode.STANDALONE)
+        repo.saveSubscription(null, "Pasted", nodeDnsSource.substringAfter("8053").trim(), false, 0, false)
+        records.value = listOf(records.value.single().copy(source = nodeDnsSource))
+        val restored = repository()
+        val before = restored.activeConfig()!!
+        assertFalse(before.content.contains("resolver.example.test"))
+        assertFalse(restored.refreshSubscriptions(force = true))
+        assertTrue(restored.refreshSubscriptions(force = true, onlyId = records.value.single().id))
+        assertTrue(restored.activeConfig()!!.content.contains("resolver.example.test"))
+        assertEquals(repo.routing.value.policy, restored.routing.value.policy)
+        assertEquals(0, downloads)
+        assertEquals(0, centerCalls)
+    }
+
+    @Test fun invalidCachedDnsShowsActionableErrorInsteadOfPreventingStartup() {
+        val source = """{"outbounds":[{"tag":"Node","type":"socks","server":"node.example.test","server_port":1080,"domain_resolver":"missing"}]}"""
+        managed.value = ManagedConfig(source, "old", "profile", "managed", "Managed", 1)
+        val repo = repository()
+        assertNull(repo.activeConfig())
+        assertEquals(SyncPhase.ERROR, repo.state.value.syncPhase)
+        assertTrue(repo.state.value.lastError.orEmpty().contains("DNS"))
+        assertEquals(source, managed.value!!.content)
+    }
+
     @Test fun invalidRefreshRetainsNodesConfigAndReportsFailure() = runBlocking {
         val repo = repository()
         repo.switchMode(ClientMode.STANDALONE)

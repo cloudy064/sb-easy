@@ -38,7 +38,9 @@ VPN 连接后，在“代理”中点任一可用分组的“按网站选节点�
 
 ## 开发预览：独立模式与本机订阅
 
-当前工作区新增独立模式：新装页面选择“无需中心，使用本机订阅”，在“订阅”页添加订阅 URL 或粘贴内容，导入通过核心校验后即可连接。支持 sing-box JSON、Clash YAML、普通分享链接和 Base64 订阅，节点协议为 Shadowsocks、VMess、VLESS、Trojan、Hysteria2、TUIC、HTTP、SOCKS。只提取代理节点；源路由、DNS、选择组和脚本不迁移。插件、文件路径和跨节点引用会被拒绝，并展示按输入序号说明的跳过原因。核心不支持的参数仍会导致校验失败并保留原配置。
+当前工作区新增独立模式：新装页面选择“无需中心，使用本机订阅”，在“订阅”页添加订阅 URL 或粘贴内容，导入通过核心校验后即可连接。支持 sing-box JSON、Clash YAML、普通分享链接和 Base64 订阅，节点协议为 Shadowsocks、VMess、VLESS、Trojan、Hysteria2、TUIC、HTTP、SOCKS。导入代理节点及其需要的直连 DNS。源路由、全局 DNS、选择组和脚本不迁移。插件、文件路径和跨节点引用会被拒绝，并展示按输入序号说明的跳过原因。核心不支持的参数仍会导致校验失败并保留原配置。
+
+旧版缓存缺少[节点专用 DNS](../docs/node-dns.md) 时，远程订阅点「刷新」，仍保存原文的粘贴订阅点「重新解析」。受管模式请先在中心刷新订阅，再同步手机配置。本机分组重建网站 DNS 规则时会保留节点的解析器。
 
 - 独立配置由本机生成双栈 TUN、DNS 和服务分组。默认直连私网、代理公网，无首次启动必须下载的 Geo 规则；可继续编辑默认/Claude/GPT/自定义域名分组。受管模式保留原有 Geo 分流行为。
 - 订阅支持添加、编辑、删除、手动更新和 15 分钟至 7 天自动更新间隔；0 表示关闭自动更新。Android JobScheduler 在 UI/VPN 退出后继续安排刷新，重启后保留任务，休眠及省电策略可能推迟执行。提供方返回 `Subscription-Userinfo` 时显示余量与到期时间。
@@ -368,8 +370,9 @@ local domain groups precede private/China domain and China-IP direct rules. Othe
 default local selector. Centrally pinned proxy route rules are superseded by
 the local groups/default. Provisioned direct and non-routing rules are retained.
 Each group has a separate Google HTTPS DNS server (`dns.google`) through its selector; direct DNS
-and proxy-node bootstrap resolution use direct AliDNS without an explicit
-empty-direct detour. DNS reverse mapping assists domain-based routing.
+uses direct AliDNS without an explicit empty-direct detour. Proxy nodes keep
+their own resolver and a valid direct bootstrap from the managed profile.
+DNS reverse mapping assists domain-based routing.
 
 The original server snapshot and ETag remain in `managed-config`; the local
 policy is atomically saved in `local-routing.json`. Every server sync renders

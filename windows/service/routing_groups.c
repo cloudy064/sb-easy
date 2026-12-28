@@ -1,6 +1,7 @@
 #include "subscriptions.h"
 #include "routing.h"
 #include "health.h"
+#include "sb/node_dns.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -334,6 +335,14 @@ sbj *sbw_routing_apply(const sbj *source,const sbj *identity,bool runtime,sbw_er
     sbj *config=sbj_parse_cstr(sbj_get_str(source,"content",""));
     if(!config){sbw_fail(error,"ROUTING_UNSUPPORTED","Invalid routing source.");return NULL;}
     if(sbw_subscriptions_merge(config,identity,error)!=0){sbj_free(config);return NULL;}
+    /* Use the source DNS rules before local website groups replace their
+     * DNS detours. Keep the downloaded snapshot and private cache untouched. */
+    sb_err dns_error = {0};
+    if (sb_node_dns_apply(config, &dns_error)) {
+        sbj_free(config);
+        sbw_fail(error, "NODE_DNS_INVALID", dns_error.msg);
+        return NULL;
+    }
     sbj *groups=discover(config,identity), *route=sbj_get(config,"route"), *dns=sbj_get(config,"dns");
     sbj *nodes=sbj_get(config,"outbounds"), *servers=sbj_get(dns,"servers");
     size_t node_count=sbj_arr_len(nodes);

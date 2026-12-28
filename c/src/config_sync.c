@@ -1,6 +1,8 @@
 #include "sb/config_sync.h"
 #include "sb/config_etag.h"
+#include "sb/node_dns.h"
 #include "sqlite_internal.h"
+#include "text_index.h"
 #include <time.h>
 
 #define CONFIG_SYNC_LIMIT (1024u * 1024u)
@@ -123,6 +125,40 @@ static void remove_legacy_hub_from_patch(sbj *patch, const sbj *base, const char
     if (original && !sbj_arr_len(rules)) sbj_del(route, "rules");
 }
 
+/* Whole-array patches remain authoritative. Give the editor a migration
+ * preview without rewriting the stored patch or copying node credentials. */
+static void node_dns_preview(sbj *state) {
+    const sbj *config = sbj_get(state, "config");
+    sb_err check = {0};
+    if (sb_node_dns_validate_config(config, &check)) {
+        sbj_set_str(state, "node_dns_warning", check.msg);
+        return;
+    }
+    const sbj *overrides = sbj_get(sbj_get(state, "patch"), "outbounds");
+    if (!sbj_is_array(overrides)) return;
+    const sbj *original = sbj_get(sbj_get(state, "base"), "outbounds"), *node;
+    sb_text_index index = sb_text_index_new(sbj_arr_len(original) + sbj_arr_len(overrides));
+    SBJ_ARR_FOREACH(original, i, node) {
+        const sbj *tag = sbj_get(node, "tag");
+        if (sbj_is_string(tag) && sbj_has(node, "domain_resolver"))
+            *sb_text_index_slot(index, tag->v.str.ptr, tag->v.str.len) = i + 1;
+    }
+    size_t missing = 0;
+    SBJ_ARR_FOREACH(overrides, i, node) {
+        const sbj *tag = sbj_get(node, "tag");
+        if (!sbj_is_string(tag) || sbj_has(node, "domain_resolver")) continue;
+        size_t pos = *sb_text_index_slot(index, tag->v.str.ptr, tag->v.str.len);
+        if (pos && sbj_equal(sbj_get(node, "server"), sbj_get(sbj_arr_at(original, pos - 1), "server")))
+            ++missing;
+    }
+    free(index.slots);
+    if (missing) {
+        sbj_set(state, "node_dns_overridden_count", sbj_uint(missing));
+        sbj_set_str(state, "node_dns_warning",
+                    "Device outbounds override node DNS bindings. Review outbounds and dns.servers together");
+    }
+}
+
 static sbj *state_locked(sqlite3 *db, const char *host_id, const sbj *base,
                           int64_t source_version, sb_err *err) {
     sqlite3_stmt *st = sbq_prepare(db,
@@ -140,6 +176,7 @@ static sbj *state_locked(sqlite3 *db, const char *host_id, const sbj *base,
             sbj_set_bool(out, "agent_settings_initialized", sbq_int(st, 3) != 0);
             sbj_set(out, "base", sbj_clone(base)); sbj_set(out, "config", sb_config_merge_patch(base, patch));
             sbj_set(out, "patch", patch); sbj_set(out, "agent_settings", settings);
+            node_dns_preview(out);
         } else { sbj_free(patch); sbj_free(settings); sb_fail(err, SB_ERR_GENERIC, "Stored device configuration is invalid"); }
     } else if (!row) sb_fail(err, SB_ERR_NOT_FOUND, "Device configuration not initialized");
     sqlite3_finalize(st); return out;
@@ -231,6 +268,10 @@ sbj *sb_config_sync_put(sb_database *database, const char *host_id, const sbj *b
     sqlite3_finalize(st); if (row < 0) goto rollback;
     if (previous != expected_patch_version) { sb_fail(err, SB_ERR_CONFLICT, "Device patch changed; fetch before saving"); goto rollback; }
     if (!same) {
+        sbj *candidate = sb_config_merge_patch(base, patch);
+        int invalid = sb_node_dns_validate_config(candidate, err);
+        sbj_free(candidate);
+        if (invalid) goto rollback;
         st = sbq_prepare(db, "UPDATE device_config_sync SET patch_version=?,patch=?,agent_settings=?,agent_settings_initialized=1 WHERE host_id=?", err);
         if (!st) goto rollback;
         sbq_bind_int(st, 1, next_version(previous > source_version ? previous : source_version));

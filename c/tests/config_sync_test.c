@@ -446,3 +446,30 @@ TEST(config_history_retention_cascade_and_transaction_rollback) {
     CHECK_EQ_INT(sbj_arr_len(rows), 20); sbj_free(rows);
     sb_test_server_stop(&t);
 }
+
+TEST(node_dns_patch_preview_and_invalid_change_rollback) {
+    sb_test_server t; REQUIRE(sb_test_server_start(&t) == 0);
+    sb_database *db = sb_store_database(t.store);
+    sb_err err = {0};
+    int64_t version = sb_config_sync_source_version(db, &err);
+    sbj *base = sbj_parse_cstr("{\"dns\":{\"servers\":[{\"type\":\"tcp\",\"tag\":\"special\",\"server\":\"192.0.2.1\"}]},"
+        "\"outbounds\":[{\"type\":\"socks\",\"tag\":\"A\",\"server\":\"a.example.test\",\"domain_resolver\":\"special\"}]}");
+    sbj *state = sb_config_sync_get(db, "self", base, NULL, version, &err);
+    REQUIRE(state); sbj_free(state);
+    sbj *broken = sbj_parse_cstr("{\"dns\":{\"servers\":[]}}"), *empty = sbj_object();
+    CHECK(!sb_config_sync_put(db, "self", base, version, version, 0, broken, empty, &err));
+    CHECK_CONTAINS(err.msg, "resolver not found");
+    state = sb_config_sync_get(db, "self", base, NULL, version, &err);
+    REQUIRE(state); CHECK(sbj_equal(sbj_get(state, "config"), base));
+    CHECK_EQ_INT(sbj_get_int(state, "patch_version", -1), 0);
+    sbj_free(state);
+    sbj *old = sbj_parse_cstr("{\"outbounds\":[{\"type\":\"socks\",\"tag\":\"A\",\"server\":\"a.example.test\"}]}");
+    state = sb_config_sync_put(db, "self", base, version, version, 0, old, empty, &err);
+    REQUIRE(state);
+    CHECK_EQ_INT(sbj_get_int(state, "node_dns_overridden_count", -1), 1);
+    CHECK(sbj_equal(sbj_get(state, "patch"), old));
+    sbj *merged = sb_config_merge_patch(base, old);
+    CHECK(sbj_equal(sbj_get(state, "config"), merged));
+    sbj_free(merged); sbj_free(state); sbj_free(old); sbj_free(empty); sbj_free(broken); sbj_free(base);
+    sb_test_server_stop(&t);
+}

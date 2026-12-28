@@ -1,10 +1,10 @@
 name: Apple native clients
 on:
   pull_request:
-    paths: ['apple/**', 'nsh-ui/**', 'scripts/build-nsh.py', 'c/src/proxy_parser.c', 'c/src/json.c', 'c/src/types.c', 'c/include/**', 'config/runtime-versions.json', 'config/client-releases.json', '.github/workflows/apple.yml']
+    paths: ['apple/**', 'nsh-ui/**', 'scripts/build-nsh.py', 'c/src/proxy_parser.c', 'c/src/*node_dns.inc', 'c/src/json.c', 'c/src/types.c', 'c/include/**', 'config/runtime-versions.json', 'config/client-releases.json', '.github/workflows/apple.yml']
   push:
     branches: [master]
-    paths: ['apple/**', 'nsh-ui/**', 'scripts/build-nsh.py', 'c/src/proxy_parser.c', 'c/src/json.c', 'c/src/types.c', 'c/include/**', 'config/runtime-versions.json', 'config/client-releases.json', '.github/workflows/apple.yml']
+    paths: ['apple/**', 'nsh-ui/**', 'scripts/build-nsh.py', 'c/src/proxy_parser.c', 'c/src/*node_dns.inc', 'c/src/json.c', 'c/src/types.c', 'c/include/**', 'config/runtime-versions.json', 'config/client-releases.json', '.github/workflows/apple.yml']
   workflow_dispatch:
 permissions:
   contents: read

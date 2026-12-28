@@ -90,6 +90,24 @@ final class SharedTests: XCTestCase {
         XCTAssertThrowsError(try Core.runtime(profile, credentials: Credentials()))
         XCTAssertThrowsError(try Core.validate(Preferences(local_groups: [LocalGroup(name: "Overlap", domains: ["example.org", "sub.example.org"], outbound: "fixture")])))
     }
+    func testSubscriptionDnsSurvivesProfileRoundTrip() throws {
+        let yaml = """
+        dns:
+          nameserver-policy:
+            '+.nodes.test': tcp://resolver.example.test:8053
+        proxies:
+          - {name: edge, type: http, server: a.nodes.test, port: 1080}
+        """
+        let (nodes, report) = try Core.imported(Data(yaml.utf8))
+        var profile = Profile(name: "Fixture", mode: .independent)
+        profile.subscriptions = [Subscription(name: "DNS", nodesJSON: nodes, report: report, metadata: Quota(available: false), remote: false)]
+        let saved = try JSONEncoder().encode(profile)
+        let restored = try JSONDecoder().decode(Profile.self, from: saved)
+        let runtime = try Core.runtime(restored, credentials: Credentials())
+        XCTAssertTrue(runtime.contains("resolver.example.test"))
+        XCTAssertTrue(runtime.contains("domain_resolver"))
+        XCTAssertFalse(runtime.contains("_sb_node_dns"))
+    }
     func testEncryptedVaultRevisionAndTamper() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

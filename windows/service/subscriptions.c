@@ -1,4 +1,5 @@
 #include "subscriptions.h"
+#include "sb/proxy_parser.h"
 #include <winhttp.h>
 #include <objbase.h>
 #include <stdio.h>
@@ -63,7 +64,9 @@ bool sbw_subscription_node_valid(const sbj *node) {
     if (!supported || !plain_string(sbj_get(node, "tag"), 80, false) ||
         !plain_string(sbj_get(node, "server"), 253, false) || !sbj_is_integer(sbj_get(node, "server_port")) ||
         sbj_get_int(node, "server_port", 0) < 1 || sbj_get_int(node, "server_port", 0) > 65535 ||
-        forbidden_option(node, 0))
+        forbidden_option(node, 0) ||
+        (sbj_has(node, "_sb_node_dns") &&
+         (sbj_has(node, "domain_resolver") || sb_validate_node_dns(sbj_get(node, "_sb_node_dns"), NULL))))
         return false;
     if ((!strcmp(type, "vmess") || !strcmp(type, "vless") || !strcmp(type, "tuic")) &&
         !plain_string(sbj_get(node, "uuid"), 128, false))

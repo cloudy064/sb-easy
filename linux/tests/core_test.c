@@ -194,6 +194,39 @@ static void live_contract(int proxy_port, int target_port) {
     free(nodes);
     free(old_nodes);
     free(sub_url);
+    /* Older profiles may carry an ETag for a body whose node DNS policy was
+     * discarded. A full 200 must upgrade those profiles before 304 resumes. */
+    sbj_del(sub, "node_dns_parsed");
+    sbj_set_str(sub, "etag", "legacy");
+    sbj_set(sub, "url", sbj_str_take(sb_asprintf("http://127.0.0.1:%d/node-dns", target_port)));
+    const char* id = sbj_get_str(sub, "id", "");
+    REQUIRE(sbl_refresh_subscription(profile, id, &err) == 0);
+    REQUIRE(sbj_get_bool(sub, "node_dns_parsed", false));
+    REQUIRE(sbj_has(sbj_arr_at(sbj_get(sub, "nodes"), 0), "_sb_node_dns"));
+    REQUIRE(!sbj_has(sbj_arr_at(sbj_get(sub, "nodes"), 1), "_sb_node_dns"));
+    sbj_set(sub, "url", sbj_str_take(sb_asprintf("http://127.0.0.1:%d/node-dns-cached", target_port)));
+    REQUIRE(sbl_refresh_subscription(profile, id, &err) == 0);
+    REQUIRE(sbj_has(sbj_arr_at(sbj_get(sub, "nodes"), 0), "_sb_node_dns"));
+    char* secret = sbl_secret();
+    char* compiled = sbl_build(profile, false, getuid(), 23451, 23452, secret, "/tmp/fixture-cache", &err);
+    REQUIRE(compiled && !strstr(compiled, "_sb_node_dns"));
+    sbj* config = sbl_parse(compiled, SBL_MAX_STATE, &err);
+    const sbj *outbounds = sbj_get(config, "outbounds"),
+              *ref = sbj_get(sbj_arr_at(outbounds, 0), "domain_resolver"),
+              *servers = sbj_get(sbj_get(config, "dns"), "servers");
+    REQUIRE(sbj_is_string(ref) && !sbj_has(sbj_arr_at(outbounds, 1), "domain_resolver"));
+    bool resolved = false;
+    for (size_t i = 0; i < sbj_arr_len(servers); ++i) {
+        const sbj* dns = sbj_arr_at(servers, i);
+        if (!sbj_equal(sbj_get(dns, "tag"), ref)) continue;
+        REQUIRE(sbj_string_is(sbj_get(dns, "server"), "resolver.example.test"));
+        REQUIRE(sbj_string_is(sbj_get(dns, "domain_resolver"), "sb-easy-linux-bootstrap"));
+        resolved = true;
+    }
+    REQUIRE(resolved);
+    sbj_free(config);
+    free(compiled);
+    free(secret);
     sbl_runtime_stop(&runtime);
     REQUIRE(access(runtime.path, F_OK) != 0);
     sbl_runtime_clear(&runtime);

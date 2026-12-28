@@ -15,6 +15,9 @@ function when(seconds: number | undefined) { return seconds ? new Date(seconds *
 const reasons: Record<string, string> = {
   unsupported_protocol_or_unsafe_parameters: '协议不支持或包含不安全参数', duplicate_name_renamed: '重名节点已自动改名',
   routing_dns_and_inbounds_not_imported: '仅提取节点；路由、DNS 和入站未导入', routing_dns_and_scripts_not_imported: '仅提取节点；路由、DNS 和脚本未导入',
+  global_dns_routing_and_inbounds_not_imported: '跳过全局 DNS、路由和入站，保留节点专用 DNS',
+  global_dns_routing_and_scripts_not_imported: '跳过全局 DNS、路由和脚本，保留节点专用 DNS',
+  unsupported_dns_pattern: '部分节点 DNS 规则不受支持，请使用完整域名或域名后缀',
   unsupported_yaml_entry: '不支持的 YAML 节点', unsupported_uri_or_invalid_parameters: '不支持的分享链接或参数无效', node_limit_reached: '超出 256 个节点上限',
 }
 </script>
@@ -26,7 +29,7 @@ const reasons: Record<string, string> = {
       <label>导入方式<select v-model="kind" :disabled="disabled"><option value="url">订阅地址</option><option value="body">粘贴离线内容</option></select></label>
       <template v-if="kind === 'url'"><label>订阅地址<input v-model="url" type="url" required maxlength="8192" autocomplete="off" :spellcheck="false" :disabled="disabled" placeholder="https://…" /></label><label>后台更新<select v-model.number="interval" :disabled="disabled"><option :value="0">仅手动更新</option><option :value="15">每 15 分钟</option><option :value="60">每小时</option><option :value="360">每 6 小时</option><option :value="1440">每天</option></select></label></template>
       <label v-else>订阅内容<textarea v-model="body" rows="7" required maxlength="262144" autocomplete="off" :spellcheck="false" :disabled="disabled" placeholder="粘贴分享链接、Clash YAML 或 sing-box JSON" /></label>
-      <p>支持 Clash YAML、sing-box JSON、Base64 或明文分享链接。导入报告会显示跳过的节点；只导入节点，不导入路由、DNS 或脚本。运行中修改订阅会重新加载内核，连接可能短暂中断。</p>
+      <p>支持 Clash YAML、sing-box JSON、Base64 或明文分享链接。导入节点及其专用 DNS，跳过全局 DNS、路由和脚本。导入报告会显示跳过的节点。运行中修改订阅会重新加载内核，连接可能短暂中断。</p>
       <button class="primary-button" :disabled="disabled || !name.trim() || !(kind === 'url' ? url.trim() : body.trim())">{{ busy ? '正在处理…' : kind === 'url' ? '下载并添加' : '导入内容' }}</button>
     </form>
     <div class="subscription-filters"><button class="source-choice" :class="{ selected: !filter }" @click="emit('filter', '')">全部节点</button><button class="source-choice" :class="{ selected: filter === 'unknown' }" @click="emit('filter', 'unknown')">其他 / 未知来源</button></div>

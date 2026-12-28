@@ -11,6 +11,12 @@
     <p v-if="state" class="text-xs text-muted">{{ zh ? '基础版本' : 'Base version' }}: {{ state.base_version }} · {{ zh ? '设备版本' : 'Device version' }}: {{ state.patch_version }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="state">
+      <p v-if="state.node_dns_warning" role="alert">
+        {{ zh ? (state.node_dns_overridden_count
+          ? `设备的节点列表覆盖了 ${state.node_dns_overridden_count} 个节点的 DNS 设置。请对照基础配置，核对 outbounds 的 domain_resolver 和 dns.servers。现有设置已保留。`
+          : '节点 DNS 引用缺失、重名或存在循环。请核对 dns.servers 和节点解析器，确保引导 DNS 可独立直连。')
+          : state.node_dns_warning }}
+      </p>
       <LiteControls v-if="lite" ref="liteControls" v-model="settingsDraft" :config="state.config" :dirty="dirty"
         :disabled="busy || !!latest" @save="save" />
       <button v-if="lite" class="btn-secondary btn-sm" data-testid="lite-advanced" :aria-expanded="showAdvanced"
@@ -50,6 +56,8 @@ import { useI18n } from '../composables/i18n'
 
 interface ConfigState {
   etag?: string
+  node_dns_warning?: string
+  node_dns_overridden_count?: number
   base_version: number
   patch_version: number
   base: Record<string, unknown>

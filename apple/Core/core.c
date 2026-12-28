@@ -1,4 +1,5 @@
 #include "SBEasyCore.h"
+#include "sb/node_dns.h"
 #include "sb/proxy_parser.h"
 #include <ctype.h>
 #include <arpa/inet.h>
@@ -134,7 +135,9 @@ static bool node_valid(const sbj *node) {
     const sbj *port = sbj_get(node, "server_port");
     return supported && sbj_validate_utf8(node, NULL) == 0 && text(sbj_get(node, "tag"), 256, false) &&
            text(sbj_get(node, "server"), 253, false) && sbj_is_integer(port) && sbj_as_int(port, 0) > 0 &&
-           sbj_as_int(port, 0) <= 65535 && safe_keys(node, 0, false);
+           sbj_as_int(port, 0) <= 65535 && safe_keys(node, 0, false) &&
+           !sbj_has(node, "domain_resolver") &&
+           (!sbj_has(node, "_sb_node_dns") || !sb_validate_node_dns(sbj_get(node, "_sb_node_dns"), NULL));
 }
 /* Account for base64 wrappers before applying mobile input limits. */
 static bool subscription_resource_bound(const char *body, size_t length) {
@@ -213,6 +216,7 @@ char *sba_import_subscription(const char *body, size_t length, char **error) {
     sb_err ignored = {0};
     if (sb_parse_subscription_report(body, length, &imported, &ignored)) {
         sb_proxy_import_free(&imported);
+        if (!strncmp(ignored.msg, "Node DNS:", 9)) return failure(error, ignored.msg);
         return failure(error, "订阅格式无效或没有兼容节点");
     }
     sbj *nodes = sbj_array(), *warnings = sbj_array();
@@ -248,7 +252,7 @@ char *sba_import_subscription(const char *body, size_t length, char **error) {
     sbj_set_int(report, "imported", (int64_t)sbj_arr_len(nodes));
     sbj_set_int(report, "skipped", (int64_t)skipped);
     sbj_set(report, "warnings", warnings);
-    sbj_set_str(report, "notice", "仅导入代理节点；远端规则、脚本和监听服务不导入");
+    sbj_set_str(report, "notice", "导入代理节点及其专用 DNS。远端分流规则、脚本和监听服务不导入");
     sbj_set(result, "nodes", nodes);
     sbj_set(result, "report", report);
     char *out = sbj_dump(result, -1);
@@ -445,6 +449,7 @@ char *sba_build_runtime(const char *source, const char *subscriptions, const cha
     sbj *subs = parse(subscriptions ? subscriptions : "[]", SBA_LIMIT),
         *prefs = parse(settings ? settings : "{}", SBA_LIMIT);
     const char *message = "配置无效或包含 " SBA_PLATFORM_LABEL " 不支持的进程、文件、服务或接口选项";
+    sb_err dns_error = {0};
     if (!sbj_is_object(root) || !sbj_is_array(subs) || sbj_arr_len(subs) > 32 || !settings_valid(prefs) ||
         !control_host_valid(control_host))
         goto bad;
@@ -641,6 +646,13 @@ char *sba_build_runtime(const char *source, const char *subscriptions, const cha
         sbj_arr_push(servers, dns_server(REMOTE_DNS, DEFAULT_SELECTOR));
         sbj_set_str(dns, "final", REMOTE_DNS);
         sbj_set_str(dns, "strategy", "prefer_ipv4");
+    }
+    /* Compile node DNS before adding local website rules. Those rules may
+     * reference the node itself and must not become its dial resolver. */
+    if (sb_node_dns_apply(root, &dns_error)) {
+        message = dns_error.msg;
+        free(tun_tag);
+        goto bad;
     }
     sbj *rules = sbj_get_or_array(route, "rules"), *dns_rules = sbj_get_or_array(dns, "rules");
     if (!sbj_is_array(rules) || !sbj_is_array(dns_rules)) {

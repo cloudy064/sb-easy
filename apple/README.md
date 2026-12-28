@@ -101,7 +101,8 @@ bundle load returns to SwiftUI. To build without the SDK, regenerate with
   actual running state and preserve a last successful runtime for recovery.
   A config-fetch outage after enrollment leaves a recoverable enrolled profile.
 - Independent profiles import HTTPS or offline URI, Clash YAML and sing-box JSON
-  subscriptions. Imports use the authoritative C parser, import proxy nodes only,
+  subscriptions. Imports use the authoritative C parser, keep proxy nodes and
+  the [direct DNS dependencies](../docs/node-dns.md) selected for those nodes,
   rename duplicate node labels and report skipped entries. Inputs are limited to
   512 KB / 8,192 lines; the Apple parser caps YAML depth at 64, parsed events at
   20,000, conversion nodes at 30,000, copied scalar bytes at 2 MB and rewrite work

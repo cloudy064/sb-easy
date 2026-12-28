@@ -1,8 +1,10 @@
 #include "sb/config_sync.h"
 #include "sb/config_etag.h"
 #include "sb/node_dns.h"
+#include "sb/proxy_parser.h"
 #include "sqlite_internal.h"
 #include "text_index.h"
+#include <arpa/inet.h>
 #include <time.h>
 
 #define CONFIG_SYNC_LIMIT (1024u * 1024u)
@@ -78,6 +80,121 @@ static char *serialize_object(const sbj *value, const char *name, sb_err *err) {
     sb_fail(err, SB_ERR_VALIDATION, "%s exceeds 1 MiB", name);
     return NULL;
 }
+static bool contains_tag(const sbj *items, const char *tag) {
+    const sbj *item;
+    SBJ_ARR_FOREACH(items, i, item)
+        if (sbj_string_is(sbj_get(item, "tag"), tag)) return true;
+    return false;
+}
+
+static const char *resolver_name(const sbj *ref) {
+    const sbj *tag = sbj_is_object(ref) ? sbj_get(ref, "server") : ref;
+    return sbj_is_string(tag) && strlen(tag->v.str.ptr) == tag->v.str.len ? tag->v.str.ptr : "";
+}
+
+/* Only the tag namespace emitted by nd_intern is eligible. A normal
+ * profile reference must still fail if its server is missing. */
+static bool generated_dns_name(const char *name) {
+    static const char prefix[] = "sb-node-dns-";
+    if (strlen(name) < sizeof prefix + 17 || !sb_starts_with(name, prefix)) return false;
+    name += sizeof prefix - 1;
+    return strspn(name, "0123456789abcdef") == 16 && name[16] == '-' &&
+           name[17] && name[17 + strspn(name + 17, "0123456789")] == '\0';
+}
+
+/* Neither missing nor duplicate definitions are valid bootstrap targets. */
+static const sbj *unique_dns_server(const sbj *servers, const char *name) {
+    if (!*name) return NULL;
+    const sbj *found = NULL, *server;
+    SBJ_ARR_FOREACH(servers, i, server) {
+        if (!sbj_string_is(sbj_get(server, "tag"), name)) continue;
+        if (found) return NULL;
+        found = server;
+    }
+    return found;
+}
+
+static bool dns_server_ip(const sbj *server) {
+    unsigned char addr[16];
+    const char *host = sbj_get_str(server, "server", "");
+    return inet_pton(AF_INET, host, addr) == 1 || inet_pton(AF_INET6, host, addr) == 1;
+}
+
+static bool direct_bootstrap(const sbj *servers, const sbj *ref) {
+    for (unsigned depth = 0; depth < 8; ++depth) {
+        const sbj *server = unique_dns_server(servers, resolver_name(ref));
+        if (!server || sbj_has(server, "detour")) return false;
+        const sbj *type = sbj_get(server, "type");
+        ref = sbj_get(server, "domain_resolver");
+        if (sbj_string_is(type, "local")) return !ref;
+        if (!sbj_string_is(type, "udp") && !sbj_string_is(type, "tcp") &&
+            !sbj_string_is(type, "tls") && !sbj_string_is(type, "https") &&
+            !sbj_string_is(type, "quic") && !sbj_string_is(type, "h3")) return false;
+        if (!ref) return dns_server_ip(server);
+        if (!*sbj_get_str(server, "server", "")) return false;
+    }
+    return false;
+}
+
+/* An older device may inherit nodes but replace dns.servers in full.
+ * Stage only their missing generated dependencies, never other base DNS.
+ * Validate the imported portion as a unit before adding anything. */
+static void restore_node_dns_chain(const sbj *base, sbj *config, const sbj *ref) {
+    const sbj *source = sbj_get(sbj_get(base, "dns"), "servers");
+    sbj *servers = sbj_get(sbj_get(config, "dns"), "servers");
+    const sbj *original = sbj_get(sbj_get(base, "route"), "default_domain_resolver");
+    const sbj *bootstrap = NULL;
+    sbj *metadata = sbj_object(), *chain = sbj_array();
+    sbj_set(metadata, "resolver", sbj_clone(ref));
+    sbj_set(metadata, "servers", chain);
+    while (ref) {
+        const char *name = resolver_name(ref);
+        if (!generated_dns_name(name) || sbj_arr_len(chain) >= 8) goto done;
+        const sbj *server = unique_dns_server(source, name);
+        if (!server) goto done;
+        sbj *copy = sbj_clone(server);
+        sbj_arr_push(chain, copy);
+        ref = sbj_get(server, "domain_resolver");
+        if (!ref) {
+            if (!dns_server_ip(server)) goto done;
+            break;
+        }
+        if (sbj_equal(ref, original))
+            bootstrap = sbj_get(sbj_get(config, "route"), "default_domain_resolver");
+        else if (generated_dns_name(resolver_name(ref)) && contains_tag(servers, resolver_name(ref)))
+            bootstrap = ref;
+        else continue;
+        if (!direct_bootstrap(servers, bootstrap)) goto done;
+        sbj_del(copy, "domain_resolver");
+        break;
+    }
+    if (sb_validate_node_dns(metadata, NULL)) goto done;
+    if (bootstrap) sbj_set(sbj_arr_at(chain, sbj_arr_len(chain) - 1), "domain_resolver", sbj_clone(bootstrap));
+    while (sbj_arr_len(chain)) sbj_arr_push(servers, sbj_arr_take(chain, sbj_arr_len(chain) - 1));
+done:
+    sbj_free(metadata);
+}
+
+/* The raw RFC 7396 patch stays intact for version checks and later edits.
+ * Both GET and PUT must use the very same runtime projection. */
+static sbj *effective_config(const sbj *base, const sbj *patch) {
+    sbj *config = sb_config_merge_patch(base, patch);
+    if (sbj_has(patch, "outbounds") || !sbj_arr_len(sbj_get(sbj_get(patch, "dns"), "servers")))
+        return config;
+    const sbj *servers = sbj_get(sbj_get(config, "dns"), "servers");
+    /* Adding a second server must not invalidate an implicit single-server default. */
+    if (sbj_arr_len(servers) == 1 && !sbj_has(sbj_get(config, "route"), "default_domain_resolver"))
+        return config;
+    const sbj *nodes = sbj_get(config, "outbounds"), *node;
+    SBJ_ARR_FOREACH(nodes, i, node) {
+        const sbj *ref = sbj_get(node, "domain_resolver");
+        const char *name = resolver_name(ref);
+        if (generated_dns_name(name) && !contains_tag(servers, name))
+            restore_node_dns_chain(base, config, ref);
+    }
+    return config;
+}
+
 /* Whole-array patches remain authoritative. Give the editor a migration
  * preview without rewriting the stored patch or copying node credentials. */
 static void node_dns_preview(sbj *state) {
@@ -124,7 +241,7 @@ static sbj *state_locked(sqlite3 *db, const char *host_id, const sbj *base,
             out = sbj_object(); sbj_set_int(out, "base_version", source_version);
             sbj_set_int(out, "patch_version", sbq_int(st, 0));
             sbj_set_bool(out, "agent_settings_initialized", sbq_int(st, 3) != 0);
-            sbj_set(out, "base", sbj_clone(base)); sbj_set(out, "config", sb_config_merge_patch(base, patch));
+            sbj_set(out, "base", sbj_clone(base)); sbj_set(out, "config", effective_config(base, patch));
             sbj_set(out, "patch", patch); sbj_set(out, "agent_settings", settings);
             node_dns_preview(out);
         } else { sbj_free(patch); sbj_free(settings); sb_fail(err, SB_ERR_GENERIC, "Stored device configuration is invalid"); }
@@ -218,7 +335,7 @@ sbj *sb_config_sync_put(sb_database *database, const char *host_id, const sbj *b
     sqlite3_finalize(st); if (row < 0) goto rollback;
     if (previous != expected_patch_version) { sb_fail(err, SB_ERR_CONFLICT, "Device patch changed; fetch before saving"); goto rollback; }
     if (!same) {
-        sbj *candidate = sb_config_merge_patch(base, patch);
+        sbj *candidate = effective_config(base, patch);
         int invalid = sb_node_dns_validate_config(candidate, err);
         sbj_free(candidate);
         if (invalid) goto rollback;

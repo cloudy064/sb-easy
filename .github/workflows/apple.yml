@@ -24,7 +24,8 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1
           UBSAN_OPTIONS: halt_on_error=1
   native:
-    runs-on: macos-15
+    # The optional NativeShell framework exposes a Swift 6.4 module interface.
+    runs-on: xcode-27
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
